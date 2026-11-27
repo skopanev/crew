@@ -51,7 +51,8 @@ test('Writer takes both stages in one call and urgent selection does not duplica
     urgent_tag: 'dispatch-now', selection: {kind: 'ac'}, inputs: ['to_prepare', 'to_task'].map(stage => ({selection: {kind: 'ac', data: {stage}}}))};
   assert.equal((await nextConfiguredItem(config, token(f))).next.address, 'ac:a2');
   assert.equal(queries(f).length, 1);
-  assert.deepEqual(queries(f)[0].args.data.stage, ['to_prepare', 'to_task']);
+  assert.deepEqual(queries(f)[0].args.data_any.stage, ['to_prepare', 'to_task']);
+  assert.equal(Object.hasOwn(queries(f)[0].args.data, 'stage'), false);
   const {inputs, ...single} = config;
   const slotted = normalizeSlots({...single, slots: [{label: 'app', data: {repository: 'app'}}, {label: 'back', data: {repository: 'back'}}]});
   assert.equal(slotted.inputs.length, 2);
@@ -159,7 +160,6 @@ packed=select(config['batch'],rows,config['urgent_tag'])
 assert len(calls)==1 and calls[0]['limit']==5 and calls[0]['tiers'][1]=={'parent':'domain:wallet','depth':5}
 assert [row['address'] for row in packed]==['task:u'] and ready(config['batch'],packed,config['urgent_tag'])
 assert not ready(config['batch'],rows[1:],config['urgent_tag'])
-assert contains({'stage':'to_task'},{'stage':['to_prepare','to_task']},True)
 assert not contains({'stage':'to_task'},{'stage':['to_prepare','to_task']})
 print(json.dumps({'calls':len(calls),'packed':[row['address'] for row in packed]}))`;
   assert.deepEqual(JSON.parse(execFileSync('python3', ['-I', '-c', script], {encoding: 'utf8'})), {calls: 1, packed: ['task:u']});

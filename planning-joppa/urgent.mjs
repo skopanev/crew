@@ -16,7 +16,8 @@ export function normalizeUrgent(config) {
   if (selections.some(selection => !selection.data?.stage ||
       JSON.stringify(withoutStage(selection)) !== JSON.stringify(withoutStage(selections[0])))) return config;
   const {inputs, ...base} = config;
-  return {...base, selection: {...selections[0], data: {...selections[0].data,
+  const {stage, ...data} = selections[0].data;
+  return {...base, selection: {...selections[0], data, data_any: {...selections[0].data_any,
     stage: [...new Set(selections.flatMap(selection => [selection.data.stage].flat()))]}}};
 }
 

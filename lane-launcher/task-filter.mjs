@@ -2,13 +2,14 @@
 import {urgentTag, selectionQuery, urgentMatches} from '../planning-joppa/urgent.mjs';
 import {taskPages, roleKinds, excludedNodeTag, coversFields} from './joppa-nodes.mjs';
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const keys = new Set(['data', 'parent', 'depth', 'status', 'owner', 'assignee']);
+const keys = new Set(['data', 'data_any', 'parent', 'depth', 'status', 'owner', 'assignee']);
 
 export function validateNodeFilter(filter, label = 'joppa.filter') {
   if (filter === undefined) return;
   if (!object(filter) || Object.keys(filter).some(key => !keys.has(key)) ||
-      Object.hasOwn(filter, 'data') && !object(filter.data)) {
-    throw new Error(`${label} must contain only native data, parent, depth, status, owner or assignee filters; data must be an object`);
+      Object.hasOwn(filter, 'data') && !object(filter.data) ||
+      Object.hasOwn(filter, 'data_any') && !object(filter.data_any)) {
+    throw new Error(`${label} must contain only native data, data_any, parent, depth, status, owner or assignee filters; data filters must be objects`);
   }
 }
 

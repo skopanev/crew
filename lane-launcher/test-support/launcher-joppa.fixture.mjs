@@ -10,7 +10,7 @@ import {randomUUID} from 'node:crypto';
 import {save, read} from '../runtime.mjs';
 import {executionId} from '../joppa.mjs';
 
-const contains = (actual, expected) => Array.isArray(expected) ? Array.isArray(actual) ? expected.every(value => actual.some(item => contains(item, value))) : expected.some(value => contains(actual, value)) :
+const contains = (actual, expected) => Array.isArray(expected) ? Array.isArray(actual) && expected.every(value => actual.some(item => contains(item, value))) :
   expected && typeof expected === 'object' ? actual && typeof actual === 'object' && Object.entries(expected).every(([key, value]) => contains(actual[key], value)) : actual === expected;
 
 async function packageFixture(t, mode = 'success') {
