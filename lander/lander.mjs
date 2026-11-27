@@ -112,7 +112,11 @@ export function releaseEvidence(folder, address) {
     if (!state.failed?.[address]) continue;
     delete state.failed[address];
     try {
-      if (Object.keys(state.failed).length) fs.writeFileSync(stateFile, JSON.stringify(state));
+      if (Object.keys(state.failed).length) {
+        const temporary = stateFile + '.' + randomUUID() + '.tmp';
+        try { fs.writeFileSync(temporary, JSON.stringify(state)); fs.renameSync(temporary, stateFile); }
+        finally { fs.rmSync(temporary, {force: true}); }
+      }
       else fs.rmSync(run, {recursive: true, force: true});
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }

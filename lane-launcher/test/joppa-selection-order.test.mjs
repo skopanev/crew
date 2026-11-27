@@ -74,27 +74,7 @@ test('requirement delivery keeps the client order: the list carries no server or
   await nextTask(config).catch(() => null);
   assert.equal(listCalls(f).filter(call => call.args.order !== undefined || call.args.blocked !== undefined).length, 0);
   assert.ok(detailReads(f).some(call => call.args.address.includes(',')), 'every open Task is read in detail');
-  await assert.rejects(nextTask({...config, joppa: {...config.joppa, blocked: false}}), /joppa\.blocked needs joppa\.order and a delivery other than requirement/);
-});
-
-test('a Task the server marks as blocked is skipped as a candidate, and an archived blocker without a commit still replans', async t => {
-  const f = await fixture(t);
-  f.objects.get('task:t1').blocked = true;
-  const selected = await nextTask(withOrder(f, {blocked: false}));
-  assert.equal(listCalls(f).length, 1);
-  assert.equal(listCalls(f)[0].args.blocked, undefined, 'the list sends no filter: held and replan reads keep every Task');
-  assert.ok(listCalls(f)[0].args.fields.includes('blocked'));
-  assert.equal(selected.candidate.id, 'task:t2');
-  assert.equal(selected.selectionIssues.length, 0, 'a Task blocked by a live Task only waits');
-  const archived = {...structuredClone(f.objects.get('task:t2')), address: 'task:gone'};
-  archived.document.present = false;
-  f.objects.set('task:gone', archived);
-  f.queue.push('task:gone');
-  f.objects.get('task:t1').document.links = [{relation: 'depends_on', blocking: true, target: 'task:gone'}];
-  f.calls.length = 0;
-  const next = await nextTask({...withOrder(f, {blocked: false}), launchLanes: false});
-  assert.equal(next.selectionIssues[0]?.code, 'DEPENDENCY_REPLAN');
-  assert.equal(next.selectionIssues[0]?.task, 'task:t1');
+  assert.equal(listCalls(f).filter(call => call.args.fields?.includes('blocked')).length, 0, 'no computed field is asked for');
 });
 
 test('validateJoppa refuses a bad server order at load', async t => {
@@ -102,8 +82,8 @@ test('validateJoppa refuses a bad server order at load', async t => {
   for (const bad of [[], [[]], ['data.dependents'], ['data dependents desc'], ['dependents DESC'], 'dependents', {}, 7]) {
     assert.throws(() => validateJoppa(withOrder(f, {order: bad})), /joppa\.order must name server fields/);
   }
-  assert.throws(() => validateJoppa(withOrder(f, {blocked: true})), /joppa\.blocked can only be false/);
+  assert.throws(() => validateJoppa(withOrder(f, {blocked: false})), /joppa\.blocked is not supported/);
   // The fixture config stops validateJoppa later, at its token file. The server order passes before that point.
-  for (const config of [withOrder(f, {blocked: false}), f.run.config]) assert.throws(() => validateJoppa(config),
+  assert.throws(() => validateJoppa(withOrder(f)),
     error => !/joppa\.(order|blocked)/.test(error.message));
 });

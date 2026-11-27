@@ -16,14 +16,17 @@ import {repairCandidate, repairEvidence, repairParentReady} from './repair-deliv
 const require = (condition, message) => { if (!condition) throw new Error(message); };
 const text = value => typeof value === 'string' && value.trim();
 
-// The server order of the Task list and the server field that marks a Task which waits for a dependency. validateJoppa calls this at load.
+// The server order of the Task list. validateJoppa calls this at load.
 export function selectionOrder(config) {
-  const {order, blocked} = config.joppa ?? {};
+  const joppa = config.joppa ?? {};
+  const {order} = joppa;
   if (order !== undefined) require((typeof order === 'string' || Array.isArray(order)) && [order].flat().length > 0 &&
     [order].flat().every(item => typeof item === 'string' && /^[A-Za-z_][A-Za-z0-9_.-]{0,127} (asc|desc)$/.test(item.trim())),
   'joppa.order must name server fields with asc or desc');
-  require(blocked === undefined || blocked === false, 'joppa.blocked can only be false');
-  return {order: order === undefined ? undefined : [order].flat(), blocked};
+  // The dependency check of each candidate already skips a Task that is not ready. A server filter would also hide
+  // the Tasks whose archived blocker sends them back to planning.
+  require(!Object.hasOwn(joppa, 'blocked'), 'joppa.blocked is not supported: each candidate has its own dependency check');
+  return {order: order === undefined ? undefined : [order].flat()};
 }
 
 export function runHoldsTasks(run, currentTasks) {
@@ -104,8 +107,8 @@ export async function occupancyReader(config, read) {
   return {object, group};
 }
 
-export async function heldTasks(config, read, visit, inventory, filters = {}, extraFields = []) {
-  for await (const page of taskPages(read, filters, [...coversFields(config), ...extraFields])) {
+export async function heldTasks(config, read, visit, inventory, filters = {}) {
+  for await (const page of taskPages(read, filters, coversFields(config))) {
     for (const task of page.items) {
       inventory?.push(task);
       if (!nodeAssignee(task)) continue;
@@ -126,11 +129,10 @@ export async function nextTask(config) {
   const finalizing = new Set(reservations.filter(run => run.finalizeOnly).map(run =>
     `${run.requirement}\n${run.repositoryId || run.repository?.id || run.claim?.ticket?.repository}`));
   const dependencyIssues = new Map(), selectionIssues = new Map();
-  const {order, blocked} = selectionOrder(config);
+  const {order} = selectionOrder(config);
   // A server order sorts the Task list: the first Task that passes the checks is taken, and no other Task is read.
   // Repairs keep the first place from the list fields. Requirement delivery needs every Task of its unit, so it keeps the client order.
   const sorted = Boolean(order) && config.delivery !== 'requirement';
-  require(blocked === undefined || sorted, 'joppa.blocked needs joppa.order and a delivery other than requirement');
   const list = sorted ? {order} : {};
   let available = 0, held = 0;
   for (const worker of config.joppa.workers) {
@@ -169,7 +171,7 @@ export async function nextTask(config) {
     const publications = publicationReader(config, read);
     const eligible = [], {object, group} = await occupancyReader(config, read);
     const inventory = [], assigned = [];
-    await heldTasks(config, read, async task => { assigned.push(task); }, inventory, list, blocked === false ? ['blocked'] : []);
+    await heldTasks(config, read, async task => { assigned.push(task); }, inventory, list);
     const matches = await filteredTasks(config, read);
     const priorities = config.joppa.priorities;
     if (priorities !== undefined) require(Array.isArray(priorities) && priorities.length && priorities.every(text),
@@ -180,8 +182,6 @@ export async function nextTask(config) {
     // Batch the Task details, then their immediate parents and local dependencies. Deeper reads stay single.
     const openTasks = inventory.filter(open);
     const listed = sorted ? [...openTasks.filter(task => repairCandidate(config, task)), ...openTasks.filter(task => !repairCandidate(config, task))] : inventory;
-    // The first listed Task ends the pass. A blocked Task later in the order still gets its replan check here.
-    if (blocked === false) for (const task of listed) if (task.blocked === true) await replan(task, await dependencies(task.address));
     const tasks = await read.prefetch((sorted ? assigned : [...assigned, ...openTasks]).map(task => task.address));
     if (!sorted) await read.prefetch(tasks.flatMap(value => [value.document.parent, ...(value.document.links || [])
       .filter(link => link.relation === 'depends_on' && link.blocking === true && link.workspace === undefined)
@@ -198,8 +198,6 @@ export async function nextTask(config) {
     for (const task of listed) {
       if (!open(task)) continue;
         try {
-          // A Task which the server marks as blocked is no candidate. Its replan check ran before this loop.
-          if (blocked === false && task.blocked === true) continue;
           if (matches?.has(task.address)) {
             const data = (await object(task.address)).document.data;
             try { taskRepositoryChoice(config, data, {required: true}); }
