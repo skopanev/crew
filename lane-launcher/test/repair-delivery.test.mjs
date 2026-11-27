@@ -145,3 +145,17 @@ test('new checked head reuses the saved branch and clears only configured red ma
   assert.equal(f.task.document.data.repair_attempt.count, 1);
   assert.equal(f.task.document.present, true);
 });
+
+test('repair reads the evidence that the Lander kept after Medulla removed the run', async t => {
+  const f = await fixture(t), kept = path.join(f.root, 'lander-runs-retained');
+  fs.mkdirSync(kept);
+  fs.renameSync(path.join(f.policy.runsFolder, 'red-run'), path.join(kept, 'red-run'));
+  f.run.config.repairDelivery = {...f.policy, evidenceFolders: [kept, path.join(f.root, 'not-created-yet')]};
+  assert.deepEqual(repairEvidence(f.run.config, f.objects.get(f.address)), {branch: f.branch, head: f.head, target: 'main',
+    reason: 'BRANCH_GATE_FAIL', run: 'red-run',
+    evidence: '/workspace/' + path.basename(fs.realpathSync(f.root)) + '/lander-runs-retained/red-run/artifacts'});
+  f.run.config.repairDelivery = {...f.policy, evidenceFolders: ['relative']};
+  assert.throws(() => repairEvidence(f.run.config, f.objects.get(f.address)), /configure repair stages/);
+  f.run.config.repairDelivery = f.policy;
+  assert.throws(() => repairEvidence(f.run.config, f.objects.get(f.address)), /no saved Lander failure matches/);
+});

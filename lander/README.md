@@ -129,6 +129,9 @@ Set `retain_failed_delivery: true` to keep a failed branch pending for a separat
 In this mode, `vars.FAILED_DATA` must preserve the stage and supply nonempty `tags` included in `exclude_tags`.
 Lander adds these tags to the existing tags. It preserves the delivery branch, checked head, commit and failure evidence.
 The ordinary Dolber still skips pending delivery. Repair must produce a new reviewed and checked head before resubmission.
+Medulla removes old run folders, and the Dolber repair needs `input.json` and `lander.json` of the failed run.
+Set `retained_runs_folder` to an absolute folder. A run that leaves a Task red copies both files to `<retained_runs_folder>/<run id>/artifacts/`.
+`retained_runs_days` bounds that folder; the default is 90 days. Add the folder to `evidenceFolders` of the Dolber `repairDelivery` policy.
 A moved target permits one rebuild and a new full check. A second move leaves the remaining work pending.
 A moved or unavailable branch stops the whole batch before the push.
 Its pending delivery stays unchanged with an evidence note.

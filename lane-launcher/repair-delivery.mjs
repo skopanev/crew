@@ -20,7 +20,9 @@ export function repairSettings(config) {
   need(policy && typeof policy === 'object' && !Array.isArray(policy) &&
     ['redTag', 'runsFolder', 'parentStage', 'returnStage', 'defectTaskStage', 'attemptField', 'exhaustedTag'].every(key => text(policy[key])) &&
     Number.isSafeInteger(policy.maxAttempts) && policy.maxAttempts > 0 &&
-    path.isAbsolute(policy.runsFolder) && policy.redData && typeof policy.redData === 'object' && !Array.isArray(policy.redData),
+    path.isAbsolute(policy.runsFolder) && policy.redData && typeof policy.redData === 'object' && !Array.isArray(policy.redData) &&
+    (policy.evidenceFolders === undefined || Array.isArray(policy.evidenceFolders) && policy.evidenceFolders.length > 0 &&
+      policy.evidenceFolders.every(folder => text(folder) && path.isAbsolute(folder))),
   'configure repair stages, markers, evidence folder and attempt limit');
   need(!Object.keys(policy.redData).some(key => ['stage', 'assignee', 'commit', 'delivery', 'repository', 'tags'].includes(key)),
     'redData cannot change lifecycle fields');
@@ -48,28 +50,32 @@ export function repairEvidence(config, node) {
   need(repairAttempts(config, node) < policy.maxAttempts, 'the repair attempt limit is reached for this Task');
   need(repo && delivery.target === repo.targetBranch && delivery.head === data(node).commit &&
     /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(delivery.head), 'the saved branch head, commit and target must match');
-  const source = fs.realpathSync(config.sourceRoot), root = fs.realpathSync(policy.runsFolder);
-  need(root.startsWith(source + path.sep), 'the evidence root must be inside the configured read-only source root');
-  const matches = [];
-  for (const entry of fs.readdirSync(root, {withFileTypes: true})) {
-    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-    const artifacts = path.join(root, entry.name, 'artifacts'), inputFile = path.join(artifacts, 'input.json'), stateFile = path.join(artifacts, 'lander.json');
-    if (!fs.existsSync(inputFile) || !fs.existsSync(stateFile)) continue;
-    need(fs.realpathSync(artifacts).startsWith(root + path.sep), 'the evidence folder escapes its configured root');
-    if ([inputFile, stateFile].some(file => !fs.lstatSync(file).isFile() || fs.lstatSync(file).isSymbolicLink())) continue;
-    let input, state;
-    try { input = JSON.parse(fs.readFileSync(inputFile, 'utf8')); state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); }
-    catch { continue; }
-    const original = (input.items || [input.selected]).find(item => item?.address === node.address);
-    if (!original || original.document?.data?.delivery?.branch !== delivery.branch ||
-        original.document.data.delivery.head !== delivery.head || state.repository !== repo.id || state.target !== delivery.target ||
-        !state.failed?.[node.address] || !state.pins?.some(pin => pin.address === node.address && pin.head === delivery.head && pin.branch === delivery.branch)) continue;
-    need(digest(original, policy) === digest(node, policy), 'the original Task contract changed after its branch failed');
-    const relative = path.relative(source, artifacts).split(path.sep).join('/');
-    matches.push({branch: delivery.branch, head: delivery.head, target: delivery.target,
-      reason: state.failed[node.address], run: entry.name,
-      evidence: '/workspace/' + path.basename(source) + '/' + relative,
-      at: fs.statSync(stateFile).mtimeMs});
+  const source = fs.realpathSync(config.sourceRoot), matches = [];
+  // Medulla removes old run folders. The Lander keeps the evidence of a red pending Task in the evidence folders.
+  for (const [index, folder] of [policy.runsFolder, ...(policy.evidenceFolders ?? [])].entries()) {
+    if (index && !fs.existsSync(folder)) continue;
+    const root = fs.realpathSync(folder);
+    need(root.startsWith(source + path.sep), 'the evidence root must be inside the configured read-only source root');
+    for (const entry of fs.readdirSync(root, {withFileTypes: true})) {
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+      const artifacts = path.join(root, entry.name, 'artifacts'), inputFile = path.join(artifacts, 'input.json'), stateFile = path.join(artifacts, 'lander.json');
+      if (!fs.existsSync(inputFile) || !fs.existsSync(stateFile)) continue;
+      need(fs.realpathSync(artifacts).startsWith(root + path.sep), 'the evidence folder escapes its configured root');
+      if ([inputFile, stateFile].some(file => !fs.lstatSync(file).isFile() || fs.lstatSync(file).isSymbolicLink())) continue;
+      let input, state;
+      try { input = JSON.parse(fs.readFileSync(inputFile, 'utf8')); state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); }
+      catch { continue; }
+      const original = (input.items || [input.selected]).find(item => item?.address === node.address);
+      if (!original || original.document?.data?.delivery?.branch !== delivery.branch ||
+          original.document.data.delivery.head !== delivery.head || state.repository !== repo.id || state.target !== delivery.target ||
+          !state.failed?.[node.address] || !state.pins?.some(pin => pin.address === node.address && pin.head === delivery.head && pin.branch === delivery.branch)) continue;
+      need(digest(original, policy) === digest(node, policy), 'the original Task contract changed after its branch failed');
+      const relative = path.relative(source, artifacts).split(path.sep).join('/');
+      matches.push({branch: delivery.branch, head: delivery.head, target: delivery.target,
+        reason: state.failed[node.address], run: entry.name,
+        evidence: '/workspace/' + path.basename(source) + '/' + relative,
+        at: fs.statSync(stateFile).mtimeMs});
+    }
   }
   need(matches.length > 0, 'no saved Lander failure matches this exact Task and branch head');
   matches.sort((a, b) => b.at - a.at);

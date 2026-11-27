@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {createHash} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import {doneTaskStage} from '../lane-launcher/joppa-nodes.mjs';
 import {completionPolicy} from './ac-completion.mjs';
 import {read, write, require, git, ancestor, remoteHead, targetHead, create, pin, candidate,
@@ -53,7 +53,12 @@ function settings() {
   if (value.retain_failed_delivery) require(!Object.hasOwn(failedData, 'stage') &&
     Array.isArray(failedData.tags) && failedData.tags.length > 0 && failedData.tags.every(tag =>
       typeof tag === 'string' && tag && value.exclude_tags?.includes(tag)),
-  'Retained failed delivery needs excluded failure tags and must preserve the Task stage');
+    'Retained failed delivery needs excluded failure tags and must preserve the Task stage');
+  require(value.retained_runs_folder == null || typeof value.retained_runs_folder === 'string' && path.isAbsolute(value.retained_runs_folder),
+    'retained_runs_folder must be an absolute path');
+  if (value.retained_runs_folder != null) require(value.retain_failed_delivery, 'retained_runs_folder needs retained failed delivery');
+  require(value.retained_runs_days == null || Number.isSafeInteger(value.retained_runs_days) && value.retained_runs_days > 0,
+    'retained_runs_days must be a positive number of days');
   const budget = repairBudget(value);
   if (budget != null) {
     require(value.retain_failed_delivery, 'Repair budget needs retained delivery');
@@ -65,8 +70,27 @@ function settings() {
     'DONE_TASK_STAGE must differ from FAILED_DATA.stage');
   return {value, assignment, items, repo, failedData, budget};
 }
+// Medulla keeps a few run folders. The repair of a red pending Task needs this evidence until the Task leaves the red state.
+export function retainEvidence(value, state, items, artifactsRoot, run = process.env.MEDULLA_RUN_ID) {
+  const red = item => state.failed[item.address] && !['BRANCH_MOVED', 'BRANCH_UNAVAILABLE'].includes(state.failed[item.address]);
+  if (!value.retained_runs_folder || !value.retain_failed_delivery || !items.some(red)) return null;
+  const kept = path.join(value.retained_runs_folder, run);
+  if (fs.existsSync(kept)) return kept;
+  const staging = path.join(value.retained_runs_folder, '.' + run + '.' + randomUUID());
+  fs.mkdirSync(path.join(staging, 'artifacts'), {recursive: true, mode: 0o700});
+  for (const name of ['input.json', 'lander.json']) fs.copyFileSync(path.join(artifactsRoot, name), path.join(staging, 'artifacts', name));
+  fs.renameSync(staging, kept);
+  const before = Date.now() - (value.retained_runs_days ?? 90) * 86_400_000;
+  for (const entry of fs.readdirSync(value.retained_runs_folder)) {
+    if (entry !== run && fs.statSync(path.join(value.retained_runs_folder, entry)).mtimeMs < before)
+      fs.rmSync(path.join(value.retained_runs_folder, entry), {recursive: true, force: true});
+  }
+  return kept;
+}
 function output(state, landed = []) {
   const {value, assignment, items, failedData, budget} = settings(), operations = [];
+  try { retainEvidence(value, state, items, root); }
+  catch (error) { console.error('lander: evidence not retained: ' + error.message); }
   const done = new Set(landed.map(item => item.address));
   for (const item of items) {
     const address = item.address, reason = state.failed[address] || state.pending || 'NOT_LANDED';

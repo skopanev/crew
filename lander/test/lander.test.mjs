@@ -305,3 +305,26 @@ test('a cached tolerated candidate whose setup fails loses its approval', t => {
   assert.deepEqual(result.accepted, []); assert.equal(result.checked.tolerated, undefined);
   assert.ok(result.pending);
 });
+
+test('a red pending Task keeps its repair evidence outside the run folder', async t => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'crew-lander-evidence-')));
+  t.after(() => fs.rmSync(base, {recursive: true, force: true}));
+  const run = path.join(base, 'run', 'artifacts'), kept = path.join(base, 'retained');
+  fs.mkdirSync(run, {recursive: true});
+  for (const name of ['input.json', 'lander.json']) fs.writeFileSync(path.join(run, name), '{}');
+  process.env.MEDULLA_RUN_DIR = path.join(base, 'run');
+  const {retainEvidence} = await import('../lander.mjs');
+  const items = [{address: 'task:red'}, {address: 'task:done'}, {address: 'task:moved'}];
+  const state = {failed: {'task:red': 'BRANCH_GATE_FAIL', 'task:moved': 'BRANCH_MOVED'}};
+  const value = {retain_failed_delivery: true, retained_runs_folder: kept, retained_runs_days: 30};
+  assert.equal(retainEvidence(value, state, items, run, 'run-1'), path.join(kept, 'run-1'));
+  assert.deepEqual(fs.readdirSync(path.join(kept, 'run-1', 'artifacts')).sort(), ['input.json', 'lander.json']);
+  assert.equal(retainEvidence(value, state, items, run, 'run-1'), path.join(kept, 'run-1'), 'a run is kept once');
+  assert.equal(retainEvidence({...value, retained_runs_folder: undefined}, state, items, run, 'run-3'), null);
+  assert.equal(retainEvidence(value, {failed: {'task:moved': 'BRANCH_MOVED'}}, items, run, 'run-4'), null);
+  assert.deepEqual(fs.readdirSync(kept), ['run-1']);
+  const old = new Date(Date.now() - 40 * 86_400_000);
+  fs.utimesSync(path.join(kept, 'run-1'), old, old);
+  assert.equal(retainEvidence(value, state, items, run, 'run-2'), path.join(kept, 'run-2'));
+  assert.deepEqual(fs.readdirSync(kept), ['run-2']);
+});
