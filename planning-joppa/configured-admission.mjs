@@ -27,6 +27,8 @@ export function admissionSettings(config) {
 }
 
 export async function admissionAllowed(row, profile, read) {
+  if (profile.urgent_tag !== undefined) profile = {...profile, urgent:
+    (row.document?.data?.tags ?? row['data.tags'] ?? row.data?.tags ?? []).includes(profile.urgent_tag)};
   const file = admissionSettings(profile);
   if (!file) return true;
   const {admission} = await import(pathToFileURL(file).href);

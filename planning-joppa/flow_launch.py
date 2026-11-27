@@ -14,14 +14,14 @@ from flow_batch import settings as batch_settings
 
 def configuration(path, raw=None, input_index=None):
     config = json.loads(raw if raw is not None else Path(path).read_bytes())
-    if "slots" in config or ("urgent_tag" in config and "input" not in config):
+    if "slots" in config or "urgent_tag" in config and "inputs" in config:
         normalized = subprocess.run([os.environ.get("NODE_BIN", "node"), str(Path(__file__).with_name("slots.mjs"))],
                                     input=json.dumps(config), text=True, capture_output=True, timeout=10)
         require(normalized.returncode == 0, "invalid slot configuration: " + normalized.stderr.strip()[:300])
         config = json.loads(normalized.stdout)
     if "inputs" in config:
         profiles = config["inputs"]
-        keys = {"urgent", "selection", "order", "exclude_tags", "exclude_children", "children", "references", "related", "publication", "wait_for_dependencies", "slot", "batch"}
+        keys = {"selection", "order", "exclude_tags", "exclude_children", "children", "references", "related", "publication", "wait_for_dependencies", "slot", "batch"}
         require(isinstance(profiles, list) and profiles and all(isinstance(p, dict) and isinstance(p.get("selection"), dict) and
                 set(p) <= keys and ("slot" not in p or isinstance(p["slot"], str) and p["slot"].strip())
                 for p in profiles), "inputs needs ordered native selection profiles")
@@ -125,7 +125,7 @@ def configuration(path, raw=None, input_index=None):
 
 
 def launch(path, raw, item, dry_run):
-    profiled = any(key in json.loads(raw) for key in ("inputs", "slots", "urgent_tag"))
+    profiled = any(key in json.loads(raw) for key in ("inputs", "slots"))
     config = configuration(path, raw, int(os.environ.get("PLANNING_JOPPA_INPUT", "0")))
     if profiled:
         raw = json.dumps(config)

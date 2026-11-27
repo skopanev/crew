@@ -1,5 +1,4 @@
 // Normal selection and one-time operator flushes share the same admission checks.
-import {normalizeUrgent} from './urgent.mjs';
 import {nextConfiguredItem} from './queue.mjs';
 import {pendingFlush, consumeFlush, forcedConfig} from './flush.mjs';
 import {retryFilter} from './retry.mjs';
@@ -7,7 +6,6 @@ import {occupiedSlots} from './slots.mjs';
 import {contextAdmission} from './context-admission.mjs';
 
 export async function configuredSelection({config, root, tokenFile, signal, rows, pool, detached, concurrency, attempted, cooldowns}) {
-  config = normalizeUrgent(config);
   const used = new Set(rows.map(row => row.flushRequest?.id).filter(Boolean));
   const requests = pendingFlush(config, root).filter(request => {
     if (!used.has(request.id)) return true;
@@ -18,9 +16,8 @@ export async function configuredSelection({config, root, tokenFile, signal, rows
   const skipRetry = retryFilter(config, rows, attempted, cooldowns), stats = {};
   const busy = address => !detached && pool.owns(address) || rows.some(row => row.active && row.ac === address);
   const profiles = (config.inputs || [{}]).map((profile, input) => ({input,
-    profile: {...config, ...profile, inputs: undefined, ...(config.urgent_tag === undefined ? {} : {input})}, request: requests.find(request => request.input === input)}));
-  profiles.sort((a, b) => Number(Boolean(b.profile.urgent)) - Number(Boolean(a.profile.urgent)) ||
-    Number(Boolean(b.request)) - Number(Boolean(a.request)));
+    profile: {...config, ...profile, inputs: undefined}, request: requests.find(request => request.input === input)}));
+  profiles.sort((a, b) => Number(Boolean(b.request)) - Number(Boolean(a.request)));
   let count = 0, filtered = 0, next = null, flush = null;
   const queue = [];
   for (const entry of profiles) {

@@ -52,7 +52,7 @@ test('urgent structural publication uses the selected domain and refuses a targe
     ['capability:other', node('capability:other', 'domain:other')],
     ['requirement:other', node('requirement:other', 'capability:other')],
     ['requirement:target', node('requirement:target', 'capability:other')]]);
-  const scoped = {...config, urgent_tag: 'dispatch-now', selection: {...config.selection, parent: '*'}};
+  const scoped = {...config, urgent_tag: 'dispatch-now', selection: {...config.selection, parent: 'domain:d'}};
   const reads = [], reader = async address => {reads.push(address); return more.get(address);};
   const move = target => [{command: {op: 'save_object', kind: 'ac', id: 'a', revision: 3, parent: target, data: {}}}];
   assert.deepEqual((await authorize({config: scoped, assignment: current, rows: move('requirement:target')}, reader)).moves, [0]);

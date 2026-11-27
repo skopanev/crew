@@ -1,5 +1,5 @@
 // Joppa evaluates the filter. Crew keeps the workspace, node kinds and pagination under its control.
-import {urgentTag, urgentSelection, urgentMatches} from '../planning-joppa/urgent.mjs';
+import {urgentTag, selectionQuery, urgentMatches} from '../planning-joppa/urgent.mjs';
 import {taskPages, roleKinds, excludedNodeTag, coversFields} from './joppa-nodes.mjs';
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const keys = new Set(['data', 'parent', 'depth', 'status', 'owner', 'assignee']);
@@ -23,18 +23,16 @@ export function validateTaskFilter(config) {
   }
 }
 
-// Selection and claim use the same bounded urgent query.
-export async function urgentTask(config, read) {
-  const tag = urgentTag(config);
-  if (tag === undefined) return null;
-  const query = urgentSelection(config.joppa.filter, tag);
-  const stuck = config.repairDelivery?.exhaustedTag;
-  const page = await read('joppa_objects', {...query, kind: await roleKinds(read, 'task'), limit: 1,
+// One server call returns urgent work or the first normal item in the configured scope.
+export async function taskCandidate(config, read) {
+  if (urgentTag(config) === undefined) return null;
+  const tags = [...new Set([...(config.joppa.excludeTags || []), ...(config.repairDelivery ? [config.repairDelivery.redTag] : [])])];
+  const page = await read('joppa_objects', selectionQuery(config, {...config.joppa.filter, kind: await roleKinds(read, 'task')}, {
     fields: ['title', 'revision', 'parent', 'present', 'data.assignee', 'data.commit', 'data.priority',
       'data.stage', 'data.delivery', 'data.tags', 'kind', ...coversFields(config)],
-    ...(stuck ? {not_data: {tags: [stuck]}} : {}),
-    order: config.joppa.order ?? ['dependents desc', 'data.priority asc', 'age asc']});
-  if (!Array.isArray(page?.items)) throw new Error('Urgent Task query returned no items');
+    excludeTags: tags, dataNone: {'delivery.state': ['pending']},
+    order: config.joppa.order ?? ['dependents desc', 'data.priority asc', 'age asc']}));
+  if (!Array.isArray(page?.items)) throw new Error('Task selection returned no items');
   return page.items.slice(0, 1);
 }
 
@@ -44,14 +42,16 @@ export async function filteredTasks(config, read, wanted, current) {
   const filter = config.joppa?.filter;
   if (!filter || !Object.keys(filter).length) return null;
   const urgent = current && urgentTag(config) !== undefined ? current.filter(node => urgentMatches(config, node))
-    .map(node => ({address: node.address, revision: node.current_revision})) : await urgentTask(config, read);
+    .map(node => ({address: node.address, revision: node.current_revision})) : await taskCandidate(config, read);
   const found = new Map((urgent || []).map(row => [row.address, row.revision]));
   if (wanted?.every(address => found.has(address))) return found;
+  const listed = new Set();
   for await (const page of taskPages(read, {...filter, fields: ['revision']})) {
     for (const row of page.items) {
-      if (!Number.isSafeInteger(row.revision) || row.revision < 1 || found.has(row.address)) {
+      if (!Number.isSafeInteger(row.revision) || row.revision < 1 || listed.has(row.address) || found.has(row.address) && found.get(row.address) !== row.revision) {
         throw new Error('TASK_FILTER_INVALID: filtered Task list has an invalid or duplicate revision');
       }
+      listed.add(row.address);
       found.set(row.address, row.revision);
     }
     if (wanted?.every(address => found.has(address))) break;

@@ -37,7 +37,7 @@ export async function authorize({config, assignment, rows}, read) {
   const inScope = async node => {
     let scope = config.selection.parent;
     if (!scope) return;
-    if (scope === '*' && config.urgent_tag) {
+    if (config.urgent_tag && (data(selected).tags || []).includes(config.urgent_tag)) {
       need((data(selected).tags || []).includes(config.urgent_tag), 'An urgent structural change needs its configured tag');
       let root = await fresh(parent(selected));
       const ancestors = new Set();

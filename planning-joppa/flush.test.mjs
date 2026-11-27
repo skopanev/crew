@@ -100,17 +100,17 @@ for (const shape of ['slots', 'inputs', 'default']) {
     const [request] = requestFlush(f.configFile, target);
     const config = normalizeSlots(raw), normalCount = shape === 'default' ? 1 : 2;
     assert.equal(pendingFlush(raw, f.config.runs_folder).length, 1, 'the request belongs only to the normal profile');
-    assert.equal(request.input, normalCount);
+    assert.equal(request.input, 0);
     const selected = await configuredSelection({config, root: f.config.runs_folder, tokenFile: f.config.token_file,
       rows: [], pool: {size: 0, active: new Map(), owns: () => false}, detached: false,
       concurrency: 5, attempted: new Set(), cooldowns: new Map()});
-    assert.equal(selected.next.input, normalCount);
+    assert.equal(selected.next.input ?? 0, 0);
     assert.equal(selected.flush.id, request.id);
     assert.equal(fs.existsSync(request.file), true, 'an empty urgent query must not consume the normal flush');
-    const original = JSON.stringify(raw), frozen = JSON.parse(freezeFlush(Buffer.from(original), selected.next.input, selected.flush));
+    const original = JSON.stringify(raw), frozen = JSON.parse(freezeFlush(Buffer.from(original), selected.next.input ?? 0, selected.flush));
     const captured = normalizeSlots(frozen);
-    assert.equal(captured.inputs[normalCount].batch?.min_size ?? captured.batch.min_size, 1);
-    if (normalCount > 1) assert.equal(captured.inputs[normalCount + 1].batch?.min_size ?? captured.batch.min_size, 5);
+    assert.equal(captured.inputs?.[0].batch?.min_size ?? captured.batch.min_size, 1);
+    if (normalCount > 1) assert.equal(captured.inputs[1].batch?.min_size ?? captured.batch.min_size, 5);
     assert.equal(JSON.stringify(raw), original);
   });
 }

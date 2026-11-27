@@ -70,7 +70,7 @@ def prepare():
     operations = claims.claim_operations({"joppa": {"objects": {item["address"]: item for item in items}}},
         [{"id": item["address"], "revision": item["current_revision"]} for item in items], claims.marker(target))
     batch = flow_batch.settings(config)
-    require(not batch or flow_batch.ready(batch, items), "batch waits for its configured minimum, age or idle producer")
+    require(not batch or flow_batch.ready(batch, items, config.get("urgent_tag")), "batch waits for its configured minimum, age or idle producer")
     publication.mutate(api, target / "claim.json", "joppa_batch",
                        {"workspace": config["workspace"], "operations": operations})
     claim = read(target / "claim.json")

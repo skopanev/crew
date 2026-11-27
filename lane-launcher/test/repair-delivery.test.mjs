@@ -199,7 +199,7 @@ test('a checked red repair precedes a workspace urgent Task and keeps its saved 
   f.objects.get('task:t1').document.data.tags = ['dispatch-now'];
   const result = await nextTask(f.run.config);
   assert.equal(result.candidate.id, f.address);
-  assert.equal(f.calls.filter(call => call.name === 'joppa_objects' && call.args.data?.tags?.includes('dispatch-now') && !call.args.data?.delivery).length, 1);
+  assert.equal(f.calls.filter(call => call.name === 'joppa_objects' && call.args.tiers?.[0]?.data_any?.tags?.includes('dispatch-now') && !call.args.data?.delivery).length, 1);
   assert.equal(repairEvidence(f.run.config, f.task).head, f.head);
 });
 

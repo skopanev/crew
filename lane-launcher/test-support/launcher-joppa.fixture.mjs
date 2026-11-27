@@ -10,7 +10,7 @@ import {randomUUID} from 'node:crypto';
 import {save, read} from '../runtime.mjs';
 import {executionId} from '../joppa.mjs';
 
-const contains = (actual, expected) => Array.isArray(expected) ? Array.isArray(actual) && expected.every(value => actual.some(item => contains(item, value))) :
+const contains = (actual, expected) => Array.isArray(expected) ? Array.isArray(actual) ? expected.every(value => actual.some(item => contains(item, value))) : expected.some(value => contains(actual, value)) :
   expected && typeof expected === 'object' ? actual && typeof actual === 'object' && Object.entries(expected).every(([key, value]) => contains(actual[key], value)) : actual === expected;
 
 async function packageFixture(t, mode = 'success') {
@@ -77,22 +77,43 @@ async function packageFixture(t, mode = 'success') {
       if (args.data) batch.beforeFilter?.();
       assert.equal(Object.hasOwn(args, 'work_filter'), false);
       const kinds = args.kind && [args.kind].flat(), tones = args.status && [args.status].flat();
-      const descendant = object => {
-        if (!args.parent || args.parent === '*') return true;
+      const descendant = (object, filter = args) => {
+        if (!filter.parent || filter.parent === '*') return true;
         let parent = object.document.parent, depth = 1;
         while (parent) {
-          if (parent === args.parent) return !args.depth || depth <= args.depth;
+          if (parent === filter.parent) return !filter.depth || depth <= filter.depth;
           parent = objects.get(parent)?.document.parent;
           depth++;
         }
         return false;
       };
-      const rows = [...objects.values()].filter(object => descendant(object) &&
+      const field = (data, key) => key.split('.').reduce((value, part) => value?.[part], data);
+      const matches = (object, filter) => descendant(object, filter) &&
+        (filter.assignee === undefined || (object.document.data.assignee ?? '') === filter.assignee) &&
+        contains(object.document.data, filter.data || {}) &&
+        (!filter.not_data || !contains(object.document.data, filter.not_data)) &&
+        Object.entries(filter.data_any || {}).every(([key, values]) =>
+          values.some(value => [field(object.document.data, key)].flat().includes(value))) &&
+        Object.entries(filter.data_none || {}).every(([key, values]) =>
+          !values.some(value => [field(object.document.data, key)].flat().includes(value)));
+      const tier = object => args.tiers?.findIndex(filter => matches(object, filter)) ?? 0;
+      let selected = [...objects.values()].filter(object => matches(object, args) && tier(object) >= 0 &&
         (!kinds || kinds.includes(object.kind)) && (object.kind !== 'task' || queue.includes(object.address)) &&
-        (args.assignee === undefined || (object.document.data.assignee ?? '') === args.assignee) &&
-        contains(object.document.data, args.data || {}) &&
-        (!args.not_data || !contains(object.document.data, args.not_data)) &&
-        (args.blocked === undefined || object.blocked !== true))
+        (args.blocked === undefined || object.blocked !== true));
+      if (args.tiers) selected.sort((left, right) => {
+        const rank = tier(left) - tier(right);
+        if (rank) return rank;
+        for (const order of [args.order || []].flat()) {
+          const [key, direction] = order.split(' ');
+          const a = key.startsWith('data.') ? field(left.document, key) : field(left, key) ?? left.document.data[key];
+          const b = key.startsWith('data.') ? field(right.document, key) : field(right, key) ?? right.document.data[key];
+          if (a === undefined || b === undefined || a === b) continue;
+          const comparison = typeof a === 'number' ? a - b : String(a).localeCompare(String(b));
+          if (comparison) return direction === 'desc' ? -comparison : comparison;
+        }
+        return 0;
+      });
+      const rows = selected
         .map(object => ({address: object.address, revision: object.current_revision,
           kind: object.kind, parent: object.document.parent, present: object.document.present,
           status: object.document.present ? object.status?.tone || 'blue' : 'purple',

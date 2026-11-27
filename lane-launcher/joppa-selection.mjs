@@ -9,8 +9,8 @@ import {coveredBy} from './test-bindings.mjs';
 import {publicationReader, repositoryGit} from './publication-guard.mjs';
 import {requirementBranch, requirementPlan, assertRequirementHead} from './requirement-delivery.mjs';
 import {finalizationCandidate} from './requirement-finalizer.mjs';
-import {urgentTag, urgentSelection} from '../planning-joppa/urgent.mjs';
-import {filteredTasks, urgentTask} from './task-filter.mjs';
+import {urgentTag, selectionQuery} from '../planning-joppa/urgent.mjs';
+import {filteredTasks, taskCandidate} from './task-filter.mjs';
 import {nodeAssignee, nodeStageDone, nodePendingDelivery, taskPages, coversFields, validateFailedTaskStage, excludedNodeTag, saveNode} from './joppa-nodes.mjs';
 import {reservationReleased} from './reservation-release.mjs';
 import {repairCandidate, repairEvidence, repairParentReady} from './repair-delivery.mjs';
@@ -126,18 +126,6 @@ export async function heldTasks(config, read, visit, inventory, filters = {}) {
 }
 
 export async function nextTask(config) {
-  if (urgentTag(config) !== undefined) {
-    const urgent = await nextTaskPass(config, true);
-    if (urgent.candidate) return urgent;
-    const normal = await nextTaskPass(config);
-    normal.dependencyIssues.unshift(...urgent.dependencyIssues);
-    normal.selectionIssues.unshift(...urgent.selectionIssues);
-    return normal;
-  }
-  return nextTaskPass(config);
-}
-
-async function nextTaskPass(config, urgentPass = false) {
   const runs = runDirectories(config.stateDir).flatMap(dir => {
     try { return [readRun(path.join(dir, 'launch.json'))]; }
     catch (error) { if (error.code === 'ENOENT') return []; throw error; }
@@ -149,7 +137,8 @@ async function nextTaskPass(config, urgentPass = false) {
   const {order} = selectionOrder(config);
   // A server order sorts the Task list: the first Task that passes the checks is taken, and no other Task is read.
   // Repairs keep the first place from the list fields. Requirement delivery needs every Task of its unit, so it keeps the client order.
-  const sorted = urgentPass || Boolean(order) && config.delivery !== 'requirement';
+  const priority = urgentTag(config) !== undefined;
+  const sorted = priority || Boolean(order) && config.delivery !== 'requirement';
   const list = sorted ? {order} : {};
   let available = 0, held = 0;
   for (const worker of config.joppa.workers) {
@@ -188,23 +177,20 @@ async function nextTaskPass(config, urgentPass = false) {
     const publications = publicationReader(config, read);
     const eligible = [], {object, group} = await occupancyReader(config, read);
     const inventory = [], assigned = [];
-    if (urgentPass) {
-      const urgent = await urgentTask(config, read);
-      if (!urgent.length) continue;
-      // Repairs precede urgent work. This narrow query keeps the normal filter and all repair checks.
+    if (priority) {
       if (config.repairDelivery) {
-        const filter = config.joppa.filter;
-        for (const scope of [filter, urgentSelection(filter, config.urgent_tag)]) {
-          for await (const page of taskPages(read, {...scope, assignee: '',
-            data: {...scope.data, tags: [...new Set([...(scope.data?.tags || []), config.repairDelivery.redTag])],
-              delivery: {state: 'pending'}}, ...list}, coversFields(config)))
-            inventory.push(...page.items.filter(row => !inventory.some(prior => prior.address === row.address)));
-        }
+        const policy = config.repairDelivery, filter = config.joppa.filter;
+        const page = await read('joppa_objects', selectionQuery(config, {...filter, kind: Object.keys(types).filter(kind => types[kind].role === 'task'),
+          data: {...filter.data, ...policy.redData, tags: [...new Set([...(filter.data?.tags || []), policy.redTag])], delivery: {state: 'pending'}}}, {
+          fields: ['title', 'revision', 'parent', 'present', 'data.assignee', 'data.commit', 'data.priority', 'data.stage', 'data.delivery', ...coversFields(config)],
+          excludeTags: (config.joppa.excludeTags || []).filter(tag => tag !== policy.redTag), order}));
+        if (!Array.isArray(page?.items)) throw new Error('Repair selection returned no items');
+        inventory.push(...page.items.slice(0, 1));
       }
-      inventory.push(...urgent.filter(row => !inventory.some(repair => repair.address === row.address)));
+      const candidate = await taskCandidate(config, read);
+      inventory.push(...candidate.filter(row => !inventory.some(repair => repair.address === row.address)));
     } else await heldTasks(config, read, async task => { assigned.push(task); }, inventory, list);
-    const matches = urgentPass ? new Map(inventory.map(row => [row.address, row.revision])) :
-      await filteredTasks(config.urgent_tag === undefined ? config : {...config, urgent_tag: undefined}, read);
+    const matches = priority ? new Map(inventory.map(row => [row.address, row.revision])) : await filteredTasks(config, read);
     const priorities = config.joppa.priorities;
     if (priorities !== undefined) require(Array.isArray(priorities) && priorities.length && priorities.every(text),
       'joppa.priorities must contain priority values');
@@ -275,7 +261,7 @@ async function nextTaskPass(config, urgentPass = false) {
     };
     eligible.sort((a, b) => Number(repairCandidate(config, b)) - Number(repairCandidate(config, a)) || rank(a) - rank(b) || a.address.localeCompare(b.address));
     available = Math.max(available, eligible.length);
-    if (!urgentPass && config.delivery === 'requirement') {
+    if (!priority && config.delivery === 'requirement') {
       const candidate = await finalizationCandidate({config, worker,
         read: (tool, args) => api(config, worker, tool, {workspace: config.workspace, ...args}),
         object, group, rows: inventory, occupied: finalizing, runs});

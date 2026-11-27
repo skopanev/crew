@@ -58,6 +58,8 @@ def projection(name):
 
 
 def ordered(rows, config):
+    if 'urgent_tag' in config:
+        return rows
     def compare(left, right):
         for order in config.get("order", []):
             a, b = field(left, order["field"]), field(right, order["field"])
@@ -81,7 +83,9 @@ def members(assignment):
     return assignment.get("items") or [assignment["selected"]]
 
 
-def select(batch, rows):
+def select(batch, rows, urgent_tag=None):
+    if rows and urgent_tag and urgent_tag in (field(rows[0], 'data.tags') or []):
+        rows = [row for row in rows if urgent_tag in (field(row, 'data.tags') or [])]
     if not batch.get("unit_field"):
         return rows[:batch["size"]]
     units = {}
@@ -101,7 +105,9 @@ def select(batch, rows):
     return selected
 
 
-def ready(batch, rows):
+def ready(batch, rows, urgent_tag=None):
+    if rows and urgent_tag and all(urgent_tag in (field(row, 'data.tags') or []) for row in rows):
+        return True
     size = len({field(row, batch["unit_field"]) for row in rows}) if batch.get("unit_field") else len(rows)
     if size >= batch.get("min_size", 1):
         return True

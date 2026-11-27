@@ -1,4 +1,4 @@
-// The configured tag adds workspace-wide inputs before the unchanged local inputs.
+// The server tiers put the configured tag before the normal selection scope.
 export function urgentTag(config) {
   const tag = config.urgent_tag;
   if (tag === undefined) return undefined;
@@ -7,23 +7,26 @@ export function urgentTag(config) {
   return tag;
 }
 
-export function urgentSelection(selection, tag) {
-  const {depth, ...query} = selection;
-  return {...query, parent: '*', assignee: '', data: {...query.data,
-    tags: [...new Set([...(query.data?.tags || []), tag])]}};
+// Compatible stage inputs share one native OR query. An unconfigured flow keeps its original profiles.
+export function normalizeUrgent(config) {
+  if (urgentTag(config) === undefined || !config.inputs?.length ||
+      config.inputs.some(input => Object.keys(input).join() !== 'selection')) return config;
+  const selections = config.inputs.map(input => input.selection);
+  const withoutStage = selection => ({...selection, data: {...selection.data, stage: undefined}});
+  if (selections.some(selection => !selection.data?.stage ||
+      JSON.stringify(withoutStage(selection)) !== JSON.stringify(withoutStage(selections[0])))) return config;
+  const {inputs, ...base} = config;
+  return {...base, selection: {...selections[0], data: {...selections[0].data,
+    stage: [...new Set(selections.flatMap(selection => [selection.data.stage].flat()))]}}};
 }
 
-export function normalizeUrgent(config) {
-  const tag = urgentTag(config);
-  if (tag === undefined || config.urgent === true || config.input !== undefined || config.inputs?.some(input => input.urgent === true)) return config;
-  const normal = config.inputs || [{selection: config.selection}];
-  if (!config.workflow || !normal.every(input => input.selection)) return config;
-  const urgent = normal.map(input => {
-    const batch = input.batch ?? config.batch;
-    return {...input, urgent: true, selection: urgentSelection(input.selection, tag),
-      ...(batch ? {batch: {...batch, min_size: 1}} : {})};
-  });
-  return {...config, inputs: [...urgent, ...normal]};
+export function selectionQuery(config, selection, {fields, excludeTags = [], order, dataNone = {}, limit = 1}) {
+  const tag = urgentTag(config), {parent, depth, ...filter} = selection;
+  const scope = parent !== undefined || depth !== undefined ? {parent: parent ?? '*', ...(depth === undefined ? {} : {depth})} : {};
+  const excluded = {...dataNone, ...(excludeTags.length ? {tags: excludeTags} : {})};
+  return {...filter, parent: '*', assignee: '', fields, limit,
+    ...(Object.keys(excluded).length ? {data_none: excluded} : {}),
+    tiers: [{data_any: {tags: [tag]}}, scope], order: order?.length ? order : ['age asc']};
 }
 
 // Claim saves check these current fields again. The write still pins the full object revision.
