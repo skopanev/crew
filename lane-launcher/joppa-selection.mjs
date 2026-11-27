@@ -116,12 +116,15 @@ export async function nextTask(config) {
   const finalizing = new Set(reservations.filter(run => run.finalizeOnly).map(run =>
     `${run.requirement}\n${run.repositoryId || run.repository?.id || run.claim?.ticket?.repository}`));
   const dependencyIssues = new Map(), selectionIssues = new Map();
-  const order = config.joppa.order;
-  if (order !== undefined) require(Array.isArray(order) && order.length && order.every(item => item && typeof item === 'object' &&
-    ['asc', 'desc'].includes(item.direction) && typeof item.field === 'string' && /^[A-Za-z_][A-Za-z0-9_.-]{0,127}$/.test(item.field)),
+  const order = config.joppa.order, blocked = config.joppa.blocked;
+  if (order !== undefined) require((typeof order === 'string' || Array.isArray(order)) && [order].flat().length > 0 &&
+    [order].flat().every(item => typeof item === 'string' && /^[A-Za-z_][A-Za-z0-9_.-]{0,127} (asc|desc)$/.test(item.trim())),
     'joppa.order must name server fields with asc or desc');
   // A server order sorts the Task list: the first Task that passes the checks is taken, and no other Task is read.
-  const sorted = Boolean(order?.length) && config.delivery !== 'requirement';
+  // Repairs keep the first place from the list fields. A server filter for Tasks that do not wait for a dependency needs that order.
+  const sorted = Boolean(order) && config.delivery !== 'requirement';
+  require(blocked === undefined || blocked === false && sorted, 'joppa.blocked can only be false, and only with joppa.order');
+  const list = sorted ? {...(blocked === false ? {blocked} : {}), ...(order ? {order} : {})} : {};
   let available = 0, held = 0;
   for (const worker of config.joppa.workers) {
     const read = passReader(config, worker);
@@ -139,7 +142,7 @@ export async function nextTask(config) {
     const publications = publicationReader(config, read);
     const eligible = [], {object, group} = await occupancyReader(config, read);
     const inventory = [], assigned = [];
-    await heldTasks(config, read, async task => { assigned.push(task); }, inventory, sorted ? {order} : {});
+    await heldTasks(config, read, async task => { assigned.push(task); }, inventory, list);
     const matches = await filteredTasks(config, read);
     const priorities = config.joppa.priorities;
     if (priorities !== undefined) require(Array.isArray(priorities) && priorities.length && priorities.every(text),
@@ -149,6 +152,7 @@ export async function nextTask(config) {
       (!matches || matches.get(task.address) === task.revision);
     // Batch the Task details, then their immediate parents and local dependencies. Deeper reads stay single.
     const openTasks = inventory.filter(open);
+    const listed = sorted ? [...openTasks.filter(task => repairCandidate(config, task)), ...openTasks.filter(task => !repairCandidate(config, task))] : inventory;
     const tasks = await read.prefetch((sorted ? assigned : [...assigned, ...openTasks]).map(task => task.address));
     if (!sorted) await read.prefetch(tasks.flatMap(value => [value.document.parent, ...(value.document.links || [])
       .filter(link => link.relation === 'depends_on' && link.blocking === true && link.workspace === undefined)
@@ -162,7 +166,7 @@ export async function nextTask(config) {
     }
     held = Math.max(held, workerHeld);
     let coversOf;
-    for (const task of inventory) {
+    for (const task of listed) {
       if (!open(task)) continue;
         try {
           if (matches?.has(task.address)) {
