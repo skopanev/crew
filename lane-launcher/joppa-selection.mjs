@@ -16,6 +16,16 @@ import {repairCandidate, repairEvidence, repairParentReady} from './repair-deliv
 const require = (condition, message) => { if (!condition) throw new Error(message); };
 const text = value => typeof value === 'string' && value.trim();
 
+// The server order of the Task list and the server field that marks a Task which waits for a dependency. validateJoppa calls this at load.
+export function selectionOrder(config) {
+  const {order, blocked} = config.joppa ?? {};
+  if (order !== undefined) require((typeof order === 'string' || Array.isArray(order)) && [order].flat().length > 0 &&
+    [order].flat().every(item => typeof item === 'string' && /^[A-Za-z_][A-Za-z0-9_.-]{0,127} (asc|desc)$/.test(item.trim())),
+  'joppa.order must name server fields with asc or desc');
+  require(blocked === undefined || blocked === false, 'joppa.blocked can only be false');
+  return {order: order === undefined ? undefined : [order].flat(), blocked};
+}
+
 export function runHoldsTasks(run, currentTasks) {
   // Current archived Tasks cannot keep their former AC reserved. Omitted evidence stays conservative.
   if (Array.isArray(currentTasks) && currentTasks.every(node => node.document?.present === false)) return false;
@@ -94,8 +104,8 @@ export async function occupancyReader(config, read) {
   return {object, group};
 }
 
-export async function heldTasks(config, read, visit, inventory, filters = {}) {
-  for await (const page of taskPages(read, filters, coversFields(config))) {
+export async function heldTasks(config, read, visit, inventory, filters = {}, extraFields = []) {
+  for await (const page of taskPages(read, filters, [...coversFields(config), ...extraFields])) {
     for (const task of page.items) {
       inventory?.push(task);
       if (!nodeAssignee(task)) continue;
@@ -116,15 +126,12 @@ export async function nextTask(config) {
   const finalizing = new Set(reservations.filter(run => run.finalizeOnly).map(run =>
     `${run.requirement}\n${run.repositoryId || run.repository?.id || run.claim?.ticket?.repository}`));
   const dependencyIssues = new Map(), selectionIssues = new Map();
-  const order = config.joppa.order, blocked = config.joppa.blocked;
-  if (order !== undefined) require((typeof order === 'string' || Array.isArray(order)) && [order].flat().length > 0 &&
-    [order].flat().every(item => typeof item === 'string' && /^[A-Za-z_][A-Za-z0-9_.-]{0,127} (asc|desc)$/.test(item.trim())),
-    'joppa.order must name server fields with asc or desc');
+  const {order, blocked} = selectionOrder(config);
   // A server order sorts the Task list: the first Task that passes the checks is taken, and no other Task is read.
-  // Repairs keep the first place from the list fields. A server filter for Tasks that do not wait for a dependency needs that order.
+  // Repairs keep the first place from the list fields. Requirement delivery needs every Task of its unit, so it keeps the client order.
   const sorted = Boolean(order) && config.delivery !== 'requirement';
-  require(blocked === undefined || blocked === false && sorted, 'joppa.blocked can only be false, and only with joppa.order');
-  const list = sorted ? {...(blocked === false ? {blocked} : {}), ...(order ? {order} : {})} : {};
+  require(blocked === undefined || sorted, 'joppa.blocked needs joppa.order and a delivery other than requirement');
+  const list = sorted ? {order} : {};
   let available = 0, held = 0;
   for (const worker of config.joppa.workers) {
     const read = passReader(config, worker);
@@ -139,10 +146,30 @@ export async function nextTask(config) {
     const reserved = new Set(pending.flatMap(run =>
       run.finalizeOnly ? [{address: run.task}] : run.claim ? claimTasks(run) : runTasks(run)).map(task => task.address));
     const dependencies = dependencyCheck(read, {beforeClaim: true});
+    // A Task whose blocker is archived without a delivered commit goes back to planning.
+    const replan = async (task, dependency) => {
+      if (dependency.ready || dependency.code !== 'DEPENDENCY_REPLAN') return false;
+      const current = await object(task.address);
+      if (current.current_revision !== task.revision || nodeAssignee(current)) return true;
+      const run = {config, workspace: config.workspace, joppaWorker: worker};
+      const reason = `DEPENDENCY_REPLAN: ${dependency.blocker} is archived without a delivered commit`;
+      if (config.launchLanes === false) {
+        selectionIssues.set(task.address, {task: task.address, revision: task.revision, code: dependency.code, message: reason});
+        return true;
+      }
+      await mutateTasks(run, batchRequest(run, [
+        saveNode(current, {stage: config.FAILED_TASK_STAGE}, reason),
+        {op: 'note', target: task.address, id: `dependency-replan-${current.current_revision}`, text: reason},
+      ])).catch(error => {
+        if (error.rejected && /revision.*changed|revision.*conflict/i.test(error.message)) error.code = 'CANDIDATE_INVALID';
+        throw error;
+      });
+      return true;
+    };
     const publications = publicationReader(config, read);
     const eligible = [], {object, group} = await occupancyReader(config, read);
     const inventory = [], assigned = [];
-    await heldTasks(config, read, async task => { assigned.push(task); }, inventory, list);
+    await heldTasks(config, read, async task => { assigned.push(task); }, inventory, list, blocked === false ? ['blocked'] : []);
     const matches = await filteredTasks(config, read);
     const priorities = config.joppa.priorities;
     if (priorities !== undefined) require(Array.isArray(priorities) && priorities.length && priorities.every(text),
@@ -169,6 +196,8 @@ export async function nextTask(config) {
     for (const task of listed) {
       if (!open(task)) continue;
         try {
+          // A Task which the server marks as blocked is no candidate. Its archived blocker without a commit still goes back to planning.
+          if (blocked === false && task.blocked === true) { await replan(task, await dependencies(task.address)); continue; }
           if (matches?.has(task.address)) {
             const data = (await object(task.address)).document.data;
             try { taskRepositoryChoice(config, data, {required: true}); }
@@ -177,26 +206,8 @@ export async function nextTask(config) {
           const context = await group(task.address);
           if (!context) continue;
           const dependency = await dependencies(task.address);
+          if (await replan(task, dependency)) continue;
           if (!dependency.ready) {
-            if (dependency.code === 'DEPENDENCY_REPLAN') {
-              const current = await object(task.address);
-              if (current.current_revision !== task.revision || nodeAssignee(current)) continue;
-              const run = {config, workspace: config.workspace, joppaWorker: worker};
-              const reason = `DEPENDENCY_REPLAN: ${dependency.blocker} is archived without a delivered commit`;
-              if (config.launchLanes === false) {
-                selectionIssues.set(task.address, {task: task.address, revision: task.revision,
-                  code: dependency.code, message: reason});
-                continue;
-              }
-              await mutateTasks(run, batchRequest(run, [
-                saveNode(current, {stage: config.FAILED_TASK_STAGE}, reason),
-                {op: 'note', target: task.address, id: `dependency-replan-${current.current_revision}`, text: reason},
-              ])).catch(error => {
-                if (error.rejected && /revision.*changed|revision.*conflict/i.test(error.message)) error.code = 'CANDIDATE_INVALID';
-                throw error;
-              });
-              continue;
-            }
             if (dependency.code) dependencyIssues.set(`${task.address}\n${dependency.consumer}\n${dependency.blocker}`,
               {task: task.address, ...dependency});
             continue;
@@ -230,7 +241,7 @@ export async function nextTask(config) {
       return index < 0 ? Number.MAX_SAFE_INTEGER : index;
     };
     eligible.sort((a, b) => Number(repairCandidate(config, b)) - Number(repairCandidate(config, a)) || rank(a) - rank(b) || a.address.localeCompare(b.address));
-    available = Math.max(available, sorted ? openTasks.length : eligible.length);
+    available = Math.max(available, eligible.length);
     if (config.delivery === 'requirement') {
       const candidate = await finalizationCandidate({config, worker,
         read: (tool, args) => api(config, worker, tool, {workspace: config.workspace, ...args}),

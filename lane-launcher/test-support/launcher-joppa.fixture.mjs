@@ -95,6 +95,8 @@ async function packageFixture(t, mode = 'success') {
           'data.assignee': object.document.data.assignee ?? null, 'data.commit': object.document.data.commit ?? null,
           'data.projects': object.document.data.projects ?? null, 'data.priority': object.document.data.priority ?? null,
           'data.stage': object.document.data.stage ?? null,
+          // A computed field of the Joppa server; a test sets it on the object.
+          ...(object.blocked === undefined ? {} : {blocked: object.blocked}),
           ...Object.fromEntries((args.fields || []).filter(field => field.startsWith('data.') &&
             !['data.assignee', 'data.commit', 'data.projects', 'data.priority'].includes(field))
             .map(field => [field, object.document.data[field.slice(5)] ?? null]))}))
