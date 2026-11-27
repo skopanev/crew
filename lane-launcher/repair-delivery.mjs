@@ -56,25 +56,33 @@ export function repairEvidence(config, node) {
     if (index && !fs.existsSync(folder)) continue;
     const root = fs.realpathSync(folder);
     need(root.startsWith(source + path.sep), 'the evidence root must be inside the configured read-only source root');
-    for (const entry of fs.readdirSync(root, {withFileTypes: true})) {
-      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-      const artifacts = path.join(root, entry.name, 'artifacts'), inputFile = path.join(artifacts, 'input.json'), stateFile = path.join(artifacts, 'lander.json');
-      if (!fs.existsSync(inputFile) || !fs.existsSync(stateFile)) continue;
+    // The Lander removes the entry of a landed Task while it writes. A folder that goes on the way is skipped.
+    const evidenceOf = name => {
+      const artifacts = path.join(root, name, 'artifacts'), inputFile = path.join(artifacts, 'input.json'), stateFile = path.join(artifacts, 'lander.json');
+      if (!fs.existsSync(inputFile) || !fs.existsSync(stateFile)) return null;
       need(fs.realpathSync(artifacts).startsWith(root + path.sep), 'the evidence folder escapes its configured root');
-      if ([inputFile, stateFile].some(file => !fs.lstatSync(file).isFile() || fs.lstatSync(file).isSymbolicLink())) continue;
+      if ([inputFile, stateFile].some(file => !fs.lstatSync(file).isFile() || fs.lstatSync(file).isSymbolicLink())) return null;
       let input, state;
       try { input = JSON.parse(fs.readFileSync(inputFile, 'utf8')); state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); }
-      catch { continue; }
+      catch { return null; }
       const original = (input.items || [input.selected]).find(item => item?.address === node.address);
       if (!original || original.document?.data?.delivery?.branch !== delivery.branch ||
           original.document.data.delivery.head !== delivery.head || state.repository !== repo.id || state.target !== delivery.target ||
-          !state.failed?.[node.address] || !state.pins?.some(pin => pin.address === node.address && pin.head === delivery.head && pin.branch === delivery.branch)) continue;
+          !state.failed?.[node.address] || !state.pins?.some(pin => pin.address === node.address && pin.head === delivery.head && pin.branch === delivery.branch)) return null;
       need(digest(original, policy) === digest(node, policy), 'the original Task contract changed after its branch failed');
       const relative = path.relative(source, artifacts).split(path.sep).join('/');
-      matches.push({branch: delivery.branch, head: delivery.head, target: delivery.target,
-        reason: state.failed[node.address], run: entry.name,
+      return {branch: delivery.branch, head: delivery.head, target: delivery.target,
+        reason: state.failed[node.address], run: name,
         evidence: '/workspace/' + path.basename(source) + '/' + relative,
-        at: fs.statSync(stateFile).mtimeMs});
+        at: fs.statSync(stateFile).mtimeMs};
+    };
+    for (const entry of fs.readdirSync(root, {withFileTypes: true})) {
+      // A folder of the Lander in the making starts with a dot.
+      if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
+      let match;
+      try { match = evidenceOf(entry.name); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; continue; }
+      if (match) matches.push(match);
     }
   }
   need(matches.length > 0, 'no saved Lander failure matches this exact Task and branch head');
