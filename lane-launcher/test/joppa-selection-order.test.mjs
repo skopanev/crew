@@ -92,7 +92,7 @@ test('a Task the server marks as blocked is skipped as a candidate, and an archi
   f.queue.push('task:gone');
   f.objects.get('task:t1').document.links = [{relation: 'depends_on', blocking: true, target: 'task:gone'}];
   f.calls.length = 0;
-  const next = await nextTask(withOrder(f, {blocked: false}));
+  const next = await nextTask({...withOrder(f, {blocked: false}), launchLanes: false});
   assert.equal(next.selectionIssues[0]?.code, 'DEPENDENCY_REPLAN');
   assert.equal(next.selectionIssues[0]?.task, 'task:t1');
 });

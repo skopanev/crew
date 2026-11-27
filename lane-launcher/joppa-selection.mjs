@@ -180,6 +180,8 @@ export async function nextTask(config) {
     // Batch the Task details, then their immediate parents and local dependencies. Deeper reads stay single.
     const openTasks = inventory.filter(open);
     const listed = sorted ? [...openTasks.filter(task => repairCandidate(config, task)), ...openTasks.filter(task => !repairCandidate(config, task))] : inventory;
+    // The first listed Task ends the pass. A blocked Task later in the order still gets its replan check here.
+    if (blocked === false) for (const task of listed) if (task.blocked === true) await replan(task, await dependencies(task.address));
     const tasks = await read.prefetch((sorted ? assigned : [...assigned, ...openTasks]).map(task => task.address));
     if (!sorted) await read.prefetch(tasks.flatMap(value => [value.document.parent, ...(value.document.links || [])
       .filter(link => link.relation === 'depends_on' && link.blocking === true && link.workspace === undefined)
@@ -196,8 +198,8 @@ export async function nextTask(config) {
     for (const task of listed) {
       if (!open(task)) continue;
         try {
-          // A Task which the server marks as blocked is no candidate. Its archived blocker without a commit still goes back to planning.
-          if (blocked === false && task.blocked === true) { await replan(task, await dependencies(task.address)); continue; }
+          // A Task which the server marks as blocked is no candidate. Its replan check ran before this loop.
+          if (blocked === false && task.blocked === true) continue;
           if (matches?.has(task.address)) {
             const data = (await object(task.address)).document.data;
             try { taskRepositoryChoice(config, data, {required: true}); }
