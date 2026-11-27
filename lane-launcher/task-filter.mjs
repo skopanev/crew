@@ -25,16 +25,17 @@ export function validateTaskFilter(config) {
 }
 
 // One server call returns urgent work or the first normal item in the configured scope.
-export async function taskCandidate(config, read) {
+export async function taskCandidate(config, read, {limit = 1, cursor, page: fullPage = false} = {}) {
   if (urgentTag(config) === undefined) return null;
   const tags = [...new Set([...(config.joppa.excludeTags || []), ...(config.repairDelivery ? [config.repairDelivery.redTag] : [])])];
-  const page = await read('joppa_objects', selectionQuery(config, {...config.joppa.filter, kind: await roleKinds(read, 'task')}, {
+  const query = selectionQuery(config, {...config.joppa.filter, kind: await roleKinds(read, 'task')}, {
     fields: ['title', 'revision', 'parent', 'present', 'data.assignee', 'data.commit', 'data.priority',
       'data.stage', 'data.delivery', 'data.tags', 'kind', ...coversFields(config)],
     excludeTags: tags, dataNone: {'delivery.state': ['pending']},
-    order: config.joppa.order ?? ['dependents desc', 'data.priority asc', 'age asc']}));
+    order: config.joppa.order ?? ['dependents desc', 'data.priority asc', 'age asc'], limit, candidate: true});
+  const page = await read('joppa_objects', {...query, ...(cursor ? {cursor} : {})});
   if (!Array.isArray(page?.items)) throw new Error('Task selection returned no items');
-  return page.items.slice(0, 1);
+  return fullPage ? page : page.items;
 }
 
 // The revision from the filtered list must match the revision used by the claim save.

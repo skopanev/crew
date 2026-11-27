@@ -24,9 +24,9 @@ export async function configuredSelection({config, root, tokenFile, signal, rows
     const {input, request} = entry, profile = request ? forcedConfig(entry.profile) : entry.profile;
     const blocked = pool.size >= concurrency || occupied?.get(profile.slot) > 0;
     const result = await nextConfiguredItem(profile, tokenFile, signal,
-      (row, effective, read) => blocked || busy(row.address) || skipRetry(row) || conflicts(row, effective, read), stats);
+      (row, effective, read) => blocked || busy(row.address) || skipRetry(row) || conflicts(row, effective, read), stats, {freeSlots: Math.max(1, concurrency - pool.size)});
     count += result.count; filtered += result.filtered; queue.push(...result.queue);
-    if (request && (result.count === 0 || !blocked && result.filtered === result.count)) {
+    if (request && result.exhausted !== false && (result.count === 0 || !blocked && result.filtered === result.count)) {
       consumeFlush(request); console.log(`nothing to flush: ${request.slot}`);
     }
     if (!next && result.next) {

@@ -1,3 +1,4 @@
+import {batchField} from './flow-batch.mjs';
 // The server tiers put the configured tag before the normal selection scope.
 export function urgentTag(config) {
   const tag = config.urgent_tag;
@@ -7,7 +8,7 @@ export function urgentTag(config) {
   return tag;
 }
 
-// Compatible stage inputs share one native OR query. An unconfigured flow keeps its original profiles.
+// Compatible stage inputs share one query with ordered stage tiers.
 export function normalizeUrgent(config) {
   if (urgentTag(config) === undefined || !config.inputs?.length ||
       config.inputs.some(input => Object.keys(input).join() !== 'selection')) return config;
@@ -17,17 +18,23 @@ export function normalizeUrgent(config) {
       JSON.stringify(withoutStage(selection)) !== JSON.stringify(withoutStage(selections[0])))) return config;
   const {inputs, ...base} = config;
   const {stage, ...data} = selections[0].data;
-  return {...base, selection: {...selections[0], data, data_any: {...selections[0].data_any,
+  return {...base, urgent_stages: [...new Set(selections.map(selection => selection.data.stage))], selection: {...selections[0], data, data_any: {...selections[0].data_any,
     stage: [...new Set(selections.flatMap(selection => [selection.data.stage].flat()))]}}};
 }
 
-export function selectionQuery(config, selection, {fields, excludeTags = [], order, dataNone = {}, limit = 1}) {
+export function selectionQuery(config, selection, {fields, excludeTags = [], order, dataNone = {}, limit = 1, candidate = false}) {
   const tag = urgentTag(config), {parent, depth, ...filter} = selection;
   const scope = parent !== undefined || depth !== undefined ? {parent: parent ?? '*', ...(depth === undefined ? {} : {depth})} : {};
+  const stages = (config.urgent_stages || [undefined]).map(stage => stage ? {data: {stage}} : {});
+  const statusOrder = config.order?.find(item => item.field === 'status' && item.values);
+  const statuses = statusOrder ? [...(statusOrder.direction === 'desc' ? [...statusOrder.values].reverse() : statusOrder.values).map(status => ({status})), {}] : [{}];
+  const profiles = stages.flatMap(stage => statuses.map(status => ({...stage, ...status})));
   const excluded = {...dataNone, ...(excludeTags.length ? {tags: excludeTags} : {})};
   return {...filter, parent: '*', assignee: '', fields, limit,
     ...(Object.keys(excluded).length ? {data_none: excluded} : {}),
-    tiers: [{data_any: {tags: [tag]}}, scope], order: order?.length ? order : ['age asc']};
+    ...(candidate ? {blocked: false} : {}),
+    tiers: profiles.map(profile => ({data_any: {tags: [tag]}, ...profile}))
+      .concat(profiles.map(profile => ({...scope, ...profile}))), order: order?.length ? order : ['age asc']};
 }
 
 // Claim saves check these current fields again. The write still pins the full object revision.
@@ -36,10 +43,38 @@ export function urgentMatches(config, node) {
   if (tag === undefined || !node.document?.data?.tags?.includes(tag)) return false;
   const data = node.document.data;
   const contains = (actual, expected) => Array.isArray(expected) ? Array.isArray(actual) ?
-    expected.every(value => actual.some(item => contains(item, value))) : expected.some(value => contains(actual, value)) :
+    expected.every(value => actual.some(item => contains(item, value))) : false :
     expected && typeof expected === 'object' ? actual && typeof actual === 'object' &&
       Object.entries(expected).every(([key, value]) => contains(actual[key], value)) : actual === expected;
-  return contains(data, filter?.data || {}) && !data.assignee &&
+  const field = name => name.split('.').reduce((value, key) => value?.[key], data);
+  return contains(data, filter?.data || {}) && Object.entries(filter?.data_any || {}).every(([name, values]) =>
+    values.some(value => contains([field(name)].flat(), [value]))) && !data.assignee &&
     (filter?.owner === undefined || filter.owner === data.owner) &&
     (filter?.status === undefined || [filter.status].flat().includes(node.status?.tone ?? node.status));
+}
+
+// Each selection pass reads at most three windows unless it must complete batch units.
+export async function* selectionPages(read, query, {maxPages = 3, unitField, unitCount} = {}) {
+  const seen = new Set();
+  let cursor;
+  const units = new Set();
+  for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+    const page = await read('joppa_objects', {...query, ...(cursor ? {cursor} : {})});
+    if (!Array.isArray(page?.items)) throw new Error('Configured selection returned no items');
+    yield page;
+    if (unitField) for (const row of page.items) {
+      const unit = batchField(row, unitField);
+      if (typeof unit !== 'string' || !unit) throw new Error('batch item lacks its unit field');
+      if (units.size < unitCount) units.add(unit);
+    }
+    cursor = page.next_cursor;
+    if (cursor && unitField?.startsWith('data.') && units.size >= unitCount) {
+      const complete = {...query, limit: 25, data_any: {...query.data_any, [unitField.replace(/^data\./, '')]: [...units]}};
+      yield* selectionPages(read, complete, {maxPages: Infinity});
+      return;
+    }
+    if (!cursor) return;
+    if (seen.has(cursor)) throw new Error('Configured selection pagination did not advance');
+    seen.add(cursor);
+  }
 }

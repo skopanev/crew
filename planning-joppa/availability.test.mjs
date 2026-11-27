@@ -90,3 +90,16 @@ test('the dashboard refreshes counts at full capacity and never counts claimed r
       call.args.assignee === '' && call.args.cursor === undefined && call.args.limit === undefined));
   } finally { await run.stop(); }
 });
+
+
+test('urgent data_any stage counts use the native tier scope', async () => {
+  const calls = [];
+  const config = {workspace: 'fixture', urgent_tag: 'urgent', urgent_stages: ['to_prepare', 'to_task'],
+    selection: {kind: 'ac', parent: 'domain:wallet', data: {}, data_any: {stage: ['to_prepare', 'to_task']}}, exclude_tags: ['stuck']};
+  const result = await availableCounts(config, null, null, true, async args => {calls.push(args); return {total: 7};});
+  assert.equal(result.text, '7');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].data_any.stage, ['to_prepare', 'to_task']);
+  assert.equal(calls[0].tiers.length, 4);
+  assert.equal(calls[0].blocked, undefined);
+});

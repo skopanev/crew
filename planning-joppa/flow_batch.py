@@ -84,8 +84,9 @@ def members(assignment):
 
 
 def select(batch, rows, urgent_tag=None):
-    if rows and urgent_tag and urgent_tag in (field(rows[0], 'data.tags') or []):
-        rows = [row for row in rows if urgent_tag in (field(row, 'data.tags') or [])]
+    if rows and urgent_tag:
+        urgent = urgent_tag in (field(rows[0], 'data.tags') or [])
+        rows = [row for row in rows if (urgent_tag in (field(row, 'data.tags') or [])) == urgent]
     if not batch.get("unit_field"):
         return rows[:batch["size"]]
     units = {}

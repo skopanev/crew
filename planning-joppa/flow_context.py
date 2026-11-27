@@ -97,20 +97,99 @@ def related_context(api, config, selected, schema):
     return context
 
 
-def selection_rows(api, config, fields):
+def selection_rows(api, config, fields, anchor=None):
     selection = config['selection']
     if 'urgent_tag' not in config:
         yield from pages(api, config['workspace'], {**selection, 'fields': fields})
         return
     scope = {'parent': selection.get('parent', '*'), **({'depth': selection['depth']} if 'depth' in selection else {})} if any(key in selection for key in ('parent', 'depth')) else {}
     query = {key: value for key, value in selection.items() if key not in ('parent', 'depth')}
+    excluded_tags = list(config.get('exclude_tags', []))
+    if anchor:
+        if config['urgent_tag'] in (anchor['document']['data'].get('tags') or []):
+            query['data'] = {**query.get('data', {}), 'tags': list(dict.fromkeys([*query.get('data', {}).get('tags', []), config['urgent_tag']]))}
+        else:
+            excluded_tags.append(config['urgent_tag'])
     order = [item['field'] + ' ' + item['direction'] for item in config.get('order', [])] or ['age asc']
-    result = api.call('joppa_objects', {**query, 'workspace': config['workspace'], 'parent': '*', 'assignee': '',
-        'fields': fields, 'limit': (config.get('batch') or {}).get('size', 1), 'order': order,
-        **({'data_none': {'tags': config['exclude_tags']}} if config.get('exclude_tags') else {}),
-        'tiers': [{'data_any': {'tags': [config['urgent_tag']]}}, scope]})
-    require(isinstance(result.get('items'), list), 'Configured selection returned no items')
-    yield from result['items']
+    stages = [{'data': {'stage': stage}} for stage in config.get('urgent_stages', [])] or [{}]
+    status_order = next((item for item in config.get('order', []) if item['field'] == 'status' and item.get('values')), None)
+    statuses = ([{'status': value} for value in (list(reversed(status_order['values'])) if status_order['direction'] == 'desc' else status_order['values'])] + [{}]) if status_order else [{}]
+    profiles = [{**stage, **status} for stage in stages for status in statuses]
+    tiers = [{'data_any': {'tags': [config['urgent_tag']]}, **profile} for profile in profiles] + [{**scope, **profile} for profile in profiles]
+    cursor, seen, page_index = None, set(), 0
+    batch = config.get('batch') or {}
+    unit_field = batch.get('unit_field')
+    units = {flow_batch.field(anchor, unit_field)} if anchor and unit_field else set()
+    complete, revisions = False, {}
+    while True:
+        result = api.call('joppa_objects', {**query, 'workspace': config['workspace'], 'parent': '*', 'assignee': '',
+            'fields': fields, 'limit': (config.get('batch') or {}).get('size', max(1, config.get('concurrency', 1))), 'order': order,
+            **({'data_none': {'tags': excluded_tags}} if excluded_tags else {}),
+            'tiers': tiers, **({'cursor': cursor} if cursor else {})})
+        require(isinstance(result.get('items'), list), 'Configured selection returned no items')
+        for row in result['items']:
+            address = row.get('address')
+            require(address and type(row.get('revision')) is int, 'selected row lacks its address or revision')
+            if address in revisions:
+                require(revisions[address] == row['revision'], 'batch item changed during selection')
+                continue
+            revisions[address] = row['revision']
+            yield row
+        if unit_field and not complete:
+            for row in result['items']:
+                unit = flow_batch.field(row, unit_field)
+                require(isinstance(unit, str) and unit, 'batch item lacks its unit field')
+                if len(units) < batch['size']:
+                    units.add(unit)
+        cursor = result.get('next_cursor')
+        page_index += 1
+        if cursor and unit_field and unit_field.startswith('data.') and not complete and len(units) >= batch['size']:
+            query = {**query, 'data_any': {**query.get('data_any', {}), unit_field.removeprefix('data.'): list(units)}}
+            cursor, seen, complete = None, set(), True
+            continue
+        if not cursor or not (config.get('batch') or {}).get('unit_field') and page_index >= 3:
+            return
+        require(cursor not in seen, 'Configured selection pagination did not advance')
+        seen.add(cursor)
+
+
+def matches_data(data, selection):
+    if not contains(data, selection.get('data', {})):
+        return False
+    for name, values in selection.get('data_any', {}).items():
+        actual = flow_batch.field({'data': data}, 'data.' + name)
+        actual = actual if isinstance(actual, list) else [actual]
+        if not any(contains(actual, [value]) for value in values):
+            return False
+    return True
+
+
+def selected_matches(api, config, selected):
+    selection, data = config['selection'], selected['document']['data']
+    if not matches_data(data, selection) or data.get('assignee'):
+        return False
+    kinds = selection['kind'] if isinstance(selection['kind'], list) else [selection['kind']]
+    if selected['kind'] not in kinds or selection.get('owner', data.get('owner')) != data.get('owner'):
+        return False
+    status = selected.get('status')
+    status = status.get('tone') if isinstance(status, dict) else status
+    if 'status' in selection and status not in ([selection['status']] if isinstance(selection['status'], str) else selection['status']):
+        return False
+    if config.get('urgent_tag') in (data.get('tags') or []):
+        return True
+    if 'parent' not in selection and 'depth' not in selection:
+        return True
+    parent, depth, seen = selected['document'].get('parent'), 1, {selected['address']}
+    while parent:
+        if depth > selection.get('depth', float('inf')):
+            return False
+        if parent == selection.get('parent'):
+            return True
+        require(parent not in seen, 'selected parent chain contains a cycle')
+        seen.add(parent)
+        parent = object_read(api, config['workspace'], parent)['document'].get('parent')
+        depth += 1
+    return selection.get('parent', '*') == '*'
 
 
 def load(api, config, address):
@@ -118,7 +197,7 @@ def load(api, config, address):
     schema = api.call("joppa_tree", {"workspace": workspace})["schema"]
     help = api.call("joppa_help", {"workspace": workspace, "op": "save_object"})
     selected = object_read(api, workspace, address)
-    require(contains(selected["document"]["data"], config["selection"].get("data", {})),
+    require(matches_data(selected["document"]["data"], config["selection"]),
             "selected object data differs from the configured filter")
     require(not any(tag in (selected["document"]["data"].get("tags") or []) for tag in config.get("exclude_tags", [])),
             "selected object has an excluded tag")
@@ -127,15 +206,20 @@ def load(api, config, address):
               *[item["field"] for item in config.get("order", [])]]
     if config.get("admission_module"):
         fields.extend(["title", "kind", "parent"])
-    rows = selection_rows(api, config, list(dict.fromkeys(fields)) if batch or config.get("admission_module") else ["revision"])
-    rows = (item for item in rows if not any(tag in (flow_batch.field(item, "data.tags") or []) for tag in config.get("exclude_tags", [])))
-    candidates = list(rows) if batch else None
-    if batch:
-        candidates = admitted_rows(config, candidates)
-    row = next((item for item in candidates if item.get("address") == address), None) if batch else \
-          next((item for item in rows if item.get("address") == address), None)
+    if 'urgent_tag' in config:
+        require(selected_matches(api, config, selected), "selected object no longer matches the configured filter")
+        row = {**selected, 'revision': selected['current_revision'], 'parent': selected['document'].get('parent')}
+        if batch:
+            candidates = admitted_rows(config, list(selection_rows(api, config, list(dict.fromkeys(fields)), anchor=selected)))
+            candidates = [row, *[item for item in candidates if item['address'] != address]]
+    else:
+        rows = selection_rows(api, config, list(dict.fromkeys(fields)) if batch or config.get("admission_module") else ["revision"])
+        rows = (item for item in rows if not any(tag in (flow_batch.field(item, "data.tags") or []) for tag in config.get("exclude_tags", [])))
+        candidates = admitted_rows(config, list(rows)) if batch else None
+        row = next((item for item in candidates if item.get("address") == address), None) if batch else \
+              next((item for item in rows if item.get("address") == address), None)
     require(row and row.get("revision") == selected["current_revision"], "selected object no longer matches the configured filter")
-    require(batch or admitted_rows(config, [row]), "configured admission rejected the selected object")
+    require(batch and "urgent_tag" not in config or admitted_rows(config, [row]), "configured admission rejected the selected object")
     if config.get("exclude_children") is not None:
         require(not children(api, config, selected, config["exclude_children"], excluding=True), "selected object has excluded children")
     refs = {}
@@ -176,7 +260,7 @@ def load(api, config, address):
         items = []
         for candidate in packed:
             item = selected if candidate["address"] == address else object_read(api, workspace, candidate["address"])
-            require(contains(item["document"]["data"], config["selection"].get("data", {})),
+            require(matches_data(item["document"]["data"], config["selection"]),
                     "batch object data differs from the configured filter")
             require(item["current_revision"] == candidate["revision"], "batch item changed during selection")
             require(not batch.get("by") or flow_batch.field(item, batch["by"]) == group,

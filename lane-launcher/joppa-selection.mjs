@@ -9,7 +9,7 @@ import {coveredBy} from './test-bindings.mjs';
 import {publicationReader, repositoryGit} from './publication-guard.mjs';
 import {requirementBranch, requirementPlan, assertRequirementHead} from './requirement-delivery.mjs';
 import {finalizationCandidate} from './requirement-finalizer.mjs';
-import {urgentTag, selectionQuery} from '../planning-joppa/urgent.mjs';
+import {urgentTag, selectionQuery, selectionPages} from '../planning-joppa/urgent.mjs';
 import {filteredTasks, taskCandidate} from './task-filter.mjs';
 import {nodeAssignee, nodeStageDone, nodePendingDelivery, taskPages, coversFields, validateFailedTaskStage, excludedNodeTag, saveNode} from './joppa-nodes.mjs';
 import {reservationReleased} from './reservation-release.mjs';
@@ -125,7 +125,7 @@ export async function heldTasks(config, read, visit, inventory, filters = {}) {
   }
 }
 
-export async function nextTask(config) {
+export async function nextTask(config, {freeSlots = config.limit ?? 1} = {}) {
   const runs = runDirectories(config.stateDir).flatMap(dir => {
     try { return [readRun(path.join(dir, 'launch.json'))]; }
     catch (error) { if (error.code === 'ENOENT') return []; throw error; }
@@ -176,84 +176,103 @@ export async function nextTask(config) {
     };
     const publications = publicationReader(config, read);
     const eligible = [], {object, group} = await occupancyReader(config, read);
-    const inventory = [], assigned = [];
-    if (priority) {
+    const assigned = [];
+    let workerInventory = [];
+    const inventories = async function* () {
+      if (!priority) {
+        const inventory = [];
+        await heldTasks(config, read, async task => { assigned.push(task); }, inventory, list);
+        yield inventory;
+        return;
+      }
       if (config.repairDelivery) {
         const policy = config.repairDelivery, filter = config.joppa.filter;
-        const page = await read('joppa_objects', selectionQuery(config, {...filter, kind: Object.keys(types).filter(kind => types[kind].role === 'task'),
+        const repairQuery = selectionQuery(config, {...filter, kind: Object.keys(types).filter(kind => types[kind].role === 'task'),
           data: {...filter.data, ...policy.redData, tags: [...new Set([...(filter.data?.tags || []), policy.redTag])], delivery: {state: 'pending'}}}, {
           fields: ['title', 'revision', 'parent', 'present', 'data.assignee', 'data.commit', 'data.priority', 'data.stage', 'data.delivery', ...coversFields(config)],
-          excludeTags: (config.joppa.excludeTags || []).filter(tag => tag !== policy.redTag), order}));
-        if (!Array.isArray(page?.items)) throw new Error('Repair selection returned no items');
-        inventory.push(...page.items.slice(0, 1));
+          excludeTags: (config.joppa.excludeTags || []).filter(tag => tag !== policy.redTag), order, limit: Math.max(1, freeSlots), candidate: true});
+        for await (const page of selectionPages(read, repairQuery)) yield page.items;
       }
-      const candidate = await taskCandidate(config, read);
-      inventory.push(...candidate.filter(row => !inventory.some(repair => repair.address === row.address)));
-    } else await heldTasks(config, read, async task => { assigned.push(task); }, inventory, list);
-    const matches = priority ? new Map(inventory.map(row => [row.address, row.revision])) : await filteredTasks(config, read);
-    const priorities = config.joppa.priorities;
-    if (priorities !== undefined) require(Array.isArray(priorities) && priorities.length && priorities.every(text),
-      'joppa.priorities must contain priority values');
-    const open = task => task.present === true && !reserved.has(task.address) &&
-      !nodeStageDone(task) && (!nodePendingDelivery(task) || repairCandidate(config, task)) &&
-      !nodeAssignee(task) && !(priorities && !priorities.includes(task['data.priority'])) &&
-      (!matches || matches.get(task.address) === task.revision);
-    // Batch the Task details, then their immediate parents and local dependencies. Deeper reads stay single.
-    const openTasks = inventory.filter(open);
-    const listed = sorted ? [...openTasks.filter(task => repairCandidate(config, task)), ...openTasks.filter(task => !repairCandidate(config, task))] : inventory;
-    const tasks = await read.prefetch((sorted ? assigned : [...assigned, ...openTasks]).map(task => task.address));
-    if (!sorted) await read.prefetch(tasks.flatMap(value => [value.document.parent, ...(value.document.links || [])
-      .filter(link => link.relation === 'depends_on' && link.blocking === true && link.workspace === undefined)
-      .map(link => link.target)]));
-    let workerHeld = 0;
-    for (const task of assigned) {
-      const current = await object(task.address, {allowArchived: true});
-      if (!current.document.present) continue;
-      // An ambiguous declaration that names one of these repositories still occupies it.
-      try { if (taskRepositoryChoice(config, current.document.data)) workerHeld++; } catch { workerHeld++; }
-    }
-    held = Math.max(held, workerHeld);
+      let cursor;
+      const seen = new Set();
+      for (let pageIndex = 0; pageIndex < 3; pageIndex++) {
+        const page = await taskCandidate(config, read, {limit: Math.max(1, freeSlots), cursor, page: true});
+        yield page.items;
+        cursor = page.next_cursor;
+        if (!cursor) break;
+        require(!seen.has(cursor), 'Task selection pagination did not advance');
+        seen.add(cursor);
+      }
+    };
     let coversOf;
-    for (const task of listed) {
-      if (!open(task)) continue;
-        try {
-          if (matches?.has(task.address)) {
-            const data = (await object(task.address)).document.data;
-            try { taskRepositoryChoice(config, data, {required: true}); }
-            catch (error) { error.code ||= 'CANDIDATE_INVALID'; throw error; }
+    for await (const inventory of inventories()) {
+      workerInventory = inventory;
+      const matches = priority ? new Map(inventory.map(row => [row.address, row.revision])) : await filteredTasks(config, read);
+      const priorities = config.joppa.priorities;
+      if (priorities !== undefined) require(Array.isArray(priorities) && priorities.length && priorities.every(text),
+        'joppa.priorities must contain priority values');
+      const open = task => task.present === true && !reserved.has(task.address) &&
+        !nodeStageDone(task) && (!nodePendingDelivery(task) || repairCandidate(config, task)) &&
+        !nodeAssignee(task) && !(priorities && !priorities.includes(task['data.priority'])) &&
+        (!matches || matches.get(task.address) === task.revision);
+      // Batch the Task details, then their immediate parents and local dependencies. Deeper reads stay single.
+      const openTasks = inventory.filter(open);
+      const listed = sorted ? [...openTasks.filter(task => repairCandidate(config, task)), ...openTasks.filter(task => !repairCandidate(config, task))] : inventory;
+      const tasks = await read.prefetch((sorted ? assigned : [...assigned, ...openTasks]).map(task => task.address));
+      if (!sorted) await read.prefetch(tasks.flatMap(value => [value.document.parent, ...(value.document.links || [])
+        .filter(link => link.relation === 'depends_on' && link.blocking === true && link.workspace === undefined)
+        .map(link => link.target)]));
+      let workerHeld = 0;
+      for (const task of assigned) {
+        const current = await object(task.address, {allowArchived: true});
+        if (!current.document.present) continue;
+        // An ambiguous declaration that names one of these repositories still occupies it.
+        try { if (taskRepositoryChoice(config, current.document.data)) workerHeld++; } catch { workerHeld++; }
+      }
+      held = Math.max(held, workerHeld);
+      for (const task of listed) {
+        if (!open(task)) continue;
+          try {
+            if (matches?.has(task.address)) {
+              const data = (await object(task.address)).document.data;
+              try { taskRepositoryChoice(config, data, {required: true}); }
+              catch (error) { error.code ||= 'CANDIDATE_INVALID'; throw error; }
+            }
+            const context = await group(task.address);
+            if (!context) continue;
+            const dependency = await dependencies(task.address);
+            if (await replan(task, dependency)) continue;
+            if (!dependency.ready) {
+              if (dependency.code) dependencyIssues.set(`${task.address}\n${dependency.consumer}\n${dependency.blocker}`,
+                {task: task.address, ...dependency});
+              continue;
+            }
+            const current = await object(task.address);
+            if (repairCandidate(config, current)) repairEvidence(config, current);
+            if (!text(task.address) || !Number.isSafeInteger(task.revision) ||
+                current.current_revision !== task.revision) continue;
+            // A shared Task may name its configured covered criteria in data.acceptance_checks.
+            coversOf ||= coveredBy(config, (await read('joppa_tree', {})).schema.types);
+            try { taskInput(config, current, undefined, coversOf(current)); }
+            catch (error) { error.code = 'CANDIDATE_INVALID'; throw error; }
+            await publications({config, tasks: [{address: task.address}], requirement: context.requirement,
+              repository: config.repositories.find(repo => repo.id === context.repository),
+              requirementDelivery: {branch: requirementBranch(context.requirement, context.repository)}});
+            eligible.push({...task, ...context});
+            if (sorted) break;
+          } catch (error) {
+            if (error.code === 'DEPENDENCY_NOT_LANDED') continue;
+            if (['DEPENDENCY_INVALID', 'CANDIDATE_INVALID', 'REPOSITORY_MISSING'].includes(error.code)) {
+              selectionIssues.set(task.address, {task: task.address, revision: task.revision,
+                code: error.code, message: error.message});
+              continue;
+            }
+            throw error;
           }
-          const context = await group(task.address);
-          if (!context) continue;
-          const dependency = await dependencies(task.address);
-          if (await replan(task, dependency)) continue;
-          if (!dependency.ready) {
-            if (dependency.code) dependencyIssues.set(`${task.address}\n${dependency.consumer}\n${dependency.blocker}`,
-              {task: task.address, ...dependency});
-            continue;
-          }
-          const current = await object(task.address);
-          if (repairCandidate(config, current)) repairEvidence(config, current);
-          if (!text(task.address) || !Number.isSafeInteger(task.revision) ||
-              current.current_revision !== task.revision) continue;
-          // A shared Task may name its configured covered criteria in data.acceptance_checks.
-          coversOf ||= coveredBy(config, (await read('joppa_tree', {})).schema.types);
-          try { taskInput(config, current, undefined, coversOf(current)); }
-          catch (error) { error.code = 'CANDIDATE_INVALID'; throw error; }
-          await publications({config, tasks: [{address: task.address}], requirement: context.requirement,
-            repository: config.repositories.find(repo => repo.id === context.repository),
-            requirementDelivery: {branch: requirementBranch(context.requirement, context.repository)}});
-          eligible.push({...task, ...context});
-          if (sorted) break;
-        } catch (error) {
-          if (error.code === 'DEPENDENCY_NOT_LANDED') continue;
-          if (['DEPENDENCY_INVALID', 'CANDIDATE_INVALID', 'REPOSITORY_MISSING'].includes(error.code)) {
-            selectionIssues.set(task.address, {task: task.address, revision: task.revision,
-              code: error.code, message: error.message});
-            continue;
-          }
-          throw error;
-        }
+      }
+      if (eligible.length) break;
     }
+    const priorities = config.joppa.priorities;
     const priorityOrder = priorities || (await read('joppa_tree', {})).schema.priorities || [];
     const rank = task => {
       const index = priorityOrder.indexOf(task['data.priority']);
@@ -264,7 +283,7 @@ export async function nextTask(config) {
     if (!priority && config.delivery === 'requirement') {
       const candidate = await finalizationCandidate({config, worker,
         read: (tool, args) => api(config, worker, tool, {workspace: config.workspace, ...args}),
-        object, group, rows: inventory, occupied: finalizing, runs});
+        object, group, rows: workerInventory, occupied: finalizing, runs});
       if (candidate) return {candidate, worker, criterionKinds, available: available + 1, held,
         dependencyIssues: [...dependencyIssues.values()], selectionIssues: [...selectionIssues.values()]};
     }

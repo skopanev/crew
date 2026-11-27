@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {api} from '../lane-launcher/joppa.mjs';
+import {dependencySelection} from './dependency-selection.mjs';
 import {normalizeSlots} from './slots.mjs';
 
 const need = (ok, message) => { if (!ok) throw new Error('Configured admission: ' + message); };
@@ -55,7 +56,7 @@ export async function admissionForItem(config, tokenFile, address, index = 0, si
   const item = await read('joppa_objects', {address});
   need(item?.address === address && item.historical === false && item.document?.present === true &&
     Number.isSafeInteger(item.current_revision), 'selected object is not current');
-  return admissionAllowed({address, revision: item.current_revision, kind: item.kind,
+  return admissionAllowed({...item, address, revision: item.current_revision, kind: item.kind,
     parent: item.document.parent, title: item.document.data?.title || address}, config, read);
 }
 
@@ -63,7 +64,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   try {
     const {config, rows, full = false} = JSON.parse(fs.readFileSync(0, 'utf8'));
     const read = reader(config, config.token_file), admitted = [];
+    const dependencies = config.wait_for_dependencies ? dependencySelection(read) : null;
     for (const row of rows) {
+      if (dependencies && !await dependencies(row.address)) continue;
       if (full ? await admissionForItem(config, config.token_file, row.address) : await admissionAllowed(row, config, read)) {
         admitted.push(row.address);
       }

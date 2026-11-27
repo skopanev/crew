@@ -89,6 +89,7 @@ async function packageFixture(t, mode = 'success') {
       };
       const field = (data, key) => key.split('.').reduce((value, part) => value?.[part], data);
       const matches = (object, filter) => descendant(object, filter) &&
+        (filter.status === undefined || [filter.status].flat().includes(object.status?.tone)) &&
         (filter.assignee === undefined || (object.document.data.assignee ?? '') === filter.assignee) &&
         contains(object.document.data, filter.data || {}) &&
         (!filter.not_data || !contains(object.document.data, filter.not_data)) &&

@@ -1,5 +1,5 @@
 // Joppa planning queue reads: ready criteria and their Requirement groups.
-import {urgentTag, selectionQuery, normalizeUrgent} from './urgent.mjs';
+import {urgentTag, selectionQuery, normalizeUrgent, selectionPages} from './urgent.mjs';
 import {api} from '../lane-launcher/joppa.mjs';
 import {dependencyCheck} from '../lane-launcher/dependencies.mjs';
 import {nodeAssignee, nodeFailed, validateFailedTaskStage, nodePendingDelivery, nodePages, NODE_TONES} from '../lane-launcher/joppa-nodes.mjs';
@@ -188,14 +188,14 @@ export function flowSettings(config) {
 }
 
 // One pass takes the first ordered item that skip() allows and that has no excluded direct child.
-export async function nextConfiguredItem(config, tokenFile, signal, skip = () => false, stats = {}) {
+export async function nextConfiguredItem(config, tokenFile, signal, skip = () => false, stats = {}, {freeSlots = config.concurrency ?? 1} = {}) {
   config = normalizeUrgent(config);
   const flow = flowSettings(config);
   if (flow.inputs) {
     let count = 0, filtered = 0, next = null;
     const queue = [];
     for (const [input, profile] of flow.inputs.entries()) {
-      const result = await nextConfiguredItem({...config, ...profile, inputs: undefined}, tokenFile, signal, skip, stats);
+      const result = await nextConfiguredItem({...config, ...profile, inputs: undefined}, tokenFile, signal, skip, stats, {freeSlots});
       count += result.count; filtered += result.filtered;
       queue.push(...result.queue);
       if (!next && result.next) next = {...result.next, input, ...(profile.slot ? {slot: profile.slot} : {})};
@@ -206,64 +206,71 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
   const service = {joppa: {url: config.url, mcpCommand: config.mcp_command}};
   const read = (tool, args) => api(service, {tokenFile}, tool, {workspace: config.workspace, ...args}, {signal});
   const batch = config.batch;
-  const fields = [...new Set(['title', 'kind', 'parent', 'revision', ...(config.exclude_tags?.length || config.urgent_tag !== undefined ? ['data.tags'] : []), ...flow.order.map(item => item.field),
+  const fields = [...new Set(['title', 'kind', 'parent', 'revision', ...(config.exclude_tags?.length || config.urgent_tag !== undefined ? ['data.tags'] : []), ...(config.urgent_tag !== undefined ? ['data.stage'] : []), ...flow.order.map(item => item.field),
     ...[batch?.by, batch?.age_field, batch?.unit_field].filter(Boolean).map(batchProjection)])];
   const rows = [], seen = new Set();
   const priority = urgentTag(config) !== undefined;
   const query = {...flow.selection, assignee: '', fields};
-  const pages = priority ? [await read('joppa_objects', selectionQuery(config, flow.selection,
-    {fields, excludeTags: config.exclude_tags, limit: batch?.size ?? 1,
-      order: flow.order.map(({field, direction}) => `${field} ${direction}`)}))] : nodePages(read, query);
-  for await (const page of pages) {
-    if (!Array.isArray(page?.items)) throw new Error('Configured selection returned no items');
-    for (const row of page.items) {
-      if (typeof row.address !== 'string' || !row.address.includes(':') || !Number.isSafeInteger(row.revision) || row.revision < 1) {
-        throw new Error('Configured selection returned an item without a full address or revision');
-      }
-      if (seen.has(row.address)) continue;
-      seen.add(row.address);
-      rows.push({...row, title: row.title || row.address, attemptKey: JSON.stringify([row.address, row.revision])});
-    }
-  }
-  if (!priority) rows.sort(batchCompare(flow.order));
-  if (priority && batch && (batchField(rows[0] || {}, 'data.tags') || []).includes(config.urgent_tag)) {
-    rows.splice(0, rows.length, ...rows.filter(row => (batchField(row, 'data.tags') || []).includes(config.urgent_tag)));
-  }
-  const queue = batchQueue(batch, rows, config.exclude_tags, config.slot);
+  const pages = priority ? selectionPages(read, selectionQuery(config, flow.selection,
+    {fields, excludeTags: config.exclude_tags, limit: batch?.size ?? Math.max(1, freeSlots), candidate: true,
+      order: flow.order.map(({field, direction}) => `${field} ${direction}`)}),
+    {maxPages: batch?.unit_field ? Infinity : 3, unitField: batch?.unit_field, unitCount: batch?.size}) : nodePages(read, query);
+  let remainingCursor;
+  const windows = async function* () {
+    if (!priority || batch?.unit_field) {
+      const all = [];
+      for await (const page of pages) {remainingCursor = page.next_cursor; all.push(...page.items); }
+      yield all;
+    } else for await (const page of pages) {remainingCursor = page.next_cursor; yield page.items; }
+  };
   const eligible = [], parents = new Map();
   const dependencies = config.wait_for_dependencies ? dependencySelection(read) : null;
   let filtered = 0;
-  for (const row of rows) {
-    if (await skip(row, config, read)) continue;
-    if (config.admission_module) stats.checked = (stats.checked || 0) + 1;
-    if (!await admissionAllowed(row, config, read)) {stats.skipped = (stats.skipped || 0) + 1; filtered++; continue;}
-    const guard = config.related?.parent;
-    if (guard) {
-      if (!row.parent) {filtered++; continue;}
-      if (!parents.has(row.parent)) parents.set(row.parent, read('joppa_objects', {address: row.parent}));
-      const parent = await parents.get(row.parent), data = parent.document?.data;
-      if (parent.document?.present !== true || parent.historical !== false || ![guard.kind].flat().includes(parent.kind) ||
-          data?.assignee || guard.exclude_tags?.some(tag => (data?.tags || []).includes(tag))) {filtered++; continue;}
+  for await (const window of windows()) {
+    const fresh = [];
+    for (const row of window) {
+      if (typeof row.address !== 'string' || !row.address.includes(':') || !Number.isSafeInteger(row.revision) || row.revision < 1)
+        throw new Error('Configured selection returned an item without a full address or revision');
+      if (seen.has(row.address)) continue;
+      seen.add(row.address);
+      fresh.push({...row, title: row.title || row.address, attemptKey: JSON.stringify([row.address, row.revision])});
     }
-    if (config.exclude_tags?.some(tag => (batchField(row, 'data.tags') || []).includes(tag))) { filtered++; continue; }
-    if (dependencies && !await dependencies(row.address)) { filtered++; continue; }
-    let excluded = false;
-    for (const childFilter of flow.exclude == null ? [] : [flow.exclude].flat()) {
-      const {nativeFilter, fields, exceptTag} = nativeChildFilter(childFilter);
-      for await (const page of nodePages(read, {...nativeFilter, parent: row.address, depth: 1, fields})) {
-        if ((excluded = page.items.some(item => excludesChild(item, row.address, exceptTag)))) break;
+    if (!priority) fresh.sort(batchCompare(flow.order));
+    rows.push(...fresh);
+    for (const row of fresh) {
+      if (await skip(row, config, read)) continue;
+      if (config.admission_module) stats.checked = (stats.checked || 0) + 1;
+      if (!await admissionAllowed(row, config, read)) {stats.skipped = (stats.skipped || 0) + 1; filtered++; continue;}
+      const guard = config.related?.parent;
+      if (guard) {
+        if (!row.parent) {filtered++; continue;}
+        if (!parents.has(row.parent)) parents.set(row.parent, read('joppa_objects', {address: row.parent}));
+        const parent = await parents.get(row.parent), data = parent.document?.data;
+        if (parent.document?.present !== true || parent.historical !== false || ![guard.kind].flat().includes(parent.kind) ||
+            data?.assignee || guard.exclude_tags?.some(tag => (data?.tags || []).includes(tag))) {filtered++; continue;}
       }
-      if (excluded) break;
+      if (config.exclude_tags?.some(tag => (batchField(row, 'data.tags') || []).includes(tag))) { filtered++; continue; }
+      if (dependencies && !await dependencies(row.address)) { filtered++; continue; }
+      let excluded = false;
+      for (const childFilter of flow.exclude == null ? [] : [flow.exclude].flat()) {
+        const {nativeFilter, fields, exceptTag} = nativeChildFilter(childFilter);
+        for await (const page of nodePages(read, {...nativeFilter, parent: row.address, depth: 1, fields})) {
+          if ((excluded = page.items.some(item => excludesChild(item, row.address, exceptTag)))) break;
+        }
+        if (excluded) break;
+      }
+      if (!excluded) {
+        if (!batch || (batch.min_size ?? 1) === 1 || priority && (batchField(row, 'data.tags') || []).includes(config.urgent_tag)) return {count: rows.length, next: row, filtered, queue: batchQueue(batch, rows, config.exclude_tags, config.slot)};
+        eligible.push(row);
+      } else filtered++;
     }
-    if (!excluded) {
-      if (!batch || (batch.min_size ?? 1) === 1 || priority && (batchField(row, 'data.tags') || []).includes(config.urgent_tag)) return {count: rows.length, next: row, filtered, queue};
-      eligible.push(row);
-    } else filtered++;
   }
+  const queue = batchQueue(batch, rows, config.exclude_tags, config.slot);
   for (const row of eligible) {
-    const group = batch.by ? eligible.filter(item => batchField(item, batch.by) === batchField(row, batch.by)) : eligible;
+    const sameTier = item => !priority || (batchField(item, 'data.tags') || []).includes(config.urgent_tag) === (batchField(row, 'data.tags') || []).includes(config.urgent_tag);
+    const group = eligible.filter(item => sameTier(item) && (!batch.by || batchField(item, batch.by) === batchField(row, batch.by)));
     const items = batchItems(batch, [row, ...group.filter(item => item !== row)]);
     if (batchReady(batch, items)) return {count: rows.length, next: items[0], filtered, queue};
   }
-  return {count: rows.length, next: null, filtered, queue};
+  return {count: rows.length, next: null, filtered, queue, ...(priority ? {exhausted: !remainingCursor} : {})};
 }

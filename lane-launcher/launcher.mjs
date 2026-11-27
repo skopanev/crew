@@ -84,7 +84,7 @@ export async function tick(config, display = null, {signal} = {}) {
   else divider();
   const availability = await refreshAvailability(config, display, signal);
   print(`Running lanes ${paint(active >= config.limit ? 'yellow' : 'available', `${active} of ${config.limit}`)} · ${availability} · ${dolberPace(config)}`);
-  const selected = await nextTask(config);
+  const selected = await nextTask(config, {freeSlots: Math.max(1, config.limit - active)});
   const selectionIssues = selected.selectionIssues || [];
   const candidate = selected.candidate;
   const dependencyIssues = selected.dependencyIssues || [];

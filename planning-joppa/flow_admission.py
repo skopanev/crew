@@ -9,7 +9,7 @@ from common import require
 
 
 def admitted_rows(config, rows, full=False):
-    if "admission_module" not in config:
+    if "admission_module" not in config and not config.get("wait_for_dependencies"):
         return rows
     result = subprocess.run([os.environ.get("NODE_BIN", "node"),
                              str(Path(__file__).with_name("configured-admission.mjs"))],
