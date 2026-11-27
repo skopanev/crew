@@ -94,8 +94,8 @@ export async function occupancyReader(config, read) {
   return {object, group};
 }
 
-export async function heldTasks(config, read, visit, inventory) {
-  for await (const page of taskPages(read, {}, coversFields(config))) {
+export async function heldTasks(config, read, visit, inventory, filters = {}) {
+  for await (const page of taskPages(read, filters, coversFields(config))) {
     for (const task of page.items) {
       inventory?.push(task);
       if (!nodeAssignee(task)) continue;
@@ -116,6 +116,12 @@ export async function nextTask(config) {
   const finalizing = new Set(reservations.filter(run => run.finalizeOnly).map(run =>
     `${run.requirement}\n${run.repositoryId || run.repository?.id || run.claim?.ticket?.repository}`));
   const dependencyIssues = new Map(), selectionIssues = new Map();
+  const order = config.joppa.order;
+  if (order !== undefined) require(Array.isArray(order) && order.length && order.every(item => item && typeof item === 'object' &&
+    ['asc', 'desc'].includes(item.direction) && typeof item.field === 'string' && /^[A-Za-z_][A-Za-z0-9_.-]{0,127}$/.test(item.field)),
+    'joppa.order must name server fields with asc or desc');
+  // A server order sorts the Task list: the first Task that passes the checks is taken, and no other Task is read.
+  const sorted = Boolean(order?.length) && config.delivery !== 'requirement';
   let available = 0, held = 0;
   for (const worker of config.joppa.workers) {
     const read = passReader(config, worker);
@@ -133,7 +139,7 @@ export async function nextTask(config) {
     const publications = publicationReader(config, read);
     const eligible = [], {object, group} = await occupancyReader(config, read);
     const inventory = [], assigned = [];
-    await heldTasks(config, read, async task => { assigned.push(task); }, inventory);
+    await heldTasks(config, read, async task => { assigned.push(task); }, inventory, sorted ? {order} : {});
     const matches = await filteredTasks(config, read);
     const priorities = config.joppa.priorities;
     if (priorities !== undefined) require(Array.isArray(priorities) && priorities.length && priorities.every(text),
@@ -142,8 +148,9 @@ export async function nextTask(config) {
       !nodeAssignee(task) && !(priorities && !priorities.includes(task['data.priority'])) &&
       (!matches || matches.get(task.address) === task.revision);
     // Batch the Task details, then their immediate parents and local dependencies. Deeper reads stay single.
-    const tasks = await read.prefetch([...assigned, ...inventory.filter(open)].map(task => task.address));
-    await read.prefetch(tasks.flatMap(value => [value.document.parent, ...(value.document.links || [])
+    const openTasks = inventory.filter(open);
+    const tasks = await read.prefetch((sorted ? assigned : [...assigned, ...openTasks]).map(task => task.address));
+    if (!sorted) await read.prefetch(tasks.flatMap(value => [value.document.parent, ...(value.document.links || [])
       .filter(link => link.relation === 'depends_on' && link.blocking === true && link.workspace === undefined)
       .map(link => link.target)]));
     let workerHeld = 0;
@@ -202,6 +209,7 @@ export async function nextTask(config) {
             repository: config.repositories.find(repo => repo.id === context.repository),
             requirementDelivery: {branch: requirementBranch(context.requirement, context.repository)}});
           eligible.push({...task, ...context});
+          if (sorted) break;
         } catch (error) {
           if (error.code === 'DEPENDENCY_NOT_LANDED') continue;
           if (['DEPENDENCY_INVALID', 'CANDIDATE_INVALID', 'REPOSITORY_MISSING'].includes(error.code)) {
@@ -218,7 +226,7 @@ export async function nextTask(config) {
       return index < 0 ? Number.MAX_SAFE_INTEGER : index;
     };
     eligible.sort((a, b) => Number(repairCandidate(config, b)) - Number(repairCandidate(config, a)) || rank(a) - rank(b) || a.address.localeCompare(b.address));
-    available = Math.max(available, eligible.length);
+    available = Math.max(available, sorted ? openTasks.length : eligible.length);
     if (config.delivery === 'requirement') {
       const candidate = await finalizationCandidate({config, worker,
         read: (tool, args) => api(config, worker, tool, {workspace: config.workspace, ...args}),
