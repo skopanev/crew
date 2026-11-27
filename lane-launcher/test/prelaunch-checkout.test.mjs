@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import {randomUUID} from 'node:crypto';
 import {save} from '../runtime.mjs';
 import {clearPreviousCheckout} from '../prelaunch-checkout.mjs';
 import {prepareDiscardCheckout} from '../failed-checkout.mjs';
@@ -61,6 +62,28 @@ test('recovers a confirmed released repair checkout only with every repair marke
   const patch = fs.readFileSync(run.prelaunchRecovery.patch, 'utf8');
   assert.match(patch, /Unfinished repair/);
   assert.match(patch, /New repair work/);
+});
+
+test('a second repair attempt clears the failed repair checkout while the first delivered lane stays in the runs', async t => {
+  const f = await reuseFixture(t), {run, prior, dir, checkout} = f;
+  run.config.discardFailedWorktree = true;
+  run.config.delivery = 'branch';
+  run.recoveryBase = fs.readFileSync(path.join(checkout, '.git/lane-base'), 'utf8').trim();
+  const {dev, ino} = fs.statSync(checkout);
+  Object.assign(prior, {discardCheckout: {path: checkout, dev, ino}, repairDelivery: {branch: 'original-task-branch'}, releaseConfirmed: true});
+  prior.result = {status: 'failed', code: 2, repairPending: true, released: true};
+  f.savePrior();
+  // The first lane delivered the branch of the same Task. Joppa confirmed the pending delivery. Its run stays in the folder.
+  const {blockRequest, retained, discardCheckout, repairDelivery, releaseConfirmed, ...rest} = prior;
+  const first = {...rest, createdAt: '2026-11-13T09:00:00.000Z', pendingDeliveryRequest: {workspace: 'fixture'}, pendingDeliveryConfirmed: true,
+    result: {code: 0, status: 'DONE', pendingDelivery: true, tasks: [{address: 'task:t1', status: 'pending'}], finishedAt: '2026-11-13T09:30:00.000Z'}};
+  const firstDir = path.join(run.config.stateDir, 'runs', randomUUID()), firstFile = path.join(firstDir, 'launch.json');
+  fs.mkdirSync(firstDir, {recursive: true});
+  save(firstFile, {...first, pendingDeliveryConfirmed: false});
+  assert.throws(() => clearPreviousCheckout(run, dir, () => {}, () => {}), /still holds/, 'a delivery that waits for the confirmation of Joppa still holds its Task');
+  save(firstFile, first);
+  assert.doesNotThrow(() => clearPreviousCheckout(run, dir, () => {}, () => {}));
+  assert.equal(fs.existsSync(checkout), false);
 });
 
 test('keeps active, foreign, replaced and unrecoverable checkouts', async t => {

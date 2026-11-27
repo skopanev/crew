@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {packageFixture, packageLanding} from '../test-support/launcher-joppa.fixture.mjs';
-import {nextTask, claimTask, guardTaskClaims, finishTask, executionId} from '../joppa.mjs';
+import {nextTask, claimTask, guardTaskClaims, finishTask, executionId, runHoldsTasks} from '../joppa.mjs';
 import {repairEvidence} from '../repair-delivery.mjs';
 import {api} from '../joppa-common.mjs';
 import {recordPendingDelivery} from '../pending-delivery.mjs';
+import {save} from '../runtime.mjs';
 
 async function fixture(t) {
   const f = await packageFixture(t), address = 'task:t2', head = 'a'.repeat(40), branch = 'saved-task-branch';
@@ -45,6 +46,36 @@ test('ordinary pending stays excluded while configured red pending wins before n
   assert.equal((await nextTask(f.run.config)).candidate.id, f.address);
   f.objects.get('ac:a2').document.data.stage = 'decide';
   assert.equal((await nextTask(f.run.config)).candidate.id, 'task:t1');
+});
+
+test('a finished lane run that waits for the Lander does not block the repair of its red Task', async t => {
+  const f = await fixture(t);
+  f.run.config.repairDelivery = f.policy;
+  const first = {task: f.address, tasks: [{address: f.address, revision: 3}], claim: {tasks: [{address: f.address, revision: 3}]},
+    pendingDeliveryRequest: {workspace: 'fixture'}, pendingDeliveryConfirmed: true,
+    result: {code: 0, status: 'DONE', pendingDelivery: true, tasks: [{address: f.address, status: 'pending', revision: 3}], finishedAt: new Date().toISOString()}};
+  const earlier = (name, run) => {
+    const dir = path.join(f.root, 'runs', name);
+    fs.mkdirSync(dir, {recursive: true});
+    save(path.join(dir, 'launch.json'), {...structuredClone(f.run), ...run});
+  };
+  const holds = run => runHoldsTasks({...structuredClone(f.run), ...run});
+  assert.equal(holds(first), false, 'a delivery that Joppa confirmed holds no Task');
+  assert.equal(holds({...first, pendingDeliveryConfirmed: false}), true, 'a delivery that waits for the confirmation holds its Task');
+  assert.equal(holds({...first, result: {...first.result, code: 1}}), true);
+  assert.equal(holds({...first, result: {...first.result, held: true}}), true);
+  earlier('delivered', first);
+  assert.equal((await nextTask(f.run.config)).candidate.id, f.address, 'the repair continues the delivery of the first lane');
+  // The first lane stays in the folder. It must not free a Task that another run still holds.
+  const {result, pendingDeliveryConfirmed, pendingDeliveryRequest, ...active} = first;
+  earlier('active', active);
+  assert.equal((await nextTask(f.run.config)).candidate.id, 'task:t1', 'a repair that still runs keeps its Task');
+  fs.rmSync(path.join(f.root, 'runs', 'active'), {recursive: true});
+  earlier('unconfirmed', {...first, pendingDeliveryConfirmed: false});
+  assert.equal((await nextTask(f.run.config)).candidate.id, 'task:t1', 'a delivery that Joppa did not confirm keeps its Task');
+  fs.rmSync(path.join(f.root, 'runs', 'unconfirmed'), {recursive: true});
+  earlier('failed-repair', {...first, result: {code: 1, status: 'failed', held: true, finishedAt: first.result.finishedAt}});
+  assert.equal((await nextTask(f.run.config)).candidate.id, 'task:t1', 'a failed repair that waits for its release keeps its Task');
 });
 
 test('repair claim keeps the Task, exact branch and evidence and refuses a changed marker', async t => {

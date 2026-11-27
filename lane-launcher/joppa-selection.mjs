@@ -32,10 +32,14 @@ export function selectionOrder(config) {
 export function runHoldsTasks(run, currentTasks) {
   // Current archived Tasks cannot keep their former AC reserved. Omitted evidence stays conservative.
   if (Array.isArray(currentTasks) && currentTasks.every(node => node.document?.present === false)) return false;
+  // A lane that delivered its branch holds nothing more when Joppa confirms the pending delivery: the Lander owns the delivery.
+  if (run.pendingDeliveryConfirmed === true && run.result?.pendingDelivery === true && run.result.code === 0 && !run.result.held &&
+      !run.result.blocked && Boolean(run.result.finishedAt) && !alive(run.worker?.pid)) return false;
   if (run.result?.completed || run.result?.blockConfirmed) return false;
   if (run.finalizeOnly) return !run.result && (!run.worker || alive(run.worker.pid));
   if (run.releaseConfirmed === true) return false;
-  if (!run.result || run.result.held || run.claimRequest && !run.claim && !run.claimRejected) return true;
+  if (!run.result || run.result.held || run.claimRequest && !run.claim && !run.claimRejected ||
+      run.pendingDeliveryRequest && !run.pendingDeliveryConfirmed) return true;
   if (run.claim && !run.result.completed && !run.result.blockConfirmed) return true;
   return Boolean(run.completionRequest && !run.result.completed || run.blockRequest && !run.result.blockConfirmed ||
     run.releaseRequest && !run.releaseConfirmed || run.recoveryNoteRequest && !run.releaseConfirmed ||
@@ -176,7 +180,8 @@ export async function nextTask(config) {
     const priorities = config.joppa.priorities;
     if (priorities !== undefined) require(Array.isArray(priorities) && priorities.length && priorities.every(text),
       'joppa.priorities must contain priority values');
-    const open = task => task.present === true && !reserved.has(task.address) && !nodeStageDone(task) && (!nodePendingDelivery(task) || repairCandidate(config, task)) &&
+    const open = task => task.present === true && !reserved.has(task.address) &&
+      !nodeStageDone(task) && (!nodePendingDelivery(task) || repairCandidate(config, task)) &&
       !nodeAssignee(task) && !(priorities && !priorities.includes(task['data.priority'])) &&
       (!matches || matches.get(task.address) === task.revision);
     // Batch the Task details, then their immediate parents and local dependencies. Deeper reads stay single.
