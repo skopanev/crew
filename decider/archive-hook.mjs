@@ -5,7 +5,7 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
-import {isDeepStrictEqual} from 'node:util';
+import {schemaLosses} from '../planning-joppa/schema-change.mjs';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {constants} from 'node:os';
 
@@ -142,12 +142,17 @@ export async function execute(dir, env = process.env) {
   const claimed = (claim.arguments.operations || [{command: claim.arguments.command}])
     .map(row => row.command).find(command => command.kind + ':' + command.id === input.selected.address);
   need(typeof claimed?.data?.assignee === 'string', 'The selected AC has no recorded claim holder');
+  let fresh;
   const guard = async () => {
     const current = await get('joppa_objects', {address: input.selected.address});
     need(current.historical === false && current.document?.present && current.document.data.assignee === claimed.data.assignee &&
       current.current_revision === input.claim_revision, 'The archive AC claim changed');
     need(!(current.document.data.tags || []).some(tag => (config.exclude_tags || []).includes(tag)), 'The AC has a question tag');
-    need(isDeepStrictEqual((await get('joppa_tree')).schema, input.schema), 'The archive schema changed');
+    // The AC, its references, the captured and the fresh subtree, the research Sources and the Requirement: each type keeps its definition.
+    const used = [input.selected, ...Object.values(input.references || {}).flat(), ...(input.children || []), ...(fresh || []),
+      ...(packet?.research_evidence?.sources || []), ...(packet?.sibling_acs || []), ...(packet?.requirement ? [packet.requirement] : [])];
+    const lost = schemaLosses(input.schema, (await get('joppa_tree')).schema, used);
+    need(!lost.length, 'The archive schema changed. Lost or tightened: ' + lost.join(', '));
     for (const before of Object.values(input.references || {}).flat()) {
       const reference = await get('joppa_objects', {address: before.address});
       need(reference.historical === false && reference.document?.present &&
@@ -163,7 +168,7 @@ export async function execute(dir, env = process.env) {
   need(lane.workspace === config.workspace && lane.joppa?.url === config.url, 'The archive lane inventory belongs to another workspace');
   const seconds = Number(config.vars.ARCHIVE_STOP_SECONDS);
   need(Number.isFinite(seconds) && seconds > 0, 'Configure ARCHIVE_STOP_SECONDS');
-  let plan, fresh;
+  let plan;
   fresh = await children(input, get, true, many);
   archive.plan(input, decision, packet, fresh);
   await stopOwned(await activeOwnTargets(input, lane, runtime, get), lane, runtime, seconds);

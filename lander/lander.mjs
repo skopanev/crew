@@ -229,6 +229,8 @@ function push() {
       'The push needs a candidate that passed the full configured gates or added no failure on a red target');
     git(state.checkout, 'reset', '--hard', state.checked.commit);
     if (!state.checked.passed) proof(state.checked);
+    // The workspace schema can change while the gates run. The completion policy must hold before a commit goes to the target.
+    settings();
     const log = fs.openSync(path.join(root, 'push-' + pass + '.log'), 'a');
     let result;
     try { result = spawnSync('bash', [path.join(tooling, 'lane/bin/land.sh'), state.target],

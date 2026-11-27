@@ -1,5 +1,6 @@
 import path from 'node:path';
 import {callJoppa} from '../lane-launcher/joppa-api.mjs';
+import {schemaLosses} from '../planning-joppa/schema-change.mjs';
 import {findingKey, hash, read, require, successfulCalls, write} from '../audit/common.mjs';
 
 const api = (config, tool, args) => callJoppa(config.url, config.token_file, tool,
@@ -76,10 +77,17 @@ export async function prepare(config) {
   const candidates = scope(config, schema, rows);
   require(candidates.length, 'Audit specification is empty');
   const specification = await currentDocuments(config, candidates.map(item => item.address));
-  require(hash((await api(config, 'joppa_tree', {})).schema) === hash(tree.schema), 'Schema changed while preparing audit');
-  return {workspace: config.workspace, project: config.project, specification, schema: tree.schema,
+  const current = await api(config, 'joppa_tree', {});
+  const lost = schemaLosses(tree.schema, current.schema, specification, [config.inbox.kind]);
+  require(!lost.length, 'Joppa schema changed while preparing audit. Lost or tightened: ' + lost.join(', '));
+  // The inbox rules and the title limit come from the schema that the audit uses from here.
+  const live = current.schema.types[config.inbox.kind];
+  require(live?.inbox === true, 'Configured type is not an inbox');
+  require(config.inbox.parent ? parent && (live.parents?.includes('*') || live.parents?.includes(parent.kind)) : live.root === true,
+    'Configured inbox parent is absent or its kind is not allowed');
+  return {workspace: config.workspace, project: config.project, specification, schema: current.schema,
     scope: config.roots || [], specification_complete: !config.roots?.length,
-    inbox: config.inbox, title_limit: inbox.title_max_length ?? inbox.title_preview_length ?? 64};
+    inbox: config.inbox, title_limit: live.title_max_length ?? live.title_preview_length ?? 64};
 }
 export function verifySearches(events, harness, findings, input) {
   const uncovered = findings.filter(finding => finding.kind === 'uncovered');
@@ -93,7 +101,9 @@ export function verifySearches(events, harness, findings, input) {
 }
 export async function recheck(config, input, findings = []) {
   const tree = await api(config, 'joppa_tree', {});
-  require(hash(tree.schema) === hash(input.schema), 'Joppa schema changed during audit');
+  const lost = schemaLosses(input.schema, tree.schema, input.specification, [config.inbox.kind]);
+  require(!lost.length, 'Joppa schema changed during audit. Lost or tightened: ' + lost.join(', '));
+  require(tree.schema.types[config.inbox.kind]?.inbox === true, 'Configured type is not an inbox');
   const rows = scope(config, tree.schema.types, await inventory(config));
   const revisions = new Map(rows.map(item => [item.address, item.revision]));
   require(revisions.size === input.specification.length

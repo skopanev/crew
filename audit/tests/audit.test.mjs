@@ -394,6 +394,32 @@ test('source and specification changes invalidate the audit', async t => {
   assert.throws(() => source(f.config.repositories[0]), /dirty/);
 });
 
+test('a workspace schema change keeps the audit when it loses nothing that the audit uses', async t => {
+  const f = await fixture(t);
+  f.schema.types.note = {role: 'document', root: true};
+  f.schema.types.measure.fields = {priority: {type: 'string'}};
+  await recheck(f.config, f.input);
+});
+
+test('a workspace schema change that removes a type of the audit stops the recheck', async t => {
+  const f = await fixture(t);
+  delete f.schema.types.measure;
+  await assert.rejects(recheck(f.config, f.input), /Joppa schema changed during audit\. Lost or tightened: type measure/);
+});
+
+test('a workspace schema change that breaks the inbox of the audit stops the audit', async t => {
+  const f = await fixture(t);
+  delete f.schema.types.incoming.inbox;
+  await assert.rejects(recheck(f.config, f.input), /Joppa schema changed during audit\. Lost or tightened: incoming\.inbox/);
+  await assert.rejects(prepare(f.config), /Configured type is not an inbox/);
+  f.schema.types.incoming.inbox = true;
+  f.schema.types.incoming.title_max_length = 2;
+  await assert.rejects(recheck(f.config, f.input), /Lost or tightened: incoming\.title_max_length/);
+  f.schema.types.incoming.title_max_length = 8;
+  const input = await prepare(f.config);
+  assert.equal(input.title_limit, 8, 'the title limit comes from the schema that the audit uses');
+});
+
 test('lost publication response leaves a durable uncertain receipt', async t => {
   const f = await fixture(t), run = path.join(f.root, 'run');
   f.loseReply();

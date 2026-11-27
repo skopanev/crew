@@ -77,7 +77,9 @@ def prepare():
     if config.get("related"):
         assignment["context"] = flow_context.related_context(api, config, selected, assignment["schema"])
         write(target / "joppa-snapshot.json", {"schema": assignment["schema"], "objects": flow_context.objects(assignment)})
-    flow_context.verify(api, config, assignment, claim)
+    if flow_context.verify(api, config, assignment, claim):
+        # The schema changed and the flow continues: the saved snapshot names the schema that the flow uses from here.
+        write(target / "joppa-snapshot.json", {"schema": assignment["schema"], "objects": flow_context.objects(assignment)})
     assignment["claim_revision"] = claims.claimed_revisions(claim)[selected["address"]]
     assignment["claim_revisions"] = claims.claimed_revisions(claim)
     write(target / "input.json", assignment)
@@ -140,7 +142,11 @@ def main():
             prepare_critic()
         elif command == "verify":
             config = settings()
-            flow_context.verify(client(config), config, read(artifacts() / "input.json"), read(artifacts() / "claim.json"))
+            assignment = read(artifacts() / "input.json")
+            if flow_context.verify(client(config), config, assignment, read(artifacts() / "claim.json")):
+                # The schema changed and the flow continues: the later stages read the schema that the verify accepted.
+                write(artifacts() / "input.json", assignment)
+                write(artifacts() / "joppa-snapshot.json", {"schema": assignment["schema"], "objects": flow_context.objects(assignment)})
             signal("VERIFIED", "Claimed inputs remain current")
         elif command == "fail":
             failure()

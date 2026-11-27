@@ -7,7 +7,8 @@ from common import digest, read, require, run, write
 from context_reads import object_read
 import planning_claims as claims
 import publication
-from flow_context import verify, validate_parent_update
+import flow_context
+from flow_context import validate_parent_update
 from flow_batch import members
 
 
@@ -169,7 +170,10 @@ def operations(config, assignment, claim, value):
 
 def publish(api, config, target):
     assignment, claim = read(target / "input.json"), read(target / "claim.json")
-    verify(api, config, assignment, claim)
+    if flow_context.verify(api, config, assignment, claim):
+        # The schema changed and the flow continues: the saved inputs name the schema that the publication used.
+        write(target / "input.json", assignment)
+        write(target / "joppa-snapshot.json", {"schema": assignment["schema"], "objects": flow_context.objects(assignment)})
     output = read(target / config["publication"]["file"])
     outcome = output.get("outcome", {"status": "published"})
     require(isinstance(outcome, dict) and set(outcome) <= {"status", "reason", "reason_code"} and
