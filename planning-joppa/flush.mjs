@@ -9,8 +9,9 @@ import {save} from '../lane-launcher/runtime.mjs';
 
 const profiles = config => {
   const native = normalizeSlots(config), inputs = native.inputs || [native];
-  return inputs.map((profile, input) => ({input,
-    slot: profile.slot || (inputs.length === 1 ? 'default' : `input ${input + 1}`),
+  const normal = inputs.map((profile, input) => ({profile, input})).filter(({profile}) => !profile.urgent);
+  return normal.map(({profile, input}, sourceInput) => ({input, sourceInput,
+    slot: profile.slot || (normal.length === 1 ? 'default' : `input ${sourceInput + 1}`),
     batch: profile.batch ?? native.batch}));
 };
 const filename = (root, slot) => path.join(root, `flush-${createHash('sha256').update(slot).digest('hex')}.request`);
@@ -71,13 +72,15 @@ export function forcedConfig(config) {
 export function freezeFlush(raw, input, request) {
   if (!request) return raw;
   const config = JSON.parse(raw);
+  const sourceInput = profiles(config).find(profile => profile.input === input)?.sourceInput;
+  if (sourceInput === undefined) throw new Error('Flush input is missing');
   if (config.slots) {
-    if (!config.slots[input]) throw new Error('Flush slot is missing');
-    const slot = config.slots[input];
-    config.slots[input] = {...slot, batch: {...config.batch, ...slot.batch, min_size: 1}};
+    if (!config.slots[sourceInput]) throw new Error('Flush slot is missing');
+    const slot = config.slots[sourceInput];
+    config.slots[sourceInput] = {...slot, batch: {...config.batch, ...slot.batch, min_size: 1}};
   } else if (config.inputs) {
-    if (!config.inputs[input]) throw new Error('Flush input is missing');
-    config.inputs[input] = {...config.inputs[input], batch: {...(config.inputs[input].batch ?? config.batch), min_size: 1}};
+    if (!config.inputs[sourceInput]) throw new Error('Flush input is missing');
+    config.inputs[sourceInput] = {...config.inputs[sourceInput], batch: {...(config.inputs[sourceInput].batch ?? config.batch), min_size: 1}};
   } else config.batch = forcedConfig(config).batch;
   config.flush_request = {id: request.id, slot: request.slot, input};
   return Buffer.from(JSON.stringify(config));

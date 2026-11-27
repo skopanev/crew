@@ -1,6 +1,6 @@
 // Joppa evaluates the filter. Crew keeps the workspace, node kinds and pagination under its control.
 import {urgentTag, urgentSelection, urgentMatches} from '../planning-joppa/urgent.mjs';
-import {taskPages, roleKinds, excludedNodeTag} from './joppa-nodes.mjs';
+import {taskPages, roleKinds, excludedNodeTag, coversFields} from './joppa-nodes.mjs';
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const keys = new Set(['data', 'parent', 'depth', 'status', 'owner', 'assignee']);
 
@@ -31,7 +31,7 @@ export async function urgentTask(config, read) {
   const stuck = config.repairDelivery?.exhaustedTag;
   const page = await read('joppa_objects', {...query, kind: await roleKinds(read, 'task'), limit: 1,
     fields: ['title', 'revision', 'parent', 'present', 'data.assignee', 'data.commit', 'data.priority',
-      'data.stage', 'data.delivery', 'data.tags', 'kind'],
+      'data.stage', 'data.delivery', 'data.tags', 'kind', ...coversFields(config)],
     ...(stuck ? {not_data: {tags: [stuck]}} : {}),
     order: config.joppa.order ?? ['dependents desc', 'data.priority asc', 'age asc']});
   if (!Array.isArray(page?.items)) throw new Error('Urgent Task query returned no items');

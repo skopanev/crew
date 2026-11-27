@@ -6,7 +6,7 @@ import {execFileSync} from 'node:child_process';
 import {normalizeSlots} from '../../planning-joppa/slots.mjs';
 import {nextConfiguredItem} from '../../planning-joppa/queue.mjs';
 import {nextTask} from '../joppa.mjs';
-import {filteredTasks} from '../task-filter.mjs';
+import {filteredTasks, urgentTask} from '../task-filter.mjs';
 import {packageFixture} from '../test-support/launcher-joppa.fixture.mjs';
 
 const queries = f => f.calls.filter(call => call.name === 'joppa_objects' && !call.args.address);
@@ -140,4 +140,16 @@ test('Dolber urgent preserves held, repository, parent exclusion and revision ch
     assert.equal((await nextTask(config)).candidate.id, 'task:t1');
     assert.equal(urgentQueries(f).length, 1);
   }
+});
+
+test('urgent Task lookup projects configured covered criteria and repair marker fields', async () => {
+  const calls = [];
+  await urgentTask({urgent_tag: 'dispatch-now', joppa: {filter: {data: {stage: 'ready'}}, coversReference: 'covers'},
+    repairDelivery: {redData: {hold: 'RED'}, exhaustedTag: 'stopped'}}, async (tool, args) => {
+    calls.push({tool, args});
+    return tool === 'joppa_tree' ? {schema: {types: {work: {role: 'task'}}}} : {items: []};
+  });
+  const query = calls.find(call => call.tool === 'joppa_objects').args;
+  for (const field of ['data.covers', 'data.tags', 'data.hold']) assert.ok(query.fields.includes(field), field);
+  assert.equal(query.limit, 1);
 });

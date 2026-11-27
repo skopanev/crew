@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {pendingFlush, requestFlush} from './flush.mjs';
+import {pendingFlush, requestFlush, freezeFlush} from './flush.mjs';
+import {configuredSelection} from './configured-selection.mjs';
 import {normalizeSlots} from './slots.mjs';
 import {slotsFixture} from '../lane-launcher/test-support/planner-slots.fixture.mjs';
 import {pause} from '../lane-launcher/test-support/config-reload.fixture.mjs';
@@ -86,3 +87,30 @@ test('flush all preserves capacity and the pending request of an occupied dispat
     assert.deepEqual(f.starts().map(run => run.slot), ['A', 'B']);
   } finally { await run.stop(); }
 });
+
+for (const shape of ['slots', 'inputs', 'default']) {
+  test('urgent ' + shape + ' preserves the normal flush request and freezes the correct raw profile', async t => {
+    const f = await slotsFixture(t);
+    let raw = {...f.config, batch: {size: 5, min_size: 5, by: 'data.repository'}};
+    if (shape === 'inputs') raw = normalizeSlots(raw);
+    if (shape === 'default') { const {slots, ...base} = raw; raw = base; }
+    raw.urgent_tag = 'dispatch-now';
+    f.write(raw);
+    const target = shape === 'default' ? 'default' : 'A';
+    const [request] = requestFlush(f.configFile, target);
+    const config = normalizeSlots(raw), normalCount = shape === 'default' ? 1 : 2;
+    assert.equal(pendingFlush(raw, f.config.runs_folder).length, 1, 'the request belongs only to the normal profile');
+    assert.equal(request.input, normalCount);
+    const selected = await configuredSelection({config, root: f.config.runs_folder, tokenFile: f.config.token_file,
+      rows: [], pool: {size: 0, active: new Map(), owns: () => false}, detached: false,
+      concurrency: 5, attempted: new Set(), cooldowns: new Map()});
+    assert.equal(selected.next.input, normalCount);
+    assert.equal(selected.flush.id, request.id);
+    assert.equal(fs.existsSync(request.file), true, 'an empty urgent query must not consume the normal flush');
+    const original = JSON.stringify(raw), frozen = JSON.parse(freezeFlush(Buffer.from(original), selected.next.input, selected.flush));
+    const captured = normalizeSlots(frozen);
+    assert.equal(captured.inputs[normalCount].batch?.min_size ?? captured.batch.min_size, 1);
+    if (normalCount > 1) assert.equal(captured.inputs[normalCount + 1].batch?.min_size ?? captured.batch.min_size, 5);
+    assert.equal(JSON.stringify(raw), original);
+  });
+}
