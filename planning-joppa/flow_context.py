@@ -97,6 +97,19 @@ def related_context(api, config, selected, schema):
     return context
 
 
+def selection_rows(api, config, fields):
+    query = {**config['selection'], 'fields': fields}
+    if not config.get('urgent'):
+        yield from pages(api, config['workspace'], query)
+        return
+    stuck = config.get('vars', {}).get('STUCK_TAG')
+    order = [item['field'] + ' ' + item['direction'] for item in config.get('order', [])] or ['age asc']
+    result = api.call('joppa_objects', {**query, 'workspace': config['workspace'], 'assignee': '', 'limit': 1,
+                                     'order': order, **({'not_data': {'tags': [stuck]}} if stuck else {})})
+    require(isinstance(result.get('items'), list), 'Urgent selection returned no items')
+    yield from result['items'][:1]
+
+
 def load(api, config, address):
     workspace = config["workspace"]
     schema = api.call("joppa_tree", {"workspace": workspace})["schema"]
@@ -111,7 +124,7 @@ def load(api, config, address):
               *[item["field"] for item in config.get("order", [])]]
     if config.get("admission_module"):
         fields.extend(["title", "kind", "parent"])
-    rows = pages(api, workspace, {**config["selection"], "fields": list(dict.fromkeys(fields)) if batch or config.get("admission_module") else ["revision"]})
+    rows = selection_rows(api, config, list(dict.fromkeys(fields)) if batch or config.get("admission_module") else ["revision"])
     rows = (item for item in rows if not any(tag in (flow_batch.field(item, "data.tags") or []) for tag in config.get("exclude_tags", [])))
     candidates = list(rows) if batch else None
     if batch:

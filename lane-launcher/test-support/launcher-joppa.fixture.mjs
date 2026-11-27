@@ -10,6 +10,9 @@ import {randomUUID} from 'node:crypto';
 import {save, read} from '../runtime.mjs';
 import {executionId} from '../joppa.mjs';
 
+const contains = (actual, expected) => Array.isArray(expected) ? Array.isArray(actual) && expected.every(value => actual.some(item => contains(item, value))) :
+  expected && typeof expected === 'object' ? actual && typeof actual === 'object' && Object.entries(expected).every(([key, value]) => contains(actual[key], value)) : actual === expected;
+
 async function packageFixture(t, mode = 'success') {
   // The run folder name is the launch UUID, as in launcher state.
   const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'crew-package-')));
@@ -87,7 +90,9 @@ async function packageFixture(t, mode = 'success') {
       const rows = [...objects.values()].filter(object => descendant(object) &&
         (!kinds || kinds.includes(object.kind)) && (object.kind !== 'task' || queue.includes(object.address)) &&
         (args.assignee === undefined || (object.document.data.assignee ?? '') === args.assignee) &&
-        Object.entries(args.data || {}).every(([key, value]) => JSON.stringify(object.document.data[key]) === JSON.stringify(value)))
+        contains(object.document.data, args.data || {}) &&
+        (!args.not_data || !contains(object.document.data, args.not_data)) &&
+        (args.blocked === undefined || object.blocked !== true))
         .map(object => ({address: object.address, revision: object.current_revision,
           kind: object.kind, parent: object.document.parent, present: object.document.present,
           status: object.document.present ? object.status?.tone || 'blue' : 'purple',

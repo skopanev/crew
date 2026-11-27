@@ -42,3 +42,20 @@ test('the selected object cannot move under a create that runs after its release
     {command: {op: 'save_object', kind: 'ac', id: 'a', revision: 4, parent: {$ref: 'req/address'}, data: {}}}]}, read);
   assert.deepEqual(moved, {creates: [0], moves: [1], notes: [], early: [0]});
 });
+
+test('urgent structural publication uses the selected domain and refuses a target in another domain', async () => {
+  const current = assignment();
+  current.selected.document.parent = 'requirement:other';
+  current.selected.document.data.tags = ['dispatch-now'];
+  current.schema.types.domain = {root: true};
+  const more = new Map([...nodes, ['domain:other', node('domain:other', null)],
+    ['capability:other', node('capability:other', 'domain:other')],
+    ['requirement:other', node('requirement:other', 'capability:other')],
+    ['requirement:target', node('requirement:target', 'capability:other')]]);
+  const scoped = {...config, urgent_tag: 'dispatch-now', selection: {...config.selection, parent: '*'}};
+  const reads = [], reader = async address => {reads.push(address); return more.get(address);};
+  const move = target => [{command: {op: 'save_object', kind: 'ac', id: 'a', revision: 3, parent: target, data: {}}}];
+  assert.deepEqual((await authorize({config: scoped, assignment: current, rows: move('requirement:target')}, reader)).moves, [0]);
+  await assert.rejects(authorize({config: scoped, assignment: current, rows: move('requirement:x')}, reader), /outside selection.parent/);
+  assert.equal(reads.includes('*'), false);
+});

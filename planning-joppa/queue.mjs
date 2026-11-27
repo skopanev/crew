@@ -1,4 +1,5 @@
 // Joppa planning queue reads: ready criteria and their Requirement groups.
+import {normalizeUrgent} from './urgent.mjs';
 import {api} from '../lane-launcher/joppa.mjs';
 import {dependencyCheck} from '../lane-launcher/dependencies.mjs';
 import {nodeAssignee, nodeFailed, validateFailedTaskStage, nodePendingDelivery, nodePages, NODE_TONES} from '../lane-launcher/joppa-nodes.mjs';
@@ -152,7 +153,7 @@ export function flowSettings(config) {
     throw new Error('ac_ids and covers_reference apply only to the planner flow without workflow');
   }
   if (config.inputs !== undefined) {
-    const keys = new Set(['selection', 'order', 'exclude_tags', 'exclude_children', 'children', 'references', 'related', 'publication', 'wait_for_dependencies', 'slot', 'batch']);
+    const keys = new Set(['urgent', 'selection', 'order', 'exclude_tags', 'exclude_children', 'children', 'references', 'related', 'publication', 'wait_for_dependencies', 'slot', 'batch']);
     if (!Array.isArray(config.inputs) || !config.inputs.length || config.inputs.some(input => !object(input) ||
         !object(input.selection) || Object.keys(input).some(key => !keys.has(key)))) throw new Error('inputs needs ordered native selection profiles');
     for (const input of config.inputs) flowSettings({...config, ...input, inputs: undefined});
@@ -188,12 +189,13 @@ export function flowSettings(config) {
 
 // One pass takes the first ordered item that skip() allows and that has no excluded direct child.
 export async function nextConfiguredItem(config, tokenFile, signal, skip = () => false, stats = {}) {
+  config = normalizeUrgent(config);
   const flow = flowSettings(config);
   if (flow.inputs) {
     let count = 0, filtered = 0, next = null;
     const queue = [];
     for (const [input, profile] of flow.inputs.entries()) {
-      const result = await nextConfiguredItem({...config, ...profile, inputs: undefined}, tokenFile, signal, skip, stats);
+      const result = await nextConfiguredItem({...config, ...profile, inputs: undefined, ...(config.urgent_tag === undefined ? {} : {input})}, tokenFile, signal, skip, stats);
       count += result.count; filtered += result.filtered;
       queue.push(...result.queue);
       if (!next && result.next) next = {...result.next, input, ...(profile.slot ? {slot: profile.slot} : {})};
@@ -207,8 +209,14 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
   const fields = [...new Set(['title', 'kind', 'parent', 'revision', ...(config.exclude_tags?.length ? ['data.tags'] : []), ...flow.order.map(item => item.field),
     ...[batch?.by, batch?.age_field, batch?.unit_field].filter(Boolean).map(batchProjection)])];
   const rows = [], seen = new Set();
-  for await (const page of nodePages(read, {...flow.selection, assignee: '', fields})) {
-    for (const row of page.items) {
+  const query = {...flow.selection, assignee: '', fields};
+  // Urgent inputs read one server candidate. All admission checks below still apply.
+  const pages = config.urgent ? [await read('joppa_objects', {...query, limit: 1,
+    ...(config.vars?.STUCK_TAG ? {not_data: {tags: [config.vars.STUCK_TAG]}} : {}),
+    order: flow.order.length ? flow.order.map(({field, direction}) => `${field} ${direction}`) : ['age asc']})] : nodePages(read, query);
+  for await (const page of pages) {
+    if (!Array.isArray(page?.items)) throw new Error('Urgent selection returned no items');
+    for (const row of config.urgent ? page.items.slice(0, 1) : page.items) {
       if (typeof row.address !== 'string' || !row.address.includes(':') || !Number.isSafeInteger(row.revision) || row.revision < 1) {
         throw new Error('Configured selection returned an item without a full address or revision');
       }
@@ -217,7 +225,7 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
       rows.push({...row, title: row.title || row.address, attemptKey: JSON.stringify([row.address, row.revision])});
     }
   }
-  rows.sort(batchCompare(flow.order));
+  if (!config.urgent) rows.sort(batchCompare(flow.order));
   const queue = batchQueue(batch, rows, config.exclude_tags, config.slot);
   const eligible = [], parents = new Map();
   const dependencies = config.wait_for_dependencies ? dependencySelection(read) : null;

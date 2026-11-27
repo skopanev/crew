@@ -1,3 +1,4 @@
+import {urgentTag} from '../planning-joppa/urgent.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -15,6 +16,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const inside = (file, root) => file === root || file.startsWith(root + path.sep);
 
 export function validateJoppa(config) {
+  urgentTag(config);
   const joppa = config.joppa;
   require(joppa && text(joppa.url), 'Config needs joppa.url');
   validateTaskFilter(config);

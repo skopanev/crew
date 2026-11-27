@@ -115,7 +115,7 @@ export async function claimTask(run, persist, runId, options = {}) {
     for (const object of selected) testAcceptance(object, coversOf(object));
     packageBudget(selected.length, estimatedNodes(selected, coversOf));
     const matches = await filteredTasks(run.config, (tool, args) =>
-      api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}), selected.map(object => object.address));
+      api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}), selected.map(object => object.address), selected);
     for (const object of selected) require(!matches || matches.get(object.address) === object.current_revision,
       `TASK_FILTER_MISMATCH: ${object.address} no longer matches joppa.filter at its claim revision; no Tasks claimed`);
     request = batchRequest(run, selected.map(object =>

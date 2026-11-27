@@ -1,5 +1,6 @@
 // Joppa evaluates the filter. Crew keeps the workspace, node kinds and pagination under its control.
-import {taskPages, excludedNodeTag} from './joppa-nodes.mjs';
+import {urgentTag, urgentSelection, urgentMatches} from '../planning-joppa/urgent.mjs';
+import {taskPages, roleKinds, excludedNodeTag} from './joppa-nodes.mjs';
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const keys = new Set(['data', 'parent', 'depth', 'status', 'owner', 'assignee']);
 
@@ -22,12 +23,30 @@ export function validateTaskFilter(config) {
   }
 }
 
+// Selection and claim use the same bounded urgent query.
+export async function urgentTask(config, read) {
+  const tag = urgentTag(config);
+  if (tag === undefined) return null;
+  const query = urgentSelection(config.joppa.filter, tag);
+  const stuck = config.repairDelivery?.exhaustedTag;
+  const page = await read('joppa_objects', {...query, kind: await roleKinds(read, 'task'), limit: 1,
+    fields: ['title', 'revision', 'parent', 'present', 'data.assignee', 'data.commit', 'data.priority',
+      'data.stage', 'data.delivery', 'data.tags', 'kind'],
+    ...(stuck ? {not_data: {tags: [stuck]}} : {}),
+    order: config.joppa.order ?? ['dependents desc', 'data.priority asc', 'age asc']});
+  if (!Array.isArray(page?.items)) throw new Error('Urgent Task query returned no items');
+  return page.items.slice(0, 1);
+}
+
 // The revision from the filtered list must match the revision used by the claim save.
-export async function filteredTasks(config, read, wanted) {
+export async function filteredTasks(config, read, wanted, current) {
   validateTaskFilter(config);
   const filter = config.joppa?.filter;
   if (!filter || !Object.keys(filter).length) return null;
-  const found = new Map();
+  const urgent = current && urgentTag(config) !== undefined ? current.filter(node => urgentMatches(config, node))
+    .map(node => ({address: node.address, revision: node.current_revision})) : await urgentTask(config, read);
+  const found = new Map((urgent || []).map(row => [row.address, row.revision]));
+  if (wanted?.every(address => found.has(address))) return found;
   for await (const page of taskPages(read, {...filter, fields: ['revision']})) {
     for (const row of page.items) {
       if (!Number.isSafeInteger(row.revision) || row.revision < 1 || found.has(row.address)) {

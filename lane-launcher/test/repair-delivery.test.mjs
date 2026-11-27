@@ -190,3 +190,29 @@ test('repair reads the evidence that the Lander kept after Medulla removed the r
   f.run.config.repairDelivery = f.policy;
   assert.throws(() => repairEvidence(f.run.config, f.objects.get(f.address)), /no saved Lander failure matches/);
 });
+
+test('a checked red repair precedes a workspace urgent Task and keeps its saved evidence', async t => {
+  const f = await fixture(t);
+  f.run.config.repairDelivery = f.policy;
+  f.run.config.urgent_tag = 'dispatch-now';
+  f.run.config.joppa.order = ['age asc'];
+  f.objects.get('task:t1').document.data.tags = ['dispatch-now'];
+  const result = await nextTask(f.run.config);
+  assert.equal(result.candidate.id, f.address);
+  assert.equal(f.calls.filter(call => call.name === 'joppa_objects' && call.args.data?.tags?.includes('dispatch-now') && !call.args.data?.delivery).length, 1);
+  assert.equal(repairEvidence(f.run.config, f.task).head, f.head);
+});
+
+test('urgent red repair outside the ordinary scope precedes another urgent Task and passes the claim filter', async t => {
+  const f = await fixture(t);
+  f.run.config.repairDelivery = f.policy;
+  f.run.config.urgent_tag = 'dispatch-now';
+  f.run.config.joppa.order = ['age asc'];
+  f.run.config.joppa.filter = {parent: 'ac:a1', depth: 1, data: {stage: 'ready'}};
+  f.objects.get('task:t1').document.data.tags = ['dispatch-now'];
+  f.task.document.data.tags.push('dispatch-now');
+  assert.equal((await nextTask(f.run.config)).candidate.id, f.address);
+  chooseRepair(f);
+  await claimTask(f.run, f.persist, f.runId);
+  assert.equal(f.run.claim.address, f.address);
+});

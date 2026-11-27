@@ -37,7 +37,18 @@ export async function authorize({config, assignment, rows}, read) {
   const inScope = async node => {
     let scope = config.selection.parent;
     if (!scope) return;
-    scope = (await fresh(scope)).address;
+    if (scope === '*' && config.urgent_tag) {
+      need((data(selected).tags || []).includes(config.urgent_tag), 'An urgent structural change needs its configured tag');
+      let root = await fresh(parent(selected));
+      const ancestors = new Set();
+      while (parent(root)) {
+        need(!ancestors.has(root.address), 'The urgent domain path contains a cycle');
+        ancestors.add(root.address);
+        root = await fresh(parent(root));
+      }
+      need(assignment.schema.types[root.kind]?.root === true, 'The urgent structural scope needs a schema root');
+      scope = root.address;
+    } else scope = (await fresh(scope)).address;
     const seen = new Set();
     while (node.address !== scope) {
       need(parent(node) && !seen.has(node.address), 'The structural parent is outside selection.parent');

@@ -1,5 +1,6 @@
 // Configured slots reuse the existing input profiles and run records.
 import fs from 'node:fs';
+import {normalizeUrgent} from './urgent.mjs';
 import {pathToFileURL} from 'node:url';
 import {batchSettings} from './flow-batch.mjs';
 
@@ -10,7 +11,7 @@ const merge = (base, extra) => Object.fromEntries([...new Set([...Object.keys(ba
   .map(key => [key, Object.hasOwn(extra, key) ? object(base[key]) && object(extra[key]) ?
     merge(base[key], extra[key]) : clone(extra[key]) : clone(base[key])]));
 
-export function normalizeSlots(config) {
+function slots(config) {
   if (config.slots === undefined) return config;
   need(!config.inputs, 'use slots or inputs, not both');
   need(config.workflow && object(config.selection), 'configure a workflow and a common selection');
@@ -31,6 +32,8 @@ export function normalizeSlots(config) {
   const {slots, ...base} = config;
   return {...base, concurrency: config.concurrency ?? inputs.length, inputs};
 }
+
+export const normalizeSlots = config => normalizeUrgent(slots(config));
 
 export const hasSlots = config => Boolean(config?.inputs?.some(profile => profile.slot !== undefined));
 
