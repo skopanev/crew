@@ -27,6 +27,13 @@ test('hourly report counts branches once and separates target evidence from publ
   assert.equal(value.pending_branches, 1);
   assert.equal(value.runs[0].batch_size, 1);
   assert.equal(value.outcomes.LANDED, 1);
+  assert.equal(value.outcomes.PARTIAL_LANDING, 0);
+  write('result.json', {reason_code:'PARTIAL_LANDING', claim_released:true});
+  fs.utimesSync(resultFile, new Date(now - 60_000), new Date(now - 60_000));
+  const partial = await report({workspace:'fixture', url:f.run.config.joppa.url, token_file:f.run.joppaWorker.tokenFile,
+    selection:{kind:'task'}, repositories:[{id:'service'}], runs_folder:root}, now);
+  assert.equal(partial.outcomes.PARTIAL_LANDING,1);
+  assert.equal(partial.outcomes.LANDED,0);
   assert.deepEqual(value.push_to_landing, [{branch: 'ticket-one', seconds: 540}]);
   assert.equal(value.runs[0].publication_confirmed, true);
 });
@@ -160,19 +167,78 @@ test('a culprit found by branch checks stops the entire batch immediately', t =>
   assert.equal(f.calls(),3);
 });
 
-test('a merge conflict rejects the batch before any gate', t => {
-  const f = fixture(t);
+function conflictingBranches(f) {
   for (const name of ['one','two']) {
     git(f.seed,'checkout','task-'+name);
     fs.writeFileSync(path.join(f.seed,'base.txt'),name+'\n');
     git(f.seed,'commit','-am','Conflicting change'); git(f.seed,'push','origin','HEAD');
     f.heads[name] = git(f.seed,'rev-parse','HEAD');
   }
-  const result = candidate(f.state,f.repo,f.pins(['one','two']),f.root);
+  git(f.seed,'checkout','-b','task-later',f.state.base);
+  fs.writeFileSync(path.join(f.seed,'later.txt'),'later\n');git(f.seed,'add','.');
+  git(f.seed,'commit','-m','Independent later Task');git(f.seed,'push','origin','HEAD');
+  f.heads.later=git(f.seed,'rev-parse','HEAD');
+}
+
+for(const position of ['first','middle'])test(`a ${position} merge conflict excludes its Task and checks the remaining candidate`,t=>{
+  const f=fixture(t);conflictingBranches(f);
+  if(position==='first'){
+    git(f.seed,'checkout','main');git(f.seed,'merge','--ff-only',f.heads.one);git(f.seed,'push','origin','main');
+    f.state.base=targetHead(f.state);
+  }
+  const names=position==='first'?['two','later']:['one','two','later'];
+  const expected=position==='first'?['task:later']:['task:one','task:later'];
+  const result=candidate(f.state,f.repo,f.pins(names),f.root);
+  assert.equal(result.pending,undefined);
+  assert.deepEqual(result.accepted.map(item=>item.address),expected);
+  assert.deepEqual(result.failed,{'task:two':'MERGE_CONFLICT'});
+  assert.equal(result.checked.passed,true);assert.equal(f.calls(),1);
+  assert.equal(fs.existsSync(path.join(f.state.checkout,'later.txt')),true);
+  assert.equal(fs.existsSync(path.join(f.state.checkout,'two.txt')),false);
+  for(const name of names.filter(name=>name!=='two'))
+    git(f.state.checkout,'merge-base','--is-ancestor',f.heads[name],result.checked.commit);
+  assert.equal(spawnSync('git',['-C',f.state.checkout,'merge-base','--is-ancestor',f.heads.two,result.checked.commit]).status,1);
+});
+
+test('a branch gate failure after a merge conflict still rejects the batch and keeps both reasons',t=>{
+  const f=fixture(t);conflictingBranches(f);
+  const result=candidate(f.state,f.repo,f.pins(['one','two','bad','later']),f.root);
   assert.equal(result.pending,'TASK_REJECTED');
   assert.deepEqual(result.accepted,[]);
-  assert.deepEqual(result.failed,{'task:two':'MERGE_CONFLICT'});
-  assert.equal(f.calls(),0);
+  assert.deepEqual(result.failed,{'task:two':'MERGE_CONFLICT','task:bad':'BRANCH_GATE_FAIL'});
+  assert.equal(f.calls(),4);
+});
+
+test('every selected head conflicts and no gate runs on the bare target',t=>{
+  const f=fixture(t);conflictingBranches(f);
+  git(f.seed,'checkout','main');fs.writeFileSync(path.join(f.seed,'base.txt'),'new target\n');
+  git(f.seed,'commit','-am','Advance target');git(f.seed,'push','origin','main');f.state.base=targetHead(f.state);
+  const result=candidate(f.state,f.repo,f.pins(['one','two']),f.root);
+  assert.deepEqual(result.accepted,[]);assert.equal(result.pending,'TASK_REJECTED');
+  assert.deepEqual(result.failed,{'task:one':'MERGE_CONFLICT','task:two':'MERGE_CONFLICT'});
+  assert.equal(result.checked,undefined);assert.equal(f.calls(),0);
+  assert.equal(fs.existsSync(path.join(f.root,'checks')),false);
+});
+
+test('an interaction after a merge conflict still rejects the batch and keeps both reasons',t=>{
+  const f=fixture(t,'if [ -e one.txt ] && [ -e later.txt ]; then exit 1; fi');conflictingBranches(f);
+  const result=candidate(f.state,f.repo,f.pins(['one','two','later']),f.root);
+  assert.equal(result.pending,'TASK_REJECTED');assert.deepEqual(result.accepted,[]);
+  assert.deepEqual(result.failed,{'task:two':'MERGE_CONFLICT','task:later':'INTERACTION_FAIL'});
+  assert.equal(f.calls(),4);
+});
+
+test('native failure attribution excludes a conflicted branch that changed the same failed file',t=>{
+  const gate=`printf '<testsuite><testcase name="proof" file="bad.txt"><failure>bad.txt</failure></testcase></testsuite>' > "$CREW_TEST_REPORT_DIR/results.xml"; exit 1`;
+  const f=fixture(t,gate);conflictingBranches(f);f.repo.testReport={path:'results.xml',format:'junit',identity:'{name}'};
+  git(f.seed,'checkout','task-two');fs.writeFileSync(path.join(f.seed,'bad.txt'),'also changed by excluded Task\n');
+  git(f.seed,'add','.');git(f.seed,'commit','-m','Excluded change to failed file');git(f.seed,'push','origin','HEAD');
+  f.heads.two=git(f.seed,'rev-parse','HEAD');
+  const result=candidate(f.state,f.repo,f.pins(['one','two','bad','later']),f.root);
+  assert.equal(result.pending,'TASK_REJECTED');assert.deepEqual(result.accepted,[]);
+  assert.deepEqual(result.failed,{'task:two':'MERGE_CONFLICT','task:bad':'BRANCH_GATE_FAIL'});
+  assert.deepEqual(result.attribution.matches.map(item=>item.address),['task:bad']);
+  assert.equal(f.calls(),1);
 });
 test('a green batch runs the full gates once and reuses the exact receipt', t => {
   const f = fixture(t), heads = f.pins(['one', 'two']);
@@ -338,4 +404,117 @@ test('a red pending Task keeps its evidence and gate logs outside the run folder
   assert.deepEqual(fs.readdirSync(kept), [], 'no red Task is left in the run, so its evidence goes');
   releaseEvidence(kept, 'task:other');
   releaseEvidence(path.join(base, 'missing'), 'task:other');
+});
+
+function publicationFixture(f, names) {
+  const folder = path.join(f.root, 'publication'), artifacts = path.join(folder, 'artifacts');
+  fs.mkdirSync(artifacts, {recursive:true});
+  const items = names.map(name => ({...f.row(name), kind:'task', current_revision:2}));
+  for (const item of items) Object.assign(item.document.data, {repository:f.repo.id, stage:'pending'});
+  fs.writeFileSync(path.join(artifacts,'input.json'), JSON.stringify({items, selected:items[0],
+    claim_revisions:Object.fromEntries(items.map(item => [item.address,3])),
+    schema:{types:{task:{role:'task',fields:{stage:{values:['pending','done']}}}}}}));
+  const configFile = path.join(f.root,'publication-config.json');
+  fs.writeFileSync(configFile,JSON.stringify({repositories:[f.repo],publication:{file:'operations.json'}}));
+  const verify = path.join(f.root,'verify.py');
+  fs.writeFileSync(verify,'import sys\nsys.exit(0)\n');
+  const env = {...process.env,MEDULLA_RUN_DIR:folder,MEDULLA_RUN_ID:'publication-proof',
+    PLANNING_JOPPA_CONFIG:configFile,WORKTREE_ROOT:path.join(f.root,'candidates'),
+    CREW_FLOW_STAGES:verify,FAILED_DATA:JSON.stringify({stage:'failed'})};
+  return {artifacts, items, run(command) {
+    const result = spawnSync(process.execPath,[path.resolve('lander/lander.mjs'),command],{env,encoding:'utf8'});
+    assert.equal(result.status,0,result.stdout+result.stderr);
+    return result;
+  }, read(name) {return JSON.parse(fs.readFileSync(path.join(artifacts,name+'.json')));}};
+}
+
+test('a mixed batch publishes completed Tasks and excluded Tasks with PARTIAL_LANDING',t=>{
+  const f=fixture(t);conflictingBranches(f);
+  const flow=publicationFixture(f,['one','two','later']);
+  flow.run('build');flow.run('push');
+  const state=flow.read('lander'), result=flow.read('operations');
+  assert.equal(result.outcome.reason_code,'PARTIAL_LANDING');
+  assert.equal(result.outcome.status,'blocked');
+  assert.deepEqual(state.failed,{'task:two':'MERGE_CONFLICT'});
+  assert.deepEqual(result.operations.filter(row=>row.command.op==='archive_object').map(row=>row.command.target),
+    ['task:one','task:later']);
+  const rejected=result.operations.find(row=>row.command.op==='save_object'&&row.command.id==='two').command;
+  assert.equal(rejected.data.stage,'failed');
+  assert.match(rejected.reason,/MERGE_CONFLICT/);
+  const target=targetHead(state);
+  for(const name of ['one','later'])git(state.checkout,'merge-base','--is-ancestor',f.heads[name],target);
+  assert.equal(spawnSync('git',['-C',state.checkout,'merge-base','--is-ancestor',f.heads.two,target]).status,1);
+});
+
+test('a resolved descendant and its conflicting older Task stay in one branch unit',t=>{
+  const f=fixture(t);conflictingBranches(f);
+  git(f.seed,'checkout','main');git(f.seed,'merge','--ff-only',f.heads.two);git(f.seed,'push','origin','main');
+  f.state.base=targetHead(f.state);
+  git(f.seed,'checkout','-b','task-shared',f.heads.one);
+  fs.writeFileSync(path.join(f.seed,'base.txt'),'two\n');git(f.seed,'commit','-am','Resolve against target');
+  git(f.seed,'push','origin','HEAD');
+  const head=git(f.seed,'rev-parse','HEAD');
+  git(f.state.checkout,'fetch','origin','task-shared','task-one');
+  const heads=[{address:'task:older',branch:'task-shared',head:f.heads.one},
+    {address:'task:newer',branch:'task-shared',head}];
+  const result=candidate(f.state,f.repo,heads,f.root);
+  assert.deepEqual(result.accepted,heads);assert.deepEqual(result.failed,{});assert.equal(f.calls(),1);
+  for(const item of heads)git(f.state.checkout,'merge-base','--is-ancestor',item.head,result.checked.commit);
+});
+
+for(const mode of ['conflict','gate','interaction'])test(`a shared branch rejects all its Tasks after ${mode}`,t=>{
+  const gate=mode==='gate'?'test ! -e two.txt':mode==='interaction'?'test ! -e one.txt || test ! -e two.txt':'true';
+  const f=fixture(t,gate);
+  if(mode==='conflict')conflictingBranches(f);
+  const pins=f.pins(['one','two']);
+  const shared={...pins[1],address:'task:shared'};
+  const result=candidate(f.state,f.repo,[...pins,shared],f.root);
+  const reason=mode==='conflict'?'MERGE_CONFLICT':mode==='gate'?'BRANCH_GATE_FAIL':'INTERACTION_FAIL';
+  assert.equal(result.failed['task:two'],reason);assert.equal(result.failed['task:shared'],reason);
+  assert.equal(result.accepted.some(item=>item.address==='task:two'),false);
+  assert.equal(result.accepted.some(item=>item.address==='task:shared'),false);
+});
+
+test('publication archives every Task that shares the checked branch',t=>{
+  const f=fixture(t),flow=publicationFixture(f,['one','one']);
+  flow.items[1].address='task:shared';
+  const input=flow.read('input');input.items=flow.items;input.claim_revisions['task:shared']=3;
+  fs.writeFileSync(path.join(flow.artifacts,'input.json'),JSON.stringify(input));
+  flow.run('build');flow.run('push');
+  const result=flow.read('operations');assert.equal(result.outcome.reason_code,'LANDED');
+  assert.deepEqual(result.operations.filter(row=>row.command.op==='archive_object').map(row=>row.command.target),
+    ['task:one','task:shared']);
+});
+
+test('a target rebuild replaces stale merge failures before a later rejected push',t=>{
+  const f=fixture(t);conflictingBranches(f);
+  const flow=publicationFixture(f,['one','two','later']);flow.run('build');
+  assert.deepEqual(flow.read('lander').failed,{'task:two':'MERGE_CONFLICT'});
+  git(f.seed,'checkout','main');git(f.seed,'merge','--ff-only',f.heads.one);
+  const merged=spawnSync('git',['-C',f.seed,'merge','--no-ff','--no-edit',f.heads.two]);assert.equal(merged.status,1);
+  fs.writeFileSync(path.join(f.seed,'base.txt'),'resolved\n');git(f.seed,'add','.');
+  git(f.seed,'commit','-m','Resolve both heads');git(f.seed,'push','origin','main');
+  fs.writeFileSync(path.join(f.origin,'hooks/pre-receive'),'#!/bin/sh\nexit 1\n',{mode:0o755});
+  flow.run('push');
+  const state=flow.read('lander'),result=flow.read('operations');
+  assert.equal(state.rebuilds,1);assert.deepEqual(state.failed,{});
+  assert.deepEqual(state.accepted.map(item=>item.address),['task:one','task:two','task:later']);
+  assert.equal(result.outcome.reason_code,'PUSH_FAILED');
+  assert.equal(result.operations.some(row=>row.command.op==='save_object'),false);
+  assert.equal(JSON.stringify(result).includes('MERGE_CONFLICT'),false);
+});
+
+
+test('native failure attribution marks every Task in the matching branch unit',t=>{
+  const gate=`if [ -e bad.txt ]; then
+    printf '<testsuite><testcase name="proof" file="bad.txt"><failure>bad.txt</failure></testcase></testsuite>' > "$CREW_TEST_REPORT_DIR/results.xml"
+    exit 1
+  fi
+  printf '<testsuite><testcase name="proof"/></testsuite>' > "$CREW_TEST_REPORT_DIR/results.xml"`;
+  const f=fixture(t,gate);f.repo.testReport={path:'results.xml',format:'junit',identity:'{name}'};
+  const pins=f.pins(['one','bad']);
+  const result=candidate(f.state,f.repo,[...pins,{...pins[1],address:'task:shared'}],f.root);
+  assert.equal(result.pending,'TASK_REJECTED');assert.deepEqual(result.accepted,[]);
+  assert.deepEqual(result.failed,{'task:bad':'BRANCH_GATE_FAIL','task:shared':'BRANCH_GATE_FAIL'});
+  assert.equal(f.calls(),1);
 });

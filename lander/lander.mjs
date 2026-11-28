@@ -154,10 +154,12 @@ function output(state, landed = []) {
         '. Evidence: ' + path.join(root, 'checks')}});
   }
   const complete = done.size === items.length;
+  const partial = done.size > 0 && !complete && !state.pending &&
+    items.every(item => done.has(item.address) || state.failed[item.address]);
   const reason = complete ? 'All claimed heads are in the checked target ancestry.' :
     String(done.size) + ' of ' + items.length + ' heads landed. ' + (state.pending || 'Excluded branches require review.');
   write(path.join(root, value.publication.file), {operations, outcome: {status: complete ? 'published' : 'blocked',
-    reason_code: complete ? 'LANDED' : state.pending || 'NOT_LANDED', reason}});
+    reason_code: complete ? 'LANDED' : partial ? 'PARTIAL_LANDING' : state.pending || 'NOT_LANDED', reason}});
 }
 function build() {
   const {repo, items} = settings();
@@ -177,7 +179,7 @@ function build() {
     write(stateFile,state); output(state); signal('REPORT','A claimed branch changed. No branch landed.'); return;
   }
   const selected = candidate(state, repo, state.pins, root);
-  Object.assign(state, selected, {failed: {...state.failed, ...selected.failed}});
+  Object.assign(state, selected);
   write(stateFile, state);
   if (state.pending || !state.accepted.length) { output(state); signal('REPORT', state.pending || 'No branch can land.'); }
   else signal('BUILT', 'Combined candidate passed the full configured gates.');
@@ -210,7 +212,7 @@ function push() {
       state.rebuilds++;
       state.base = now;
       const selected = candidate(state, repo, state.pins, root);
-      Object.assign(state, selected, {failed: {...state.failed, ...selected.failed}});
+      Object.assign(state, selected);
     }
     write(stateFile, state);
     if (state.pending || !state.accepted.length) { output(state); signal('REPORT', state.pending || 'No branch can land.'); return; }

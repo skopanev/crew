@@ -7,23 +7,27 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 
 const lander = fileURLToPath(new URL('..', import.meta.url));
-for (const scenario of ['published', 'unreleased', 'recovery', 'other-blocked', 'accepted', 'cleanup-failed']) {
+for (const scenario of ['published', 'unreleased', 'recovery', 'other-blocked', 'accepted', 'cleanup-failed', 'partial', 'partial-unreleased', 'partial-recovery', 'partial-no-target', 'partial-unknown', 'partial-pending', 'partial-not-landed']) {
   test(`the workflow finishes a published Task rejection safely: ${scenario}`, t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lander-rejection-route-'));
     t.after(() => fs.rmSync(root, {recursive:true, force:true}));
     const checkouts = path.join(root, 'checkouts'), checkout = path.join(checkouts, 'lander-fixture');
     fs.mkdirSync(checkout, {recursive:true});
     const stat = fs.lstatSync(checkout);
-    const result = {status:'blocked', reason_code:scenario === 'other-blocked' ? 'PUSH_FAILED' : 'TASK_REJECTED',
-      reason:'0 of 5 heads landed. TASK_REJECTED', claim_released:scenario !== 'unreleased',
-      ...(scenario === 'recovery' ? {needs_recovery:true} : {})};
+    const partial = scenario.startsWith('partial');
+    const result = {status:'blocked', reason_code:partial ? (scenario === 'partial-not-landed' ? 'NOT_LANDED' : 'PARTIAL_LANDING') : scenario === 'other-blocked' ? 'PUSH_FAILED' : 'TASK_REJECTED',
+      reason:'0 of 5 heads landed. TASK_REJECTED', claim_released:!scenario.endsWith('unreleased'),
+      ...(scenario.endsWith('recovery') ? {needs_recovery:true} : {})};
     const state = {repository:'fixture', checkout, dev:stat.dev,
       ino:scenario === 'cleanup-failed' ? stat.ino + 1 : stat.ino,
-      accepted:scenario === 'accepted' ? [{address:'task:fixture'}] : [], pending:result.reason_code};
+      accepted:partial || scenario === 'accepted' ? [{address:'task:fixture'}] : [],
+      ...(partial ? {landed:scenario === 'partial-no-target' ? null : 'a'.repeat(40),
+        failed:scenario === 'partial-unknown' ? {} : {'task:conflict':'MERGE_CONFLICT'},
+        ...(scenario === 'partial-pending' ? {pending:'PUSH_FAILED'} : {})} : {pending:result.reason_code})};
     const configFile = path.join(root, 'config.json');
     fs.writeFileSync(configFile, JSON.stringify({repositories:[{id:'fixture'}]}));
     const fixture = path.join(root, 'fixture.json');
-    fs.writeFileSync(fixture, JSON.stringify({result, lander:state, input:{}}));
+    fs.writeFileSync(fixture, JSON.stringify({result, lander:state, input:partial ? {items:[{address:'task:fixture'},{address:'task:conflict'}]} : {}}));
     const seed = path.join(root, 'seed.mjs');
     fs.writeFileSync(seed, `import fs from 'node:fs'; import path from 'node:path';
 const artifacts=path.join(process.env.MEDULLA_RUN_DIR,'artifacts');
@@ -54,7 +58,7 @@ console.log('<signal:BLOCKED>The Task rejection was published.</signal:BLOCKED>'
     const runDir = path.join(runs,folders[0]);
     const outcome = JSON.parse(fs.readFileSync(path.join(runDir,'outcome.json')));
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(runDir,'artifacts/result.json'))),result);
-    if (scenario === 'published') {
+    if (['published', 'partial'].includes(scenario)) {
       assert.equal(run.status,0,run.stdout + run.stderr);
       assert.equal(outcome.outcome,'succeeded');
       assert.equal(outcome.error,undefined);

@@ -66,13 +66,16 @@ With retained branches, `repair_budget` can name the absolute Dolber config path
 Lander reads its `repairDelivery` policy. Include its exhausted tag in `exclude_tags`.
 A red branch at that budget receives the tag and an owner review note.
 
+A `MERGE_CONFLICT` excludes only that branch. Lander merges and checks the remaining branches.
+If all branches conflict, Lander returns `TASK_REJECTED` without a gate.
+
 A red combined check first applies the configured failed-file rerun policy, when present.
 Without a verified recovery, Lander reads failed paths from `native.log` and the configured JUnit report.
 It includes failed test paths and paths in their assertion messages.
-It compares these paths with each Task's changes from its merge base to its declared head.
+It compares these paths with each included Task's changes from its merge base to its declared head.
 If exactly one Task matches, Lander rejects the batch immediately without baseline or separate branch checks.
-A batch with more than one Task can use this fast path when `noNewRed` is absent.
-A single Task or a `noNewRed` run first checks the baseline.
+A candidate with more than one included Task can use this fast path when `noNewRed` is absent.
+A candidate with one included Task or a `noNewRed` run first checks the baseline.
 Otherwise, it uses the existing baseline and branch checks.
 A red baseline leaves all branches pending. It does not identify a faulty Task.
 
@@ -117,7 +120,8 @@ Before the push, `gates.py verify` compares both receipts again from a digest-bo
 and `land.sh` refuses unless the target still equals the baseline target. Tests do not run again for the proof.
 Lander records nothing as an accepted test result. Without `noNewRed`, a red baseline stays `BASELINE_RED`.
 For a green baseline, Lander checks branches separately and then checks their combinations.
-The first failed branch or interaction stops the run with `TASK_REJECTED`. No branch lands in that run.
+The first `BRANCH_GATE_FAIL` or `INTERACTION_*` stops the run with `TASK_REJECTED`.
+No branch lands in that run.
 An interaction failure identifies the last added member of the failed combination.
 Previously checked exact candidates reuse their receipts.
 After a cached candidate is restored, its configured setup restores ignored dependencies before the push. Full checks do not repeat.
@@ -133,10 +137,19 @@ Medulla removes old run folders, and the Dolber repair needs the evidence of the
 Set `retained_runs_folder` to an absolute folder. A run that leaves a Task red copies `input.json`, `lander.json` and the gate logs under `checks/` to `<retained_runs_folder>/<run id>/artifacts/`. The `setup-*` folders stay out.
 The evidence of a Task stays while the Task is red. It goes when the Task lands.
 With `repair_budget`, the folder must be in `evidenceFolders` of that Dolber `repairDelivery` policy.
-A moved target permits one rebuild and a new full check. A second move leaves the remaining work pending.
+A moved target permits one rebuild and a new full check.
+The rebuilt candidate replaces the previous failure map. A second move leaves the remaining work pending.
 A moved or unavailable branch stops the whole batch before the push.
 Its pending delivery stays unchanged with an evidence note.
 With `repeat: true`, Lander retries that pending head each interval until the producer records a current reviewed head.
+
+Tasks that share `delivery.branch` form one branch unit.
+Lander merges the descendant heads first and keeps every Task in that unit together.
+A merge conflict excludes the whole unit. A gate or interaction failure still rejects the batch.
+When some units land and every excluded Task has a failure reason, the publication reports `PARTIAL_LANDING`.
+After claim release confirms publication, that result routes to normal cleanup.
+An uncertain target, unresolved publication, or missing failure reason still fails the run.
+The hourly report counts `PARTIAL_LANDING` separately.
 
 The next run selects a fresh batch through the configured queue order and reads the current target again.
 The rejected Task retains its configured failure fields and repair evidence. Other Tasks remain pending.

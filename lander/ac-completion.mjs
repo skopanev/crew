@@ -151,7 +151,7 @@ async function main() {
   const root = path.join(process.env.MEDULLA_RUN_DIR, 'artifacts');
   const load = name => JSON.parse(fs.readFileSync(path.join(root, name + '.json'), 'utf8'));
   const config = JSON.parse(fs.readFileSync(process.env.PLANNING_JOPPA_CONFIG, 'utf8'));
-  const result = load('result'), state = load('lander');
+  const result = load('result'), state = load('lander'), input = load('input');
   const service = {joppa: {url: config.url, mcpCommand: config.mcp_command}}, worker = {tokenFile: config.token_file};
   const read = (tool, args) => api(service, worker, tool, {workspace: config.workspace, ...args});
   const many = async addresses => {
@@ -173,12 +173,19 @@ async function main() {
     attempt.outcomes = outcomes;
     fs.writeFileSync(path.join(root, 'lander.json'), JSON.stringify(state));
   };
-    const outcomes = await completeACs(config, load('input'), state, result, {read, many,
+    const outcomes = await completeACs(config, input, state, result, {read, many,
       write: request => mutateTasks({config: service, joppaWorker: worker}, request), persist});
     for (const outcome of outcomes) console.log('AC completion: ' + outcome.address + ' ' + outcome.status + (outcome.reason ? ': ' + outcome.reason : ''));
     if (code === 'BLOCKED' && result.status === 'blocked' && result.reason_code === 'TASK_REJECTED' &&
       result.claim_released === true && !result.needs_recovery && state.pending === 'TASK_REJECTED' &&
       Array.isArray(state.accepted) && state.accepted.length === 0 && !state.landed) code = 'TASK_REJECTED';
+    const items = input.items || (input.selected ? [input.selected] : []);
+    const accepted = new Set(state.accepted?.map(item => item.address));
+    if (code === 'BLOCKED' && result.status === 'blocked' && result.reason_code === 'PARTIAL_LANDING' &&
+      result.claim_released === true && !result.needs_recovery && !state.pending &&
+      /^[a-f0-9]{40}([a-f0-9]{24})?$/.test(state.landed || '') && accepted.size > 0 && accepted.size < items.length &&
+      [...accepted].every(address => items.some(item => item.address === address)) &&
+      items.every(item => accepted.has(item.address) || state.failed?.[item.address])) code = 'PARTIAL_LANDING';
   } catch (error) {
     console.error('AC completion deferred: ' + error.message);
     try { persist([{status: 'deferred', reason: error.message}]); }

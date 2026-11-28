@@ -55,6 +55,7 @@ nodes:
     on_signal:
       READY: clean_success
       TASK_REJECTED: clean_success
+      PARTIAL_LANDING: clean_success
       BLOCKED: clean_failure
       __failed__: failed
       __default__: failed

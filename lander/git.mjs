@@ -127,10 +127,22 @@ export function check(state, repo, heads, root) {
   state.cache[key] = result;
   return result;
 }
+function branchUnits(heads) {
+  const units = new Map();
+  for (const item of heads) {
+    const key = item.branch || item.address;
+    if (!units.has(key)) units.set(key, []);
+    units.get(key).push(item);
+  }
+  return [...units.values()];
+}
 function merge(state, heads) {
   git(state.checkout, 'reset', '--hard', state.base);
   git(state.checkout, 'clean', '-fdx');
-  for (const item of heads) {
+  // Merge each branch tip before its older Task heads. Keep every Task in the selected unit.
+  const tips = branchUnits(heads).flatMap(unit => unit.filter((item, index) => !unit.some((other, otherIndex) =>
+    otherIndex !== index && (other.head === item.head ? otherIndex < index : ancestor(state.checkout, item.head, other.head)))));
+  for (const item of tips) {
     try { git(state.checkout, 'merge', '--no-ff', '--no-edit', '-m', 'Integrate checked Task branch', item.head); }
     catch (error) {
       if (!git(state.checkout, 'diff', '--name-only', '--diff-filter=U')) throw error;
@@ -151,18 +163,19 @@ function tolerates(state, baseline, result) {
 }
 export function candidate(state, repo, heads, root) {
   let accepted = [], failed = {};
-  for (const item of heads) {
-    const merged = merge(state, [...accepted, item]);
-    if (merged.conflict) return {accepted:[], failed:{[item.address]:'MERGE_CONFLICT'}, pending:'TASK_REJECTED'};
-    else accepted.push(item);
+  for (const unit of branchUnits(heads)) {
+    const merged = merge(state, [...accepted, ...unit]);
+    if (merged.conflict) for (const item of unit) failed[item.address] = 'MERGE_CONFLICT';
+    else accepted.push(...unit);
   }
+  if (!accepted.length) return {accepted:[], failed, pending:'TASK_REJECTED'};
   let checked = check(state, repo, accepted, root);
   const interrupted = result => ({accepted: [], failed, pending: result.infrastructure, checked: result});
   if (checked.infrastructure) return interrupted(checked);
   if (checked.passed) return {accepted, failed, checked};
-  if (checked.receipt && !repo.noNewRed && heads.length > 1) {
+  if (checked.receipt && !repo.noNewRed && accepted.length > 1) {
     const folder = path.join(path.dirname(checked.receipt), 'test-report');
-    const changes = heads.map(item => ({...item, files:git(state.checkout, 'diff', '--name-only', '-z',
+    const changes = accepted.map(item => ({...item, files:git(state.checkout, 'diff', '--name-only', '-z',
       git(state.checkout, 'merge-base', state.base, item.head), item.head).split('\0').filter(Boolean)}));
     const known = new Set([...git(state.checkout, 'ls-files', '-z').split('\0').filter(Boolean), ...changes.flatMap(item => item.files)]);
     const evidence = name => fs.existsSync(path.join(folder,name)) ? fs.readFileSync(path.join(folder,name),'utf8') : '';
@@ -171,8 +184,13 @@ export function candidate(state, repo, heads, root) {
     const attribution = {files, matches:matches.map(item => ({address:item.address, head:item.head,
       files:item.files.filter(file => files.includes(file))}))};
     write(path.join(checked.attempt,'artifacts/failure-attribution.json'),attribution);
-    if (matches.length === 1) return {accepted:[], failed:{[matches[0].address]:'BRANCH_GATE_FAIL'},
-      pending:'TASK_REJECTED', checked, attribution};
+    const units = branchUnits(matches);
+    if (units.length === 1) {
+      const key = units[0][0].branch || units[0][0].address;
+      const unit = branchUnits(accepted).find(unit => (unit[0].branch || unit[0].address) === key);
+      return {accepted:[], failed:{...failed, ...Object.fromEntries(unit.map(item => [item.address, 'BRANCH_GATE_FAIL']))},
+        pending:'TASK_REJECTED', checked, attribution};
+    }
   }
   const baseline = check(state, repo, [], root);
   if (baseline.infrastructure) return interrupted(baseline);
@@ -181,18 +199,20 @@ export function candidate(state, repo, heads, root) {
   const green = result => result.passed || red && tolerates(state, baseline, result);
   if (green(checked)) return {accepted, failed, checked};
   const alone = [];
-  for (const item of accepted) {
-    const result = check(state, repo, [item], root);
+  for (const unit of branchUnits(accepted)) {
+    const result = check(state, repo, unit, root);
     if (result.infrastructure) return interrupted(result);
-    if (!green(result)) return {accepted:[], failed:{[item.address]:'BRANCH_GATE_FAIL'}, pending:'TASK_REJECTED', checked:result};
-    else alone.push(item);
+    if (!green(result)) return {accepted:[], failed:{...failed,
+      ...Object.fromEntries(unit.map(item => [item.address, 'BRANCH_GATE_FAIL']))}, pending:'TASK_REJECTED', checked:result};
+    else alone.push(unit);
   }
   accepted = [];
-  for (const item of alone) {
-    const result = check(state, repo, [...accepted, item], root);
+  for (const unit of alone) {
+    const result = check(state, repo, [...accepted, ...unit], root);
     if (result.infrastructure) return interrupted(result);
-    if (green(result)) accepted.push(item);
-    else return {accepted:[], failed:{[item.address]:result.conflict ? 'INTERACTION_CONFLICT' : 'INTERACTION_FAIL'},
+    if (green(result)) accepted.push(...unit);
+    else return {accepted:[], failed:{...failed, ...Object.fromEntries(unit.map(item =>
+      [item.address, result.conflict ? 'INTERACTION_CONFLICT' : 'INTERACTION_FAIL']))},
       pending:'TASK_REJECTED', checked:result};
   }
   checked = check(state, repo, accepted, root);
