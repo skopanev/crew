@@ -76,6 +76,45 @@ class ReleaseRetryTests(unittest.TestCase):
         self.assertTrue(result["claim_released"])
         self.assertNotIn("needs_recovery", result)
 
+    def test_an_uncertain_release_batch_is_sent_again_with_its_recorded_request(self):
+        # The write of the claim release meets a maintenance window: the receipt stays uncertain, the batch raises.
+        batches = {"n": 0}
+        original = self.api.call
+        def call(tool, args):
+            if tool == "joppa_batch":
+                batches["n"] += 1
+                if batches["n"] == 1:
+                    raise FAILURES["maintenance"]()
+            return original(tool, args)
+        self.api.call = call
+        flow_runtime.release(self.config, self.folder, "Interrupted", True)
+        receipt = read(self.target / "release.json")
+        self.assertEqual(receipt["status"], "confirmed")
+        self.assertEqual(batches["n"], 2, "the recorded batch is sent again")
+        result = read(self.target / "result.json")
+        self.assertTrue(result["claim_released"])
+        self.assertNotIn("needs_recovery", result)
+        self.assertNotIn("assignee", self.api.nodes["criterion:a"]["document"]["data"])
+        self.assertIn("crew-planning-", receipt["arguments"]["request_id"])
+
+    def test_a_second_transient_batch_failure_keeps_the_receipt_uncertain_and_raises(self):
+        batches = {"n": 0}
+        original = self.api.call
+        def call(tool, args):
+            if tool == "joppa_batch":
+                batches["n"] += 1
+                raise FAILURES["maintenance"]()
+            return original(tool, args)
+        self.api.call = call
+        with patch.object(flow_runtime, "RELEASE_RETRY_DELAYS", (0.0,)):
+            flow_runtime.release(self.config, self.folder, "Interrupted", True)
+        receipt = read(self.target / "release.json")
+        self.assertEqual(receipt["status"], "uncertain")
+        self.assertGreater(batches["n"], 1)
+        result = read(self.target / "result.json")
+        self.assertTrue(result["needs_recovery"])
+        self.assertFalse(result["claim_released"])
+
     def test_exhausted_waits_leave_the_run_for_recovery(self):
         self.api.call = lambda tool, args: (_ for _ in ()).throw(FAILURES["maintenance"]())
         with patch.object(flow_runtime, "RELEASE_RETRY_DELAYS", (0.0,)):

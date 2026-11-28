@@ -228,23 +228,44 @@ test('in-progress Git state permits host recovery only and still forbids retaine
 
 test('a checkout that borrows objects is repacked and stands alone before it is retained', async t => {
   const f = await reuseFixture(t);
-  const donor = path.join(f.f.root, 'donor');
-  fs.mkdirSync(donor);
-  git(donor, 'init', '-q');
-  fs.writeFileSync(path.join(donor, 'donated.txt'), 'donated\n');
-  git(donor, 'add', '.');
-  git(donor, 'config', 'user.name', 'fixture');
-  git(donor, 'config', 'user.email', 'fixture@local');
-  git(donor, 'commit', '-qm', 'donor');
+  // The repository of the run is the only allowed source: the host path and the container path of the same repository.
+  const hostSource = path.join(f.run.repository.path, '.git', 'objects');
+  const containerSource = `/workspace/finik/${f.run.repository.id}/.git/objects`;
   const alternates = path.join(f.checkout, '.git', 'objects', 'info', 'alternates');
   fs.mkdirSync(path.dirname(alternates), {recursive: true});
-  fs.writeFileSync(alternates, path.join(donor, '.git', 'objects') + '\n');
+  // The lane writes the container path, as the run b2d80216 did. The host path of the same repository gives the objects.
+  fs.writeFileSync(alternates, containerSource + '\n');
   // The strict guard still refuses a checkout that depends on an outside object store.
   assert.throws(() => laneGit(f.checkout, {allowInProgress: true}), /checkout has .git\/objects\/info\/alternates/);
-  consolidateAlternates(f.checkout);
+  consolidateAlternates(f.checkout, [hostSource, containerSource]);
   assert.equal(fs.existsSync(alternates), false, 'the alternates pointer is removed');
   // The whole own history stays self-contained after the repack.
   assert.equal(checkoutState(f.checkout, f.run.executionId).head, git(f.checkout, 'rev-parse', 'HEAD'));
   assert.equal(Number(git(f.checkout, 'count-objects', '-v').match(/^in-pack: (\d+)/m)?.[1]) > 0, true,
     'the own objects are packed locally');
+});
+
+test('a checkout that borrows from an unexpected source is refused before any Git command', async t => {
+  const f = await reuseFixture(t);
+  const donor = path.join(f.f.root, 'donor');
+  fs.mkdirSync(donor);
+  git(donor, 'init', '-q');
+  git(donor, 'config', 'user.name', 'fixture');
+  git(donor, 'config', 'user.email', 'fixture@local');
+  const alternates = path.join(f.checkout, '.git', 'objects', 'info', 'alternates');
+  fs.mkdirSync(path.dirname(alternates), {recursive: true});
+  fs.writeFileSync(alternates, path.join(donor, '.git', 'objects') + '\n');
+  const hostSource = path.join(f.run.repository.path, '.git', 'objects');
+  // An outside object store is never trusted: the guards run before the repack, and the source list is checked.
+  assert.throws(() => consolidateAlternates(f.checkout, [hostSource]), /unexpected source/);
+  assert.equal(fs.existsSync(alternates), true, 'the pointer is kept for inspection');
+  // A config that names a filter is still refused before any Git command of the consolidation.
+  git(f.checkout, 'config', 'filter.unsafe.clean', 'false');
+  assert.throws(() => consolidateAlternates(f.checkout, [path.join(donor, '.git', 'objects')]), /config sets/);
+  git(f.checkout, 'config', '--unset', 'filter.unsafe.clean');
+});
+
+test('consolidateAlternates refuses a non-boolean allowAlternates option', async t => {
+  const f = await reuseFixture(t);
+  assert.throws(() => laneGit(f.checkout, {allowAlternates: 'yes'}), /allowAlternates must be a boolean/);
 });

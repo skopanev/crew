@@ -4,7 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {randomUUID, createHash} from 'node:crypto';
 import {save, command} from './runtime.mjs';
-import {checkoutPath, laneGit, writerGone, consolidateAlternates} from './retained-checkout.mjs';
+import {checkoutPath, laneGit, writerGone, consolidateAlternates, alternateSources} from './retained-checkout.mjs';
 
 const stat = file => { try { return fs.lstatSync(file); } catch (error) { if (error.code === 'ENOENT') return null; throw error; } };
 const require = (condition, message) => { if (!condition) throw new Error(message); };
@@ -52,7 +52,7 @@ export function saveRecovery(run, checkout, artifacts) {
   const existing = stat(patch);
   require(!existing || existing.isFile() && !existing.isSymbolicLink(), 'Recovery patch is not a plain file');
   require(!stat(failure) || stat(failure).isFile() && !stat(failure).isSymbolicLink(), 'Failure report is not a plain file');
-  consolidateAlternates(checkout);
+  consolidateAlternates(checkout, alternateSources(run));
   const git = laneGit(checkout, {allowInProgress: true});
   const recorded = fs.readFileSync(path.join(checkout, '.git/lane-base'), 'utf8').trim();
   require(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(recorded), 'Recovery base is invalid');

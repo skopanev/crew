@@ -22,15 +22,35 @@ const inside = (child, parent) => !path.relative(parent, child).startsWith('..')
 export const checkoutPath = run => path.join(run.config.worktreeRoot, run.executionId);
 
 // A checkout can borrow objects through .git/objects/info/alternates. Retained evidence must stand alone:
-// repack the borrowed objects into the checkout, then remove the pointer. The strict check stays in force.
-export function consolidateAlternates(checkout) {
+// repack with the repository as the only allowed source, then remove the pointer. The strict check stays in force.
+// `allowed` lists the sources a lane can borrow from: the host objects of its repository and the same path
+// as the container sees it. Every safety check of laneGit runs before any Git command of this function.
+export function consolidateAlternates(checkout, allowed) {
   const dotGit = path.join(checkout, '.git'), alternates = path.join(dotGit, 'objects', 'info', 'alternates');
   if (!exists(alternates)) return;
+  require(Array.isArray(allowed) && allowed.every(source => typeof source === 'string' && path.isAbsolute(source)) && allowed.length,
+    'The alternate sources of the repository are required');
+  // The guards of laneGit run first; the alternates pointer itself is the one tolerated deviation here.
+  const git = laneGit(checkout, {allowAlternates: true, allowInProgress: true});
+  const sources = fs.readFileSync(alternates, 'utf8').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  require(sources.length === 1 && allowed.includes(sources[0]),
+    'checkout borrows objects from an unexpected source: ' + sources.join(', '));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+  Object.assign(env, {GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_OPTIONAL_LOCKS: '0',
+    // The pointer can name the container path of the repository. The host path of the same repository gives the objects.
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: allowed[0]});
   execFileSync('git', ['--git-dir', dotGit, `--work-tree=${checkout}`, '-c', 'core.fsmonitor=false',
     '-c', 'core.hooksPath=/dev/null', 'repack', '-a', '-d', '-q'],
-    {cwd: checkout, encoding: 'utf8', timeout: 120_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'ignore', 'ignore']});
+    {cwd: checkout, encoding: 'utf8', timeout: 120_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'ignore', 'ignore'], env});
   fs.rmSync(alternates, {force: true});
+  // Connectivity proof: the checkout stands alone after the pointer is gone.
+  git('rev-parse', '--verify', 'HEAD^{commit}');
+  git('rev-parse', '--verify', 'HEAD^{tree}');
 }
+
+// The host objects of the repository of a run, and the same path as the container of the lane sees it.
+export const alternateSources = run => [path.join(run.repository.path, '.git', 'objects'),
+  `/workspace/finik/${run.repository.id}/.git/objects`];
 const workflowUnchanged = run => /^[0-9a-f]{64}$/.test(run.workflow?.digest || '') &&
   typeof run.workflow.file === 'string' && path.isAbsolute(run.workflow.file) &&
   supportsRetainedCheckout(run.workflow.file) && workflowDigest(run.workflow.file) === run.workflow.digest;
@@ -38,9 +58,10 @@ const workflowUnchanged = run => /^[0-9a-f]{64}$/.test(run.workflow?.digest || '
 // Git for an agent-written checkout. Refuse redirecting or executable configuration before any Git command.
 export function laneGit(checkout, options = {}) {
   // Host recovery can preserve an unfinished operation. Retained reuse keeps the strict default.
-  const {metadataOnly = false, allowInProgress = false, ...executionOptions} = options;
+  const {metadataOnly = false, allowInProgress = false, allowAlternates = false, ...executionOptions} = options;
   require(typeof metadataOnly === 'boolean', 'metadataOnly must be a boolean');
   require(typeof allowInProgress === 'boolean', 'allowInProgress must be a boolean');
+  require(typeof allowAlternates === 'boolean', 'allowAlternates must be a boolean');
   const stat = fs.lstatSync(checkout);
   require(stat.isDirectory() && fs.realpathSync(checkout) === checkout, 'checkout is not a plain directory');
   const dotGit = path.join(checkout, '.git');
@@ -49,6 +70,7 @@ export function laneGit(checkout, options = {}) {
     'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'index.lock']) {
     require(metadataOnly && name === 'index.lock' || allowInProgress &&
       ['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'].includes(name) ||
+      allowAlternates && name === 'objects/info/alternates' ||
       !exists(path.join(dotGit, name)), `checkout has .git/${name}`);
   }
   // Agents can write .git/config. Read it as a plain file first: Git status would run a filter it names.
@@ -91,7 +113,7 @@ export function recordRetained(run, artifacts) {
     const origin = JSON.parse(fs.readFileSync(path.join(artifacts, 'origin.json'), 'utf8'));
     // A retained checkout that changed after the host check is evidence only.
     if (origin.signal === 'RETAINED_CHANGED') return null;
-    consolidateAlternates(checkout);
+    consolidateAlternates(checkout, alternateSources(run));
     const state = checkoutState(checkout, run.executionId);
     return {...state, node: origin.node, signal: origin.signal, artifacts,
       ...(origin.node === 'git_landing' ? {landing: reviewedLanding(run, state, artifacts, laneGit(checkout))} : {})};

@@ -207,7 +207,32 @@ def saved_revision(result, command, index=0):
     return (first.get("object") or {}).get("revision", command["revision"] + 1)
 
 
+def resume_release(api, release_path):
+    """Send an uncertain release batch again. Its recorded request id keeps the mutation idempotent."""
+    record = read(release_path)
+    require(record.get("tool") == "joppa_batch" and isinstance(record.get("arguments"), dict) and
+            record["arguments"].get("request_id") and isinstance(record["arguments"].get("operations"), list),
+            "release receipt is not a recorded batch")
+    try:
+        result = api.call(record["tool"], record["arguments"])
+    except Rejected as error:
+        write(release_path, {**record, "status": "rejected", "error": str(error)})
+        raise
+    except Exception as error:
+        # The receipt keeps its uncertain status: the next attempt can send the same request again.
+        write(release_path, {**record, "error": str(error)})
+        raise
+    write(release_path, {**record, "status": "confirmed", "result": result})
+    return result
+
+
 def fail(api, config, target, reason, refused=None):
+    release_path = target / "release.json"
+    resumed = None
+    if release_path.exists() and read(release_path).get("status") == "uncertain" and not (target / "publication.json").exists():
+        # A release batch that lost its answer is sent again with its recorded request. A transient failure
+        # keeps the receipt uncertain and raises, so the caller waits and repeats. A rejected batch never repeats.
+        resumed = resume_release(api, release_path)
     for name in ("claim.json", "publication.json", "release.json"):
         receipt = target / name
         if receipt.exists() and read(receipt).get("status") in ("pending", "uncertain"):
@@ -217,7 +242,22 @@ def fail(api, config, target, reason, refused=None):
     claim_path = target / "claim.json"
     released = False
     policy, counts, escalated = failure_policy(config), {}, []
-    if claim_path.exists() and read(claim_path).get("status") == "confirmed":
+    if resumed is not None:
+        # The claim is already released by the recorded batch: the live holder check would refuse it. The receipt
+        # holds the operations that the first attempt built, so the escalation decision is replayed from them.
+        claim = read(claim_path)
+        addresses = list(claims.claimed(claim))
+        operations = read(release_path)["arguments"]["operations"]
+        step = 2 if config.get("failure_notes", True) else 1
+        counts = failure_counts(config, target, addresses) if policy else {}
+        escalated = [address for index, address in enumerate(addresses)
+                     if policy and operations[index * step]["command"].get("revision") == claims.claimed_revisions(claim)[address]
+                     and counts[address] >= policy["after"]]
+        released = True
+        revisions = {address: saved_revision(resumed, operations[index * step]["command"], index * step)
+                     for index, address in enumerate(addresses)}
+        revision = revisions[addresses[0]]
+    elif claim_path.exists() and read(claim_path).get("status") == "confirmed":
         receipt = target / "publication.json"
         if receipt.exists() and read(receipt).get("status") in ("pending", "uncertain", "confirmed"):
             require(False, "publication needs receipt recovery; claim retained")
@@ -244,11 +284,16 @@ def fail(api, config, target, reason, refused=None):
             batch.append({"command": command})
             if config.get("failure_notes", True):
                 batch.append({"command": claims.note(address, {"id": "flow-" + claims.run_id(target)[:40], "text": reason})})
-        result = publication.mutate(api, target / "release.json", "joppa_batch",
-                                     {"workspace": config["workspace"], "operations": batch})
+        if resumed is not None:
+            # The release batch was sent again from its receipt: its recorded operations name the same claim.
+            result, operations = resumed, read(release_path)["arguments"]["operations"]
+        else:
+            result = publication.mutate(api, release_path, "joppa_batch",
+                                        {"workspace": config["workspace"], "operations": batch})
+            operations = batch
         released = True
         step = 2 if config.get("failure_notes", True) else 1
-        revisions = {address: saved_revision(result, batch[index * step]["command"], index * step)
+        revisions = {address: saved_revision(result, operations[index * step]["command"], index * step)
                      for index, address in enumerate(addresses)}
         revision = revisions[addresses[0]]
     else:
