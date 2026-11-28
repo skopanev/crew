@@ -67,6 +67,10 @@ export function agentArgs(harness, configFile, home) {
       ...(denied.length ? ['--disallowedTools', denied.join(',')] : [])];
   }
   need(harness === 'agy', 'Unsupported reader harness');
+  return agyArgs(configFile, home);
+}
+export function agyArgs(configFile, home, roots = []) {
+  const servers = read(configFile).mcpServers ?? {}, {joppa} = servers;
   need(home && path.isAbsolute(home), 'AGY needs a private reader profile');
   const cache = path.join(home, '.gemini/antigravity-cli/mcp');
   need(!fs.lstatSync(cache).isSymbolicLink(), 'AGY MCP descriptors need a fresh private profile');
@@ -77,8 +81,10 @@ export function agentArgs(harness, configFile, home) {
     for (const tool of server.enabled_tools ?? server.includeTools ?? ['*']) allow.push(`mcp(${name}/${tool})`);
     for (const tool of server.disabled_tools ?? server.excludeTools ?? []) deny.push(`mcp(${name}/${tool})`);
   }
-  const grants = [...JSON.parse(joppa.env?.CREW_READER_FILES ?? '[]'),
-    ...JSON.parse(joppa.env?.CREW_READER_ROOTS ?? '[]')];
+  need(Array.isArray(roots) && roots.every(root => typeof root === 'string' && path.isAbsolute(root)),
+    'AGY read roots must be absolute paths');
+  const grants = [...JSON.parse(joppa?.env?.CREW_READER_FILES ?? '[]'),
+    ...JSON.parse(joppa?.env?.CREW_READER_ROOTS ?? '[]'), ...roots];
   const skills = path.join(home, '.gemini/antigravity-cli/builtin/skills');
   if (fs.existsSync(skills)) grants.push(skills);
   for (const file of grants) {
