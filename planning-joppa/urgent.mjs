@@ -1,4 +1,5 @@
 import {batchField} from './flow-batch.mjs';
+import {nodePages} from '../lane-launcher/joppa-nodes.mjs';
 // The server tiers put the configured tag before the normal selection scope.
 export function urgentTag(config) {
   const tag = config.urgent_tag;
@@ -53,28 +54,25 @@ export function urgentMatches(config, node) {
     (filter?.status === undefined || [filter.status].flat().includes(node.status?.tone ?? node.status));
 }
 
-// Each selection pass reads at most three windows unless it must complete batch units.
-export async function* selectionPages(read, query, {maxPages = 3, unitField, unitCount} = {}) {
+// Start with the free-slot window. Rejected windows continue through the native cursor.
+export async function* selectionPages(read, query) {
+  yield* nodePages(read, query, {initialLimit: query.limit ?? 1});
+}
+
+// Complete one unit before admission. Tag tiers never divide its members.
+export async function* selectionUnits(read, pages, membership, unitField) {
   const seen = new Set();
-  let cursor;
-  const units = new Set();
-  for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
-    const page = await read('joppa_objects', {...query, ...(cursor ? {cursor} : {})});
-    if (!Array.isArray(page?.items)) throw new Error('Configured selection returned no items');
-    yield page;
-    if (unitField) for (const row of page.items) {
-      const unit = batchField(row, unitField);
-      if (typeof unit !== 'string' || !unit) throw new Error('batch item lacks its unit field');
-      if (units.size < unitCount) units.add(unit);
-    }
-    cursor = page.next_cursor;
-    if (cursor && unitField?.startsWith('data.') && units.size >= unitCount) {
-      const complete = {...query, limit: 25, data_any: {...query.data_any, [unitField.replace(/^data\./, '')]: [...units]}};
-      yield* selectionPages(read, complete, {maxPages: Infinity});
-      return;
-    }
-    if (!cursor) return;
-    if (seen.has(cursor)) throw new Error('Configured selection pagination did not advance');
-    seen.add(cursor);
+  for await (const page of pages) for (const candidate of page.items) {
+    const unit = batchField(candidate, unitField);
+    if (typeof unit !== 'string' || !unit) throw new Error('batch item lacks its unit field');
+    if (seen.has(unit)) continue;
+    seen.add(unit);
+    const query = unitField.startsWith('data.') ? {...membership,
+      data_any: {...membership.data_any, [unitField.slice(5)]: [unit]}} : membership;
+    const members = [];
+    for await (const full of nodePages(read, query))
+      members.push(...full.items.filter(row => batchField(row, unitField) === unit));
+    const anchor = members.find(row => row.address === candidate.address && row.revision === candidate.revision);
+    if (anchor) yield [anchor, ...members.filter(row => row !== anchor)];
   }
 }

@@ -1,5 +1,5 @@
 // Joppa planning queue reads: ready criteria and their Requirement groups.
-import {urgentTag, selectionQuery, normalizeUrgent, selectionPages} from './urgent.mjs';
+import {urgentTag, selectionQuery, normalizeUrgent, selectionPages, selectionUnits} from './urgent.mjs';
 import {api} from '../lane-launcher/joppa.mjs';
 import {dependencyCheck} from '../lane-launcher/dependencies.mjs';
 import {nodeAssignee, nodeFailed, validateFailedTaskStage, nodePendingDelivery, nodePages, NODE_TONES} from '../lane-launcher/joppa-nodes.mjs';
@@ -212,20 +212,58 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
   const priority = urgentTag(config) !== undefined;
   const query = {...flow.selection, assignee: '', fields};
   const pages = priority ? selectionPages(read, selectionQuery(config, flow.selection,
-    {fields, excludeTags: config.exclude_tags, limit: batch?.size ?? Math.max(1, freeSlots), candidate: true,
-      order: flow.order.map(({field, direction}) => `${field} ${direction}`)}),
-    {maxPages: batch?.unit_field ? Infinity : 3, unitField: batch?.unit_field, unitCount: batch?.size}) : nodePages(read, query);
-  let remainingCursor;
+    {fields, excludeTags: config.exclude_tags, limit: Math.max(1, freeSlots), candidate: Boolean(config.wait_for_dependencies),
+      order: flow.order.map(({field, direction}) => `${field} ${direction}`)})) : nodePages(read, query);
+  const membership = {...flow.selection, parent: '*', assignee: '', fields,
+    ...(config.exclude_tags?.length ? {data_none: {tags: config.exclude_tags}} : {})};
+  delete membership.depth;
+  const atomic = priority && batch?.unit_field;
   const windows = async function* () {
-    if (!priority || batch?.unit_field) {
+    if (atomic) yield* selectionUnits(read, pages, membership, batch.unit_field);
+    else if (!priority) {
       const all = [];
-      for await (const page of pages) {remainingCursor = page.next_cursor; all.push(...page.items); }
-      yield all;
-    } else for await (const page of pages) {remainingCursor = page.next_cursor; yield page.items; }
+      for await (const page of pages) all.push(...page.items);
+      yield all.sort(batchCompare(flow.order));
+    } else for await (const page of pages) yield page.items;
   };
   const eligible = [], parents = new Map();
   const dependencies = config.wait_for_dependencies ? dependencySelection(read) : null;
-  let filtered = 0;
+  let filtered = 0, exhausted = false;
+  const result = next => ({count: rows.length, next, filtered,
+    queue: batchQueue(batch, rows, config.exclude_tags, config.slot), ...(priority ? {exhausted} : {})});
+  const allowed = async row => {
+    if (await skip(row, config, read)) return false;
+    if (config.admission_module) stats.checked = (stats.checked || 0) + 1;
+    if (!await admissionAllowed(row, config, read)) {stats.skipped = (stats.skipped || 0) + 1; filtered++; return false;}
+    const guard = config.related?.parent;
+    if (guard) {
+      if (!row.parent) {filtered++; return false;}
+      if (!parents.has(row.parent)) parents.set(row.parent, read('joppa_objects', {address: row.parent}));
+      const parent = await parents.get(row.parent), data = parent.document?.data;
+      if (parent.document?.present !== true || parent.historical !== false || ![guard.kind].flat().includes(parent.kind) ||
+          data?.assignee || guard.exclude_tags?.some(tag => (data?.tags || []).includes(tag))) {filtered++; return false;}
+    }
+    if (config.exclude_tags?.some(tag => (batchField(row, 'data.tags') || []).includes(tag))) {filtered++; return false;}
+    if (dependencies && !await dependencies(row.address)) {filtered++; return false;}
+    for (const childFilter of flow.exclude == null ? [] : [flow.exclude].flat()) {
+      const {nativeFilter, fields, exceptTag} = nativeChildFilter(childFilter);
+      for await (const page of nodePages(read, {...nativeFilter, parent: row.address, depth: 1, fields})) {
+        if (page.items.some(item => excludesChild(item, row.address, exceptTag))) {filtered++; return false;}
+      }
+    }
+    return true;
+  };
+  const ready = (full = false) => {
+    for (const row of eligible) {
+      const group = batch.by ? eligible.filter(item => batchField(item, batch.by) === batchField(row, batch.by)) : eligible;
+      const items = batchItems(batch, [row, ...group.filter(item => item !== row)], priority ? config.urgent_tag : undefined);
+      const size = batch.unit_field ? new Set(items.map(item => batchField(item, batch.unit_field))).size : items.length;
+      const urgent = priority && items.some(item => (batchField(item, 'data.tags') || []).includes(config.urgent_tag));
+      if ((!full || size >= batch.size || urgent) && batchReady(batch, items, Date.now(), priority ? config.urgent_tag : undefined))
+        return items[0];
+    }
+    return null;
+  };
   for await (const window of windows()) {
     const fresh = [];
     for (const row of window) {
@@ -235,42 +273,23 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
       seen.add(row.address);
       fresh.push({...row, title: row.title || row.address, attemptKey: JSON.stringify([row.address, row.revision])});
     }
-    if (!priority) fresh.sort(batchCompare(flow.order));
     rows.push(...fresh);
-    for (const row of fresh) {
-      if (await skip(row, config, read)) continue;
-      if (config.admission_module) stats.checked = (stats.checked || 0) + 1;
-      if (!await admissionAllowed(row, config, read)) {stats.skipped = (stats.skipped || 0) + 1; filtered++; continue;}
-      const guard = config.related?.parent;
-      if (guard) {
-        if (!row.parent) {filtered++; continue;}
-        if (!parents.has(row.parent)) parents.set(row.parent, read('joppa_objects', {address: row.parent}));
-        const parent = await parents.get(row.parent), data = parent.document?.data;
-        if (parent.document?.present !== true || parent.historical !== false || ![guard.kind].flat().includes(parent.kind) ||
-            data?.assignee || guard.exclude_tags?.some(tag => (data?.tags || []).includes(tag))) {filtered++; continue;}
-      }
-      if (config.exclude_tags?.some(tag => (batchField(row, 'data.tags') || []).includes(tag))) { filtered++; continue; }
-      if (dependencies && !await dependencies(row.address)) { filtered++; continue; }
-      let excluded = false;
-      for (const childFilter of flow.exclude == null ? [] : [flow.exclude].flat()) {
-        const {nativeFilter, fields, exceptTag} = nativeChildFilter(childFilter);
-        for await (const page of nodePages(read, {...nativeFilter, parent: row.address, depth: 1, fields})) {
-          if ((excluded = page.items.some(item => excludesChild(item, row.address, exceptTag)))) break;
-        }
-        if (excluded) break;
-      }
-      if (!excluded) {
-        if (!batch || (batch.min_size ?? 1) === 1 || priority && (batchField(row, 'data.tags') || []).includes(config.urgent_tag)) return {count: rows.length, next: row, filtered, queue: batchQueue(batch, rows, config.exclude_tags, config.slot)};
-        eligible.push(row);
-      } else filtered++;
+    if (atomic) {
+      let admitted = true;
+      const before = filtered;
+      for (const row of fresh) if (!await allowed(row)) {admitted = false; break;}
+      if (admitted) eligible.push(...fresh);
+      else if (filtered > before) filtered += fresh.length - (filtered - before);
+    } else for (const row of fresh) {
+      if (!await allowed(row)) continue;
+      if (!batch || (batch.min_size ?? 1) === 1 || priority && (batchField(row, 'data.tags') || []).includes(config.urgent_tag)) return result(row);
+      eligible.push(row);
+    }
+    if (batch && priority) {
+      const next = ready(true);
+      if (next) return result(next);
     }
   }
-  const queue = batchQueue(batch, rows, config.exclude_tags, config.slot);
-  for (const row of eligible) {
-    const sameTier = item => !priority || (batchField(item, 'data.tags') || []).includes(config.urgent_tag) === (batchField(row, 'data.tags') || []).includes(config.urgent_tag);
-    const group = eligible.filter(item => sameTier(item) && (!batch.by || batchField(item, batch.by) === batchField(row, batch.by)));
-    const items = batchItems(batch, [row, ...group.filter(item => item !== row)]);
-    if (batchReady(batch, items)) return {count: rows.length, next: items[0], filtered, queue};
-  }
-  return {count: rows.length, next: null, filtered, queue, ...(priority ? {exhausted: !remainingCursor} : {})};
+  exhausted = true;
+  return result(batch ? ready() : null);
 }

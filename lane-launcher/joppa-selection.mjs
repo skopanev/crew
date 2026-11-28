@@ -54,7 +54,7 @@ export function passReader(config, worker) {
   const detailKey = address => JSON.stringify(['joppa_objects', {workspace: config.workspace, address}]);
   const read = (tool, args) => {
     const effective = {workspace: config.workspace, ...args};
-    if (tool !== 'joppa_objects' && tool !== 'joppa_tree') return api(config, worker, tool, effective);
+    if (tool !== 'joppa_tree' && (tool !== 'joppa_objects' || !args?.address)) return api(config, worker, tool, effective);
     const key = JSON.stringify([tool, effective]);
     if (!reads.has(key)) reads.set(key, api(config, worker, tool, effective));
     return reads.get(key);
@@ -193,16 +193,9 @@ export async function nextTask(config, {freeSlots = config.limit ?? 1} = {}) {
           excludeTags: (config.joppa.excludeTags || []).filter(tag => tag !== policy.redTag), order, limit: Math.max(1, freeSlots), candidate: true});
         for await (const page of selectionPages(read, repairQuery)) yield page.items;
       }
-      let cursor;
-      const seen = new Set();
-      for (let pageIndex = 0; pageIndex < 3; pageIndex++) {
-        const page = await taskCandidate(config, read, {limit: Math.max(1, freeSlots), cursor, page: true});
-        yield page.items;
-        cursor = page.next_cursor;
-        if (!cursor) break;
-        require(!seen.has(cursor), 'Task selection pagination did not advance');
-        seen.add(cursor);
-      }
+      const candidateRead = (tool, args) => taskCandidate(config, read, {limit: args.limit, cursor: args.cursor, page: true});
+      for await (const page of selectionPages(candidateRead, {limit: Math.max(1, freeSlots)})) yield page.items;
+
     };
     let coversOf;
     for await (const inventory of inventories()) {

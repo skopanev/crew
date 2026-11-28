@@ -84,10 +84,10 @@ def members(assignment):
 
 
 def select(batch, rows, urgent_tag=None):
-    if rows and urgent_tag:
-        urgent = urgent_tag in (field(rows[0], 'data.tags') or [])
-        rows = [row for row in rows if (urgent_tag in (field(row, 'data.tags') or [])) == urgent]
     if not batch.get("unit_field"):
+        if rows and urgent_tag:
+            urgent = urgent_tag in (field(rows[0], 'data.tags') or [])
+            rows = [row for row in rows if (urgent_tag in (field(row, 'data.tags') or [])) == urgent]
         return rows[:batch["size"]]
     units = {}
     for row in rows:
@@ -95,7 +95,11 @@ def select(batch, rows, urgent_tag=None):
         require(isinstance(unit, str) and unit, "batch item lacks its unit field")
         units.setdefault(unit, []).append(row)
     selected, count = [], 0
+    urgent = lambda members: any(urgent_tag in (field(row, 'data.tags') or []) for row in members)
+    anchor_urgent = urgent(units[field(rows[0], batch['unit_field'])]) if urgent_tag and rows else None
     for items in units.values():
+        if anchor_urgent is not None and urgent(items) != anchor_urgent:
+            continue
         require(count or len(items) <= 50, "batch anchor unit exceeds the native 50-item claim limit")
         if count == batch["size"]:
             break
@@ -107,7 +111,7 @@ def select(batch, rows, urgent_tag=None):
 
 
 def ready(batch, rows, urgent_tag=None):
-    if rows and urgent_tag and all(urgent_tag in (field(row, 'data.tags') or []) for row in rows):
+    if rows and urgent_tag and any(urgent_tag in (field(row, 'data.tags') or []) for row in rows):
         return True
     size = len({field(row, batch["unit_field"]) for row in rows}) if batch.get("unit_field") else len(rows)
     if size >= batch.get("min_size", 1):

@@ -56,19 +56,27 @@ export async function roleKinds(read, role) {
   return kinds;
 }
 
-export async function* nodePages(read, filters) {
-  let cursor;
-  const seen = new Set();
-  do {
-    const page = await read('joppa_objects', {parent: '*', ...filters, limit: 25, ...(cursor ? {cursor} : {})});
-    require(Array.isArray(page?.items), 'Joppa node page is incomplete');
-    yield page;
-    cursor = page.next_cursor;
-    if (cursor) {
-      require(typeof cursor === 'string' && !seen.has(cursor), 'Joppa node pagination did not advance');
-      seen.add(cursor);
+export async function* nodePages(read, filters, {initialLimit = 25, maxRestarts = 5} = {}) {
+  let cursor, limit = initialLimit, restarts = 0;
+  const seen = new Set(), emitted = new Set();
+  while (true) {
+    let page;
+    try { page = await read('joppa_objects', {parent: '*', ...filters, limit, ...(cursor ? {cursor} : {})}); }
+    catch (error) {
+      if (!cursor || !/object list changed, start again without cursor/.test(error.message) || restarts >= maxRestarts) throw error;
+      cursor = undefined; seen.clear(); restarts++; limit = 25;
+      continue;
     }
-  } while (cursor);
+    require(Array.isArray(page?.items), 'Joppa node page is incomplete');
+    const items = page.items.filter(row => !emitted.has(row.address));
+    for (const row of items) emitted.add(row.address);
+    yield {...page, items};
+    cursor = page.next_cursor;
+    if (!cursor) return;
+    require(typeof cursor === 'string' && !seen.has(cursor), 'Joppa node pagination did not advance');
+    seen.add(cursor);
+    limit = 25;
+  }
 }
 
 // extraFields adds raw data paths, such as the configured covers reference or data.test_bindings.

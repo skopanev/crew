@@ -16,20 +16,35 @@ def contains(actual, expected):
     return actual == expected
 
 
-def pages(api, workspace, query):
-    cursor, seen = None, set()
+def object_pages(api, workspace, query, initial_limit=25):
+    cursor, seen, emitted, restarts, limit = None, set(), set(), 0, initial_limit
     while True:
-        args = {**query, "workspace": workspace, "limit": 25}
+        args = {**query, "workspace": workspace, "limit": limit}
         if cursor:
             args["cursor"] = cursor
-        page = api.call("joppa_objects", args)
+        try:
+            page = api.call("joppa_objects", args)
+        except Exception as error:
+            if not cursor or "object list changed, start again without cursor" not in str(error) or restarts >= 5:
+                raise
+            cursor, seen, limit = None, set(), 25
+            restarts += 1
+            continue
         require(isinstance(page.get("items"), list), "object query returned no items")
-        yield from page["items"]
+        items = [row for row in page["items"] if row.get("address") not in emitted]
+        emitted.update(row.get("address") for row in items)
+        yield {**page, "items": items}
         cursor = page.get("next_cursor")
         if not cursor:
             return
         require(cursor not in seen, "object pagination did not advance")
         seen.add(cursor)
+        limit = 25
+
+
+def pages(api, workspace, query):
+    for page in object_pages(api, workspace, query):
+        yield from page["items"]
 
 
 def children(api, config, selected, query, *, excluding=False):
@@ -97,7 +112,7 @@ def related_context(api, config, selected, schema):
     return context
 
 
-def selection_rows(api, config, fields, anchor=None):
+def selection_rows(api, config, fields):
     selection = config['selection']
     if 'urgent_tag' not in config:
         yield from pages(api, config['workspace'], {**selection, 'fields': fields})
@@ -105,52 +120,38 @@ def selection_rows(api, config, fields, anchor=None):
     scope = {'parent': selection.get('parent', '*'), **({'depth': selection['depth']} if 'depth' in selection else {})} if any(key in selection for key in ('parent', 'depth')) else {}
     query = {key: value for key, value in selection.items() if key not in ('parent', 'depth')}
     excluded_tags = list(config.get('exclude_tags', []))
-    if anchor:
-        if config['urgent_tag'] in (anchor['document']['data'].get('tags') or []):
-            query['data'] = {**query.get('data', {}), 'tags': list(dict.fromkeys([*query.get('data', {}).get('tags', []), config['urgent_tag']]))}
-        else:
-            excluded_tags.append(config['urgent_tag'])
     order = [item['field'] + ' ' + item['direction'] for item in config.get('order', [])] or ['age asc']
     stages = [{'data': {'stage': stage}} for stage in config.get('urgent_stages', [])] or [{}]
     status_order = next((item for item in config.get('order', []) if item['field'] == 'status' and item.get('values')), None)
     statuses = ([{'status': value} for value in (list(reversed(status_order['values'])) if status_order['direction'] == 'desc' else status_order['values'])] + [{}]) if status_order else [{}]
     profiles = [{**stage, **status} for stage in stages for status in statuses]
     tiers = [{'data_any': {'tags': [config['urgent_tag']]}, **profile} for profile in profiles] + [{**scope, **profile} for profile in profiles]
-    cursor, seen, page_index = None, set(), 0
-    batch = config.get('batch') or {}
-    unit_field = batch.get('unit_field')
-    units = {flow_batch.field(anchor, unit_field)} if anchor and unit_field else set()
-    complete, revisions = False, {}
-    while True:
-        result = api.call('joppa_objects', {**query, 'workspace': config['workspace'], 'parent': '*', 'assignee': '',
-            'fields': fields, 'limit': (config.get('batch') or {}).get('size', max(1, config.get('concurrency', 1))), 'order': order,
-            **({'data_none': {'tags': excluded_tags}} if excluded_tags else {}),
-            'tiers': tiers, **({'cursor': cursor} if cursor else {})})
-        require(isinstance(result.get('items'), list), 'Configured selection returned no items')
-        for row in result['items']:
-            address = row.get('address')
-            require(address and type(row.get('revision')) is int, 'selected row lacks its address or revision')
-            if address in revisions:
-                require(revisions[address] == row['revision'], 'batch item changed during selection')
-                continue
-            revisions[address] = row['revision']
-            yield row
-        if unit_field and not complete:
-            for row in result['items']:
-                unit = flow_batch.field(row, unit_field)
-                require(isinstance(unit, str) and unit, 'batch item lacks its unit field')
-                if len(units) < batch['size']:
-                    units.add(unit)
-        cursor = result.get('next_cursor')
-        page_index += 1
-        if cursor and unit_field and unit_field.startswith('data.') and not complete and len(units) >= batch['size']:
-            query = {**query, 'data_any': {**query.get('data_any', {}), unit_field.removeprefix('data.'): list(units)}}
-            cursor, seen, complete = None, set(), True
+    query = {**query, 'parent': '*', 'assignee': '', 'fields': fields, 'order': order, 'tiers': tiers,
+             **({'data_none': {'tags': excluded_tags}} if excluded_tags else {})}
+    for page in object_pages(api, config['workspace'], query, max(1, config.get('concurrency', 1))):
+        yield from page['items']
+
+
+def selection_units(api, config, fields, anchor):
+    unit_field = config['batch']['unit_field']
+    membership = {key: value for key, value in config['selection'].items() if key not in ('parent', 'depth')}
+    membership = {**membership, 'parent': '*', 'assignee': '', 'fields': fields,
+                  **({'data_none': {'tags': config['exclude_tags']}} if config.get('exclude_tags') else {})}
+    def candidates():
+        yield {**anchor, 'revision': anchor['current_revision']}
+        yield from selection_rows(api, config, fields)
+    seen = set()
+    for candidate in candidates():
+        unit = flow_batch.field(candidate, unit_field)
+        require(isinstance(unit, str) and unit, 'batch item lacks its unit field')
+        if unit in seen:
             continue
-        if not cursor or not (config.get('batch') or {}).get('unit_field') and page_index >= 3:
-            return
-        require(cursor not in seen, 'Configured selection pagination did not advance')
-        seen.add(cursor)
+        seen.add(unit)
+        query = {**membership, 'data_any': {**membership.get('data_any', {}), unit_field[5:]: [unit]}} if unit_field.startswith('data.') else membership
+        members = [row for row in pages(api, config['workspace'], query) if flow_batch.field(row, unit_field) == unit]
+        head = next((row for row in members if row['address'] == candidate['address'] and row.get('revision') == candidate['revision']), None)
+        if head:
+            yield [head, *[row for row in members if row is not head]]
 
 
 def matches_data(data, selection):
@@ -209,8 +210,35 @@ def load(api, config, address):
     if 'urgent_tag' in config:
         require(selected_matches(api, config, selected), "selected object no longer matches the configured filter")
         row = {**selected, 'revision': selected['current_revision'], 'parent': selected['document'].get('parent')}
-        if batch:
-            candidates = admitted_rows(config, list(selection_rows(api, config, list(dict.fromkeys(fields)), anchor=selected)))
+        if batch and batch.get('unit_field'):
+            candidates, anchor_urgent = [], None
+            selected_group = flow_batch.field(selected, batch['by']) if batch.get('by') else None
+            for members in selection_units(api, config, list(dict.fromkeys(fields)), selected):
+                anchor_unit = any(item['address'] == address for item in members)
+                admitted = admitted_rows(config, members)
+                permitted = len(admitted) == len(members)
+                if permitted and config.get('exclude_children') is not None:
+                    permitted = all(not children(api, config, item, config['exclude_children'], excluding=True) for item in members)
+                require(not anchor_unit or permitted, 'configured admission rejected the anchor unit')
+                if not permitted:
+                    continue
+                urgent = any(config['urgent_tag'] in (flow_batch.field(item, 'data.tags') or []) for item in members)
+                if anchor_unit:
+                    anchor_urgent = urgent
+                if anchor_urgent is None or urgent != anchor_urgent:
+                    continue
+                if batch.get('by') and any(flow_batch.field(item, batch['by']) != selected_group for item in members):
+                    continue
+                candidates.extend(members)
+                packed = flow_batch.select(batch, candidates, config.get('urgent_tag'))
+                if len({flow_batch.field(item, batch['unit_field']) for item in packed}) >= batch['size']:
+                    break
+            require(any(item['address'] == address for item in candidates), 'selected unit no longer matches the configured filter')
+            listed = next(item for item in candidates if item['address'] == address)
+            require(listed['revision'] == selected['current_revision'], 'selected unit changed during selection')
+            candidates = [row, *[item for item in candidates if item['address'] != address]]
+        elif batch:
+            candidates = admitted_rows(config, list(selection_rows(api, config, list(dict.fromkeys(fields)))))
             candidates = [row, *[item for item in candidates if item['address'] != address]]
     else:
         rows = selection_rows(api, config, list(dict.fromkeys(fields)) if batch or config.get("admission_module") else ["revision"])
@@ -256,7 +284,12 @@ def load(api, config, address):
                     checked.add(candidate["address"])
             if not excluded:
                 break
-            candidates = [candidate for candidate in candidates if candidate["address"] not in excluded]
+            excluded_units = {flow_batch.field(candidate, batch['unit_field']) for candidate in candidates
+                              if candidate['address'] in excluded} if batch.get('unit_field') else set()
+            require(not batch.get('unit_field') or flow_batch.field(selected, batch['unit_field']) not in excluded_units,
+                    'selected unit has excluded children')
+            candidates = [candidate for candidate in candidates if candidate["address"] not in excluded and
+                          (not batch.get('unit_field') or flow_batch.field(candidate, batch['unit_field']) not in excluded_units)]
         items = []
         for candidate in packed:
             item = selected if candidate["address"] == address else object_read(api, workspace, candidate["address"])

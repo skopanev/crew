@@ -95,8 +95,14 @@ export function queueLabel(queue, occupied, landing = []) {
     `${label ?? '(unknown)'} ${value.unknown || ungrouped ? 'unknown' : value.landing.size} landing / ${value.unknown || ungrouped ? 'unknown' : value.waiting.size} queued`).join(' · ')})` : '');
 }
 
-export function batchItems(batch, rows) {
-  if (!batch.unit_field) return rows.slice(0, batch.size);
+export function batchItems(batch, rows, urgentTag) {
+  if (!batch.unit_field) {
+    if (rows.length && urgentTag) {
+      const urgent = (batchField(rows[0], 'data.tags') || []).includes(urgentTag);
+      rows = rows.filter(row => (batchField(row, 'data.tags') || []).includes(urgentTag) === urgent);
+    }
+    return rows.slice(0, batch.size);
+  }
   const units = new Map();
   for (const row of rows) {
     const unit = batchField(row, batch.unit_field);
@@ -106,7 +112,10 @@ export function batchItems(batch, rows) {
   }
   const selected = [];
   let count = 0;
+  const urgent = members => members.some(row => (batchField(row, 'data.tags') || []).includes(urgentTag));
+  const anchorUrgent = urgentTag && rows.length ? urgent(units.get(batchField(rows[0], batch.unit_field))) : undefined;
   for (const members of units.values()) {
+    if (anchorUrgent !== undefined && urgent(members) !== anchorUrgent) continue;
     if (!count && members.length > 50) throw new Error('batch anchor unit exceeds the native 50-item claim limit');
     if (count === batch.size) break;
     if (selected.length + members.length > 50) continue;
@@ -115,7 +124,8 @@ export function batchItems(batch, rows) {
   return selected;
 }
 
-export function batchReady(batch, rows, now = Date.now()) {
+export function batchReady(batch, rows, now = Date.now(), urgentTag) {
+  if (urgentTag && rows.some(row => (batchField(row, 'data.tags') || []).includes(urgentTag))) return true;
   const size = batch?.unit_field ? new Set(rows.map(row => batchField(row, batch.unit_field))).size : rows.length;
   if (!batch || size >= (batch.min_size ?? 1)) return true;
   if (!rows.length) return false;

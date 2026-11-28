@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
-import {urgentMatches, selectionQuery} from '../../planning-joppa/urgent.mjs';
+import {urgentMatches, selectionQuery, selectionPages} from '../../planning-joppa/urgent.mjs';
 import {normalizeSlots} from '../../planning-joppa/slots.mjs';
 import {nextConfiguredItem} from '../../planning-joppa/queue.mjs';
 import {admissionAllowed} from '../../planning-joppa/configured-admission.mjs';
 import {nextTask} from '../joppa.mjs';
+import {passReader} from '../joppa-selection.mjs';
 import {filteredTasks, taskCandidate} from '../task-filter.mjs';
 import {packageFixture} from '../test-support/launcher-joppa.fixture.mjs';
 
@@ -134,11 +135,11 @@ test('Lander reads one batch and sends urgent rows alone without changing the no
     selection: {kind: 'task', data: {repository: 'app', delivery: {state: 'pending'}}},
     exclude_tags: ['red', 'stopped'], batch: {size: 5, min_size: 5, by: 'data.repository', unit_field: 'data.delivery.branch'}};
   assert.equal((await nextConfiguredItem(config, token(f))).next.address, 'task:b5');
-  assert.equal(queries(f).length, 2); assert.equal(queries(f)[0].args.limit, 5);
+  assert.equal(queries(f).length, 2); assert.equal(queries(f)[0].args.limit, 1);
   for (let i = 5; i <= 6; i++) f.objects.get('task:b' + i).document.data.tags = [];
   f.calls.length = 0;
   assert.ok((await nextConfiguredItem(config, token(f))).next);
-  assert.equal(queries(f).length, 2); assert.equal(config.batch.min_size, 5);
+  assert.equal(new Set((await nextConfiguredItem(config, token(f))).queue.map(([, unit]) => unit)).size, 5); assert.equal(config.batch.min_size, 5);
 });
 
 test('Python selection uses one tiers query and preserves urgent batch rules through preparation', () => {
@@ -157,7 +158,7 @@ config={'workspace':'fixture','urgent_tag':'dispatch-now','selection':{'kind':'t
         'exclude_tags':['red','stopped'],'batch':{'size':5,'min_size':5,'unit_field':'data.delivery.branch'}}
 rows=list(selection_rows(API(),config,['revision','data.tags']))
 packed=select(config['batch'],rows,config['urgent_tag'])
-assert len(calls)==1 and calls[0]['limit']==5 and calls[0]['tiers'][1]=={'parent':'domain:wallet','depth':5}
+assert len(calls)==1 and calls[0]['limit']==1 and calls[0]['tiers'][1]=={'parent':'domain:wallet','depth':5}
 assert [row['address'] for row in packed]==['task:u'] and ready(config['batch'],packed,config['urgent_tag'])
 assert not ready(config['batch'],rows[1:],config['urgent_tag'])
 assert not contains({'stage':'to_task'},{'stage':['to_prepare','to_task']})
@@ -204,17 +205,19 @@ class API:
   if tool=='joppa_help':return {}
   if args.get('address'):return copy.deepcopy(nodes[args['address']])
   self.lists.append(args)
-  return {'items':[{'address':n['address'],'revision':3,'data.tags':n['document']['data']['tags'],
-    'data.repository':'app','data.delivery':n['document']['data']['delivery']} for n in nodes.values()][:args['limit']]}
+  rows=[{'address':n['address'],'revision':3,'data.tags':n['document']['data']['tags'],
+    'data.repository':'app','data.delivery':n['document']['data']['delivery']} for n in nodes.values()]
+  start=int(args.get('cursor',0));stop=start+args['limit']
+  return {'items':rows[start:stop],**({'next_cursor':str(stop)} if stop<len(rows) else {})}
 config={'workspace':'fixture','urgent_tag':'dispatch-now','selection':{'kind':'task','data':{'stage':'pending'}},
  'exclude_tags':['red','stopped'],'batch':{'size':5,'min_size':5,'by':'data.repository','unit_field':'data.delivery.branch'}}
 api=API(); urgent=load(api,config,'task:b0')
 assert [n['address'] for n in urgent['items']]==['task:b0','task:b1']
 assert ready(config['batch'],urgent['items'],config['urgent_tag'])
-assert len(api.lists)==1 and api.lists[0]['limit']==5
+assert api.lists[0]['limit']==25
 for node in nodes.values():node['document']['data']['tags']=[]
 api=API(); normal=load(api,config,'task:b0')
-assert len(normal['items'])==5 and len(api.lists)==1
+assert len(normal['items'])==5
 nodes.pop('task:b4')
 try: load(API(),config,'task:b0')
 except ValueError as error: assert 'batch waits' in str(error)
@@ -246,14 +249,14 @@ test('Writer orders stage tiers before age and Auditor keeps its configured stat
   assert.equal((await nextConfiguredItem(auditor, token(f))).next.address, 'ac:a2');
 });
 
-test('selection uses free slots and reads at most three pages after client guards reject every row', async t => {
+test('selection starts at free slots and continues after client guards reject every row', async t => {
   const f = await packageFixture(t), first = f.objects.get('ac:a1');
   for (let i = 3; i <= 9; i++) {const row = structuredClone(first); row.address = 'ac:a' + i; f.objects.set(row.address, row);}
   const config = {workspace: 'fixture', url: f.run.config.joppa.url, workflow: '/tmp/workflow.yaml', urgent_tag: 'dispatch-now', selection: {kind: 'ac'}};
   const result = await nextConfiguredItem(config, token(f), undefined, () => true, {}, {freeSlots: 2});
   assert.equal(result.next, null);
-  assert.equal(result.exhausted, false);
-  assert.deepEqual(queries(f).map(call => [call.args.limit, call.args.cursor]), [[2, undefined], [2, '2'], [2, '4']]);
+  assert.equal(result.exhausted, true);
+  assert.deepEqual(queries(f).map(call => [call.args.limit, call.args.cursor]), [[2, undefined], [25, '2']]);
   f.calls.length = 0;
   assert.equal((await nextConfiguredItem(config, token(f), undefined, row => row.address === 'ac:a1', {}, {freeSlots: 2})).next.address, 'ac:a2');
   assert.equal(queries(f).length, 1);
@@ -288,7 +291,8 @@ test('Lander counts five complete branch units when a branch contains several Ta
   const config = {workspace: 'fixture', url: f.run.config.joppa.url, workflow: '/tmp/workflow.yaml', urgent_tag: 'dispatch-now',
     selection: {kind: 'task', data: {delivery: {state: 'pending'}}}, batch: {size: 5, min_size: 5, unit_field: 'data.delivery.branch'}};
   assert.ok((await nextConfiguredItem(config, token(f))).next);
-  assert.deepEqual(queries(f).map(call => call.args.cursor), [undefined, '5']);
+  assert.equal(queries(f)[0].args.limit, 1);
+  assert.ok(queries(f).some(call => call.args.cursor));
 });
 
 
@@ -343,8 +347,7 @@ test('Lander completes the fifth branch after the first five unique units', asyn
   const result = await nextConfiguredItem(config, token(f));
   assert.ok(result.next);
   assert.equal(result.count, 6, 'the selected five branches contain six Tasks');
-  assert.deepEqual(queries(f)[1].args.data_any['delivery.branch'], ['b1', 'b2', 'b3', 'b4', 'b5']);
-  assert.equal(queries(f).length, 2);
+  assert.ok(queries(f).some(call => call.args.data_any?.['delivery.branch']?.includes('b5')));
 });
 
 test('Python preparation completes every selected branch and excludes a new urgent row from a normal anchor', () => {
@@ -374,8 +377,174 @@ config={'workspace':'fixture','urgent_tag':'urgent','selection':{'kind':'task','
  'batch':{'size':5,'min_size':5,'unit_field':'data.delivery.branch'}}
 api=API(); result=load(api,config,'task:1')
 assert [n['address'] for n in result['items']]==['task:1','task:2','task:3','task:4','task:5','task:6']
-assert api.calls[0]['data_none']['tags']==['urgent']
-assert set(api.calls[1]['data_any']['delivery.branch'])=={'b1','b2','b3','b4','b5'}
+assert all('urgent' not in call.get('data_none',{}).get('tags',[]) for call in api.calls)
+assert any(call.get('data_any',{}).get('delivery.branch')==['b5'] for call in api.calls)
+print('ok')`;
+  assert.equal(execFileSync('python3', ['-I', '-c', script], {encoding: 'utf8'}).trim(), 'ok');
+});
+
+
+test('cursor invalidation starts a fresh snapshot and never emits the same address twice', async () => {
+  const calls = []; let expired = false;
+  const read = async (tool, args) => {
+    calls.push(args);
+    if (args.cursor === 'old') {expired = true; throw Error('Joppa joppa_objects: object list changed, start again without cursor');}
+    if (args.cursor === 'new') return {items: [{address: 'ac:b', revision: 1}]};
+    return {items: [{address: 'ac:a', revision: 1}], next_cursor: expired ? 'new' : 'old'};
+  };
+  const rows = [];
+  for await (const page of selectionPages(read, {kind: 'ac', limit: 1})) rows.push(...page.items);
+  assert.deepEqual(rows.map(row => row.address), ['ac:a', 'ac:b']);
+  assert.deepEqual(calls.map(args => [args.limit, args.cursor]), [[1, undefined], [25, 'old'], [25, undefined], [25, 'new']]);
+  let failures = 0;
+  await assert.rejects(async () => {
+    for await (const page of selectionPages(async (tool, args) => {
+      if (args.cursor) {failures++; throw Error('object list changed, start again without cursor');}
+      return {items: [{address: 'ac:a', revision: 1}], next_cursor: 'old'};
+    }, {limit: 1})) { /* Consume restarted pages. */ }
+  }, /object list changed/);
+  assert.equal(failures, 6, 'one initial failure and five failed restarts');
+});
+
+test('client guards can reach a candidate beyond three windows without a permanent head stall', async t => {
+  const f = await packageFixture(t), first = f.objects.get('ac:a1');
+  for (let i = 3; i <= 70; i++) {const row = structuredClone(first); row.address = 'ac:a' + i; f.objects.set(row.address, row);}
+  const config = {workspace: 'fixture', url: f.run.config.joppa.url, workflow: '/tmp/workflow.yaml', urgent_tag: 'dispatch-now', selection: {kind: 'ac'}};
+  const result = await nextConfiguredItem(config, token(f), undefined, row => Number(row.address.slice(4)) <= 60, {}, {freeSlots: 1});
+  assert.equal(result.next.address, 'ac:a61');
+  assert.equal(result.exhausted, false);
+  assert.deepEqual(queries(f).map(call => call.args.limit), [1, 25, 25, 25]);
+});
+
+test('configured flows retain blocked work unless they explicitly wait for dependencies', async t => {
+  const f = await packageFixture(t);
+  f.objects.get('ac:a1').blocked = true;
+  const config = {workspace: 'fixture', url: f.run.config.joppa.url, workflow: '/tmp/workflow.yaml', urgent_tag: 'dispatch-now', selection: {kind: 'ac'}};
+  assert.equal((await nextConfiguredItem(config, token(f))).next.address, 'ac:a1');
+  assert.equal(queries(f)[0].args.blocked, undefined);
+  f.calls.length = 0;
+  assert.equal((await nextConfiguredItem({...config, wait_for_dependencies: true}, token(f))).next.address, 'ac:a2');
+  assert.equal(queries(f)[0].args.blocked, false);
+});
+
+test('Lander keeps a mixed-urgency branch atomic and continues past a skipped branch', async t => {
+  const f = await packageFixture(t); f.queue.length = 0;
+  for (let i = 0; i < 7; i++) {
+    const row = structuredClone(f.objects.get('task:t1')); row.address = 'task:atomic' + i;
+    Object.assign(row.document.data, {delivery: {state: 'pending', branch: i < 2 ? 'mixed' : 'b' + i},
+      tags: i === 0 ? ['dispatch-now'] : []});
+    row.blocked = i === 1;
+    f.objects.set(row.address, row); f.queue.push(row.address);
+  }
+  const config = {workspace: 'fixture', url: f.run.config.joppa.url, workflow: '/tmp/workflow.yaml', urgent_tag: 'dispatch-now',
+    selection: {kind: 'task', data: {delivery: {state: 'pending'}}}, batch: {size: 5, min_size: 5, by: 'data.repository', unit_field: 'data.delivery.branch'}};
+  const urgent = await nextConfiguredItem(config, token(f));
+  assert.equal(urgent.next.address, 'task:atomic0');
+  assert.equal(urgent.count, 2);
+  assert.equal(urgent.queue.length, 2);
+  assert.ok(queries(f).every(call => call.args.blocked === undefined));
+  const completed = queries(f).find(call => call.args.data_any?.['delivery.branch']);
+  assert.equal(completed.args.tiers, undefined);
+  assert.equal(completed.args.data?.tags, undefined);
+  f.calls.length = 0;
+  const normal = await nextConfiguredItem(config, token(f), undefined, row => row.address === 'task:atomic0');
+  assert.equal(normal.next.address, 'task:atomic2');
+  assert.equal(new Set(normal.queue.map(([, unit]) => unit)).size, 6);
+  assert.ok(queries(f).some(call => call.args.data_any?.['delivery.branch']?.includes('b6')));
+  const module = path.join(f.root, 'unit-admission.mjs');
+  fs.writeFileSync(module, "export const admission = row => row.address !== 'task:atomic1';");
+  const checked = await nextConfiguredItem({...config, admission_module: module}, token(f));
+  assert.equal(checked.next.address, 'task:atomic2', 'a refusal of the normal member rejects its urgent branch');
+  assert.equal(checked.filtered, 2);
+});
+
+
+test('Dolber reaches work beyond three rejected candidate windows', async t => {
+  const f = await packageFixture(t), original = structuredClone(f.objects.get('task:t1'));
+  f.queue.length = 0;
+  for (const address of ['task:t1', 'task:t2']) f.objects.delete(address);
+  for (let i = 1; i <= 65; i++) {
+    const row = structuredClone(original); row.address = 'task:page' + i;
+    Object.assign(row.document.data, {tags: ['dispatch-now'], priority: i <= 60 ? 'not-selected' : 'selected'});
+    f.objects.set(row.address, row); f.queue.push(row.address);
+  }
+  const config = dolber(f); config.joppa.priorities = ['selected'];
+  const result = await nextTask(config, {freeSlots: 1});
+  assert.equal(result.candidate.id, 'task:page61');
+  assert.deepEqual(selections(f).map(call => call.args.limit), [1, 25, 25, 25]);
+});
+
+test('a pass caches full objects but always reads a fresh list snapshot', async t => {
+  const f = await packageFixture(t), read = passReader(f.run.config, f.run.config.joppa.workers[0]);
+  const args = {kind: 'task', fields: ['revision']};
+  await read('joppa_objects', args); await read('joppa_objects', args);
+  assert.equal(queries(f).length, 2);
+  f.calls.length = 0;
+  await read('joppa_objects', {address: 'task:t1'}); await read('joppa_objects', {address: 'task:t1'});
+  assert.equal(f.calls.filter(call => call.name === 'joppa_objects').length, 1);
+});
+
+test('Python paging restarts snapshots and preparation keeps a mixed-urgency unit whole', () => {
+  const script = `import json,sys,copy
+sys.path[:0]=[${JSON.stringify(new URL('../../planning-joppa/', import.meta.url).pathname)},${JSON.stringify(new URL('../../planning/', import.meta.url).pathname)}]
+from flow_context import pages,selection_rows,load
+from flow_batch import select,ready
+class RestartAPI:
+ def __init__(self):self.expired=False;self.calls=[]
+ def call(self,tool,args):
+  self.calls.append(args)
+  if args.get('cursor')=='old':self.expired=True;raise ValueError('object list changed, start again without cursor')
+  if args.get('cursor')=='new':return {'items':[{'address':'ac:b','revision':1}]}
+  return {'items':[{'address':'ac:a','revision':1}],'next_cursor':'new' if self.expired else 'old'}
+api=RestartAPI();assert [r['address'] for r in pages(api,'fixture',{})]==['ac:a','ac:b']
+api=RestartAPI();assert [r['address'] for r in selection_rows(api,{'workspace':'fixture','urgent_tag':'urgent','selection':{'kind':'ac'}},['revision'])]==['ac:a','ac:b']
+assert [c['limit'] for c in api.calls]==[1,25,25,25]
+class FailingAPI:
+ def __init__(self):self.failures=0
+ def call(self,tool,args):
+  if args.get('cursor'):self.failures+=1;raise ValueError('object list changed, start again without cursor')
+  return {'items':[{'address':'ac:a','revision':1}],'next_cursor':'old'}
+api=FailingAPI()
+try:list(pages(api,'fixture',{}))
+except ValueError:assert api.failures==6
+else:raise AssertionError('snapshot restart cap missing')
+nodes={}
+for address,branch,tags in [('task:normal','mixed',[]),('task:urgent','mixed',['urgent']),('task:other','other',[])]:
+ nodes[address]={'address':address,'kind':'task','current_revision':3,'historical':False,
+ 'document':{'parent':'ac:a','present':True,'data':{'stage':'pending','tags':tags,'delivery':{'state':'pending','branch':branch}}}}
+class API:
+ def call(self,tool,args):
+  if tool=='joppa_tree':return {'schema':{'types':{'task':{}}}}
+  if tool=='joppa_help':return {}
+  if args.get('address'):return copy.deepcopy(nodes[args['address']])
+  rows=[{'address':n['address'],'revision':3,'data.tags':n['document']['data']['tags'],'data.delivery':n['document']['data']['delivery']} for n in nodes.values()]
+  units=args.get('data_any',{}).get('delivery.branch')
+  if units:rows=[r for r in rows if r['data.delivery']['branch'] in units]
+  if args.get('tiers'):rows.sort(key=lambda r:'urgent' not in r['data.tags'])
+  start=int(args.get('cursor',0));stop=start+args['limit']
+  return {'items':rows[start:stop],**({'next_cursor':str(stop)} if stop<len(rows) else {})}
+config={'workspace':'fixture','urgent_tag':'urgent','selection':{'kind':'task','data':{'stage':'pending'}},
+ 'batch':{'size':5,'min_size':5,'unit_field':'data.delivery.branch'}}
+for anchor in ['task:normal','task:urgent']:
+ result=load(API(),config,anchor)
+ assert {r['address'] for r in result['items']}=={'task:normal','task:urgent'}
+ assert ready(config['batch'],result['items'],'urgent')
+import flow_context
+original_admission=flow_context.admitted_rows
+flow_context.admitted_rows=lambda config,rows: [row for row in rows if row['address']!='task:normal']
+try:load(API(),config,'task:urgent')
+except ValueError as error:assert 'anchor unit' in str(error)
+else:raise AssertionError('admission split the mixed branch')
+flow_context.admitted_rows=original_admission
+for node in nodes.values():node['document']['data']['tags']=[]
+for i in range(3,8):
+ address='task:b'+str(i);nodes[address]=copy.deepcopy(nodes['task:other']);nodes[address]['address']=address
+ nodes[address]['document']['data']['delivery']['branch']='b'+str(i)
+flow_context.admitted_rows=lambda config,rows: [row for row in rows if row['address']!='task:other']
+result=load(API(),config,'task:normal')
+assert len({r['document']['data']['delivery']['branch'] for r in result['items']})==5
+assert 'task:other' not in {r['address'] for r in result['items']}
+assert 'task:b6' in {r['address'] for r in result['items']}
 print('ok')`;
   assert.equal(execFileSync('python3', ['-I', '-c', script], {encoding: 'utf8'}).trim(), 'ok');
 });
