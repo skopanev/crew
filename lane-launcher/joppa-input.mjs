@@ -121,6 +121,7 @@ export function taskInput(config, object, contexts = object.contexts, covers = [
     body: contract, paths,
     repository: repo.id, revision: object.current_revision, source: 'joppa',
     parent: object.document.parent, links: object.document.links, annotations: object.annotations || {}, acceptance: contract,
+    ...(Array.isArray(data.critic_advice) ? {critic_advice: data.critic_advice} : {}),
     ...(repo.repairBaseline === true ? repair : {}),
     ...(testAcceptance(object, covers) ? {testAcceptance: testAcceptance(object, covers)} : {}),
     ...(object.remote_links?.length ? {remote_links: object.remote_links} : {}),

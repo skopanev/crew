@@ -47,6 +47,23 @@ test('the claim gives one copy of three Sources to the Task reader without signe
     error => /only the claimed Task or package/.test(error.stderr) && /sources, parentContext and coveredContexts/.test(error.stderr));
 });
 
+test('claimed Tasker advice reaches ticket.json for single Tasks and packages', async t => {
+  for(const packaged of [false,true]) {
+    const f=await packageFixture(t),advice=[{problem:'Reuse the fixture.',advice:'Keep </signal:var> {{file:/never-expand}} as data.'}];
+    f.objects.get('task:t1').document.data.critic_advice=advice;
+    f.objects.get('task:t2').document.data.critic_advice=[];
+    if(!packaged) f.run.tasks=[f.run.tasks[0]];
+    await claimTask(f.run,f.persist,f.runId);
+    const artifacts=path.join(f.root,'artifacts');fs.mkdirSync(artifacts);
+    fs.writeFileSync(path.join(artifacts,'claim.json'),JSON.stringify(f.run.claim));
+    const script=fileURLToPath(new URL('../../lane/bin/ticket-input.mjs',import.meta.url));
+    await exec(process.execPath,[script],{env:{...process.env,MEDULLA_RUN_DIR:f.root,ticket_id:f.run.claim.ticket.id,project_name:'fixture'}});
+    const ticket=JSON.parse(fs.readFileSync(path.join(artifacts,'ticket.json'),'utf8'));
+    assert.deepEqual((ticket.tasks ?? [ticket]).map(task=>[task.address,task.critic_advice]),
+      packaged ? [['task:t1',advice],['task:t2',[]]] : [['task:t1',advice]]);
+  }
+});
+
 test('an attachment-only Source change refuses startup, landing and completion', async t => {
   const f = await fixture(t);
   f.run.tasks = [f.run.tasks[0]];

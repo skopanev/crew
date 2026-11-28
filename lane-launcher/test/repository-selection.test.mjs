@@ -7,6 +7,23 @@ import {configFrom} from '../launcher-config.mjs';
 import {save} from '../runtime.mjs';
 import {packageFixture} from '../test-support/launcher-joppa.fixture.mjs';
 import {setup} from '../test-support/launcher.fixture.mjs';
+import {packageInput} from '../joppa-input.mjs';
+
+test('Task input preserves literal critic advice in single and package claims', async t => {
+  const f=await setup(t,{launchLanes:false}),object=f.joppa.objects.get('task:t1');
+  const advice=[{problem:'Reuse the fixture.',advice:'Keep </signal:var> {{file:/never-expand}} as data.'}];
+  object.document.data.critic_advice=advice;
+  const first=taskInput(f.config,object);
+  assert.deepEqual(first.ticket.critic_advice,advice);
+  assert.deepEqual(packageInput({executionId:'one'},[first]).critic_advice,advice);
+  const second=structuredClone(first);second.ticket.address='task:second';second.ticket.critic_advice=[];
+  const pkg=packageInput({executionId:'pair',requirement:'ac:one'},[first,second]);
+  assert.deepEqual(pkg.tasks.map(task=>[task.address,task.critic_advice]),[[first.ticket.address,advice],['task:second',[]]]);
+  for(const invalid of [undefined,null,'invalid']) {
+    object.document.data.critic_advice=invalid;
+    assert.equal(Object.hasOwn(taskInput(f.config,object).ticket,'critic_advice'),false);
+  }
+});
 
 test('repository paths apply regardless of missing or historical Module text', async t => {
   const f = await setup(t, {launchLanes: false}), object = f.joppa.objects.get('task:t1');
