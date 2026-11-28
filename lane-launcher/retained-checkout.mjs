@@ -32,9 +32,21 @@ export function consolidateAlternates(checkout, allowed) {
     'The alternate sources of the repository are required');
   // The guards of laneGit run first; the alternates pointer itself is the one tolerated deviation here.
   const git = laneGit(checkout, {allowAlternates: true, allowInProgress: true});
+  // A symlinked pointer or a symlinked object directory can aim a host write at another file: refuse it first.
+  const plain = file => { const stat = fs.lstatSync(file); return stat.isFile() && !stat.isSymbolicLink() && fs.realpathSync(file) === file; };
+  for (const dir of [path.join(dotGit, 'objects'), path.join(dotGit, 'objects', 'info'), path.dirname(alternates)]) {
+    const stat = fs.lstatSync(dir);
+    require(stat.isDirectory() && !stat.isSymbolicLink() && fs.realpathSync(dir) === dir, 'checkout has a symlinked object directory');
+  }
+  require(plain(alternates), 'the alternates pointer is a symlink');
+  const pack = path.join(dotGit, 'objects', 'pack');
+  if (exists(pack)) {
+    const stat = fs.lstatSync(pack);
+    require(stat.isDirectory() && !stat.isSymbolicLink() && fs.realpathSync(pack) === pack, 'checkout has a symlinked pack directory');
+  }
   const sources = fs.readFileSync(alternates, 'utf8').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   require(sources.length === 1 && allowed.includes(sources[0]),
-    'checkout borrows objects from an unexpected source: ' + sources.join(', '));
+    'checkout borrows objects from an unexpected source (kept for inspection)');
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
   Object.assign(env, {GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_OPTIONAL_LOCKS: '0',
     // The pointer can name the container path of the repository. The host path of the same repository gives the objects.

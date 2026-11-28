@@ -265,6 +265,21 @@ test('a checkout that borrows from an unexpected source is refused before any Gi
   git(f.checkout, 'config', '--unset', 'filter.unsafe.clean');
 });
 
+test('a symlinked alternates pointer or object directory is refused before any Git command', async t => {
+  const f = await reuseFixture(t);
+  const hostSource = path.join(f.run.repository.path, '.git', 'objects');
+  const alternates = path.join(f.checkout, '.git', 'objects', 'info', 'alternates');
+  fs.mkdirSync(path.dirname(alternates), {recursive: true});
+  const outside = path.join(f.f.root, 'outside.txt');
+  fs.writeFileSync(outside, hostSource + '\n');
+  // The pointer aims at a host file: no host read, no host write, no host delete through it.
+  fs.symlinkSync(outside, alternates);
+  assert.throws(() => consolidateAlternates(f.checkout, [hostSource]), /symlink/);
+  assert.equal(fs.existsSync(outside), true);
+  assert.equal(fs.lstatSync(alternates).isSymbolicLink(), true, 'the symlink itself is not removed');
+  fs.rmSync(alternates);
+});
+
 test('consolidateAlternates refuses a non-boolean allowAlternates option', async t => {
   const f = await reuseFixture(t);
   assert.throws(() => laneGit(f.checkout, {allowAlternates: 'yes'}), /allowAlternates must be a boolean/);

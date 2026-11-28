@@ -247,11 +247,12 @@ def fail(api, config, target, reason, refused=None):
         # holds the operations that the first attempt built, so the escalation decision is replayed from them.
         claim = read(claim_path)
         addresses = list(claims.claimed(claim))
+        owned_revisions = {**claims.claimed_revisions(claim), **claim.get("revisions", {})}
         operations = read(release_path)["arguments"]["operations"]
         step = 2 if config.get("failure_notes", True) else 1
         counts = failure_counts(config, target, addresses) if policy else {}
         escalated = [address for index, address in enumerate(addresses)
-                     if policy and operations[index * step]["command"].get("revision") == claims.claimed_revisions(claim)[address]
+                     if policy and operations[index * step]["command"].get("revision") == owned_revisions[address]
                      and counts[address] >= policy["after"]]
         released = True
         revisions = {address: saved_revision(resumed, operations[index * step]["command"], index * step)
@@ -284,13 +285,9 @@ def fail(api, config, target, reason, refused=None):
             batch.append({"command": command})
             if config.get("failure_notes", True):
                 batch.append({"command": claims.note(address, {"id": "flow-" + claims.run_id(target)[:40], "text": reason})})
-        if resumed is not None:
-            # The release batch was sent again from its receipt: its recorded operations name the same claim.
-            result, operations = resumed, read(release_path)["arguments"]["operations"]
-        else:
-            result = publication.mutate(api, release_path, "joppa_batch",
-                                        {"workspace": config["workspace"], "operations": batch})
-            operations = batch
+        result = publication.mutate(api, release_path, "joppa_batch",
+                                    {"workspace": config["workspace"], "operations": batch})
+        operations = batch
         released = True
         step = 2 if config.get("failure_notes", True) else 1
         revisions = {address: saved_revision(result, operations[index * step]["command"], index * step)
