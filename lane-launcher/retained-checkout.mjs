@@ -20,6 +20,17 @@ const readText = file => exists(file) ? fs.readFileSync(file, 'utf8') : null;
 const inside = (child, parent) => !path.relative(parent, child).startsWith('..') && !path.isAbsolute(path.relative(parent, child));
 
 export const checkoutPath = run => path.join(run.config.worktreeRoot, run.executionId);
+
+// A checkout can borrow objects through .git/objects/info/alternates. Retained evidence must stand alone:
+// repack the borrowed objects into the checkout, then remove the pointer. The strict check stays in force.
+export function consolidateAlternates(checkout) {
+  const dotGit = path.join(checkout, '.git'), alternates = path.join(dotGit, 'objects', 'info', 'alternates');
+  if (!exists(alternates)) return;
+  execFileSync('git', ['--git-dir', dotGit, `--work-tree=${checkout}`, '-c', 'core.fsmonitor=false',
+    '-c', 'core.hooksPath=/dev/null', 'repack', '-a', '-d', '-q'],
+    {cwd: checkout, encoding: 'utf8', timeout: 120_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'ignore', 'ignore']});
+  fs.rmSync(alternates, {force: true});
+}
 const workflowUnchanged = run => /^[0-9a-f]{64}$/.test(run.workflow?.digest || '') &&
   typeof run.workflow.file === 'string' && path.isAbsolute(run.workflow.file) &&
   supportsRetainedCheckout(run.workflow.file) && workflowDigest(run.workflow.file) === run.workflow.digest;
@@ -80,6 +91,7 @@ export function recordRetained(run, artifacts) {
     const origin = JSON.parse(fs.readFileSync(path.join(artifacts, 'origin.json'), 'utf8'));
     // A retained checkout that changed after the host check is evidence only.
     if (origin.signal === 'RETAINED_CHANGED') return null;
+    consolidateAlternates(checkout);
     const state = checkoutState(checkout, run.executionId);
     return {...state, node: origin.node, signal: origin.signal, artifacts,
       ...(origin.node === 'git_landing' ? {landing: reviewedLanding(run, state, artifacts, laneGit(checkout))} : {})};

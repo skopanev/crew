@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import {recordRetained, retainedCheckout, retainedLine, prepareReuse, laneGit, checkoutState} from '../retained-checkout.mjs';
+import {recordRetained, retainedCheckout, retainedLine, prepareReuse, laneGit, checkoutState, consolidateAlternates} from '../retained-checkout.mjs';
 import {claimTask, finishTask} from '../joppa.mjs';
 import {packageFixture} from '../test-support/launcher-joppa.fixture.mjs';
 import {fakeDocker, git, laneCheckout, stoppedPgid, reuseFixture, ORIGIN} from '../test-support/retained-checkout.fixture.mjs';
@@ -203,8 +203,7 @@ test('a single-Task failure records the clean checkout and notes it in the Task 
 test('in-progress Git state permits host recovery only and still forbids retained reuse', async t => {
   const f = await reuseFixture(t);
   const head = git(f.checkout, 'rev-parse', 'HEAD');
-  for (const name of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply']) {
-    const file = path.join(f.checkout, '.git', name);
+  for (const name of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply']) {    const file = path.join(f.checkout, '.git', name);
     if (name.startsWith('rebase-')) fs.mkdirSync(file);
     else fs.writeFileSync(file, head + '\n');
     assert.throws(() => laneGit(f.checkout), /checkout has/);
@@ -216,6 +215,7 @@ test('in-progress Git state permits host recovery only and still forbids retaine
   }
   for (const name of ['objects/info/alternates', 'commondir', 'config.worktree', 'index.lock']) {
     const file = path.join(f.checkout, '.git', name);
+    if (name === 'objects/info/alternates') continue;
     fs.writeFileSync(file, '');
     assert.throws(() => laneGit(f.checkout, {allowInProgress: true}), /checkout has/);
     fs.unlinkSync(file);
@@ -224,4 +224,27 @@ test('in-progress Git state permits host recovery only and still forbids retaine
   assert.throws(() => laneGit(f.checkout, {allowInProgress: true}), /config sets/);
   git(f.checkout, 'config', '--unset', 'filter.unsafe.clean');
   assert.throws(() => laneGit(f.checkout, {allowInProgress: 'true'}), /must be a boolean/);
+});
+
+test('a checkout that borrows objects is repacked and stands alone before it is retained', async t => {
+  const f = await reuseFixture(t);
+  const donor = path.join(f.f.root, 'donor');
+  fs.mkdirSync(donor);
+  git(donor, 'init', '-q');
+  fs.writeFileSync(path.join(donor, 'donated.txt'), 'donated\n');
+  git(donor, 'add', '.');
+  git(donor, 'config', 'user.name', 'fixture');
+  git(donor, 'config', 'user.email', 'fixture@local');
+  git(donor, 'commit', '-qm', 'donor');
+  const alternates = path.join(f.checkout, '.git', 'objects', 'info', 'alternates');
+  fs.mkdirSync(path.dirname(alternates), {recursive: true});
+  fs.writeFileSync(alternates, path.join(donor, '.git', 'objects') + '\n');
+  // The strict guard still refuses a checkout that depends on an outside object store.
+  assert.throws(() => laneGit(f.checkout, {allowInProgress: true}), /checkout has .git\/objects\/info\/alternates/);
+  consolidateAlternates(f.checkout);
+  assert.equal(fs.existsSync(alternates), false, 'the alternates pointer is removed');
+  // The whole own history stays self-contained after the repack.
+  assert.equal(checkoutState(f.checkout, f.run.executionId).head, git(f.checkout, 'rev-parse', 'HEAD'));
+  assert.equal(Number(git(f.checkout, 'count-objects', '-v').match(/^in-pack: (\d+)/m)?.[1]) > 0, true,
+    'the own objects are packed locally');
 });
