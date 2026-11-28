@@ -518,3 +518,132 @@ test('native failure attribution marks every Task in the matching branch unit',t
   assert.deepEqual(result.failed,{'task:bad':'BRANCH_GATE_FAIL','task:shared':'BRANCH_GATE_FAIL'});
   assert.equal(f.calls(),1);
 });
+
+
+function migrationBranches(f) {
+  f.repo.migrationPaths=['packages/db/migrations/'];
+  for(const name of ['one','two','bad']) {
+    git(f.seed,'checkout','task-'+name);
+    const file=path.join(f.seed,'packages/db/migrations/0890_'+name+'.sql');
+    fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,'select 1;\n');
+    git(f.seed,'add','.');git(f.seed,'commit','-m','Add migration '+name);git(f.seed,'push','origin','HEAD');
+    f.heads[name]=git(f.seed,'rev-parse','HEAD');
+  }
+  git(f.seed,'checkout','-b','task-plain',f.state.base);
+  fs.writeFileSync(path.join(f.seed,'plain.txt'),'ordinary branch\n');git(f.seed,'add','.');
+  git(f.seed,'commit','-m','Ordinary change');git(f.seed,'push','origin','HEAD');
+  f.heads.plain=git(f.seed,'rev-parse','HEAD');
+}
+
+test('three migration branches include the first queue branch and defer two without a gate failure',t=>{
+  const f=fixture(t,'true');migrationBranches(f);
+  const result=candidate(f.state,f.repo,f.pins(['plain','two','one','bad']),f.root);
+  assert.deepEqual(result.accepted.map(item=>item.address),['task:plain','task:two']);
+  assert.deepEqual(result.deferred.map(item=>item.address),['task:one','task:bad']);
+  assert.ok(result.deferred.every(item=>item.reason==='MIGRATION_BATCH_LIMIT'));
+  assert.deepEqual(result.failed,{});assert.equal(result.pending,undefined);assert.equal(f.calls(),1);
+  assert.deepEqual(fs.readdirSync(path.join(f.state.checkout,'packages/db/migrations')),['0890_two.sql']);
+});
+
+test('a migration branch remains one unit when several Tasks share it',t=>{
+  const f=fixture(t,'true');migrationBranches(f);const pins=f.pins(['one','two','bad']);
+  const result=candidate(f.state,f.repo,[pins[0],{...pins[0],address:'task:first-copy'},pins[1],
+    {...pins[1],address:'task:second-copy'},pins[2]],f.root);
+  assert.deepEqual(result.accepted.map(item=>item.address),['task:one','task:first-copy']);
+  assert.deepEqual(result.deferred.map(item=>item.address),['task:two','task:second-copy','task:bad']);
+  assert.deepEqual(result.failed,{});assert.equal(f.calls(),1);
+});
+
+for(const configured of [undefined,[]])test('migration grouping stays disabled without configured paths: '+JSON.stringify(configured),t=>{
+  const f=fixture(t,'true');migrationBranches(f);f.repo.migrationPaths=configured;
+  const result=candidate(f.state,f.repo,f.pins(['one','two','bad','plain']),f.root);
+  assert.equal(result.accepted.length,4);assert.deepEqual(result.deferred,[]);assert.deepEqual(result.failed,{});
+});
+
+for(const paths of [null,'packages/db/migrations',[''],['../migrations'],['/migrations'],['packages/../migrations']])
+  test('invalid migrationPaths refuse before gates: '+JSON.stringify(paths),t=>{
+    const f=fixture(t);f.repo.migrationPaths=paths;
+    assert.throws(()=>candidate(f.state,f.repo,f.pins(['one']),f.root),/migrationPaths/);assert.equal(f.calls(),0);
+  });
+
+for(const rebuild of [false,true])test('deferred migrations receive no publication operations, including after rebuild: '+rebuild,t=>{
+  const f=fixture(t,'true');migrationBranches(f);
+  const flow=publicationFixture(f,['one','two','bad','plain']);flow.run('build');
+  const built=flow.read('lander');
+  assert.deepEqual(built.pins.map(item=>item.address),['task:one','task:plain']);
+  assert.deepEqual(built.deferred.map(item=>item.address),['task:two','task:bad']);
+  // A deferred remote head can change without replacing an included checked head.
+  git(f.seed,'checkout','task-two');fs.writeFileSync(path.join(f.seed,'later.txt'),'deferred remote moved\n');
+  git(f.seed,'add','.');git(f.seed,'commit','-m','Deferred head update');git(f.seed,'push','origin','HEAD');
+  if(rebuild) {
+    git(f.seed,'checkout','main');fs.writeFileSync(path.join(f.seed,'target.txt'),'target advanced\n');
+    git(f.seed,'add','.');git(f.seed,'commit','-m','Advance target');git(f.seed,'push','origin','main');
+  }
+  flow.run('push');const state=flow.read('lander'),output=flow.read('operations');
+  assert.equal(output.outcome.reason_code,'PARTIAL_LANDING');assert.deepEqual(state.failed,{});
+  assert.deepEqual(state.deferred,built.deferred);assert.equal(state.rebuilds,rebuild?1:0);
+  assert.deepEqual(output.operations.filter(row=>row.command.op==='archive_object').map(row=>row.command.target),
+    ['task:one','task:plain']);
+  for(const row of output.operations)assert.ok(!['task:two','task:bad'].includes(row.command.target||'task:'+row.command.id));
+  const native=spawnSync('python3',['-c',`
+import json,sys
+from pathlib import Path
+sys.path[:0]=[sys.argv[1],str(Path(sys.argv[1]).parent/'planning')]
+from flow_publication import operations
+import planning_claims as claims
+value=json.load(sys.stdin)
+a=value['assignment'];a['children']=[]
+commands=[{'command':{'op':'save_object','kind':'task','id':item['address'].split(':',1)[1],
+  'revision':2,'data':{'assignee':claims.PREFIX+'fixture'}}} for item in a['items']]
+claim={'status':'confirmed','arguments':{'operations':commands},'result':{'results':[{} for item in a['items']]}}
+config={'publication':{'allowed_operations':['save_object','archive_object','note'],'update_kinds':['task'],'create_kinds':[]}}
+print(json.dumps(operations(config,a,claim,value['output'])))
+`,path.join(tooling,'planning-joppa')],{input:JSON.stringify({assignment:flow.read('input'),output}),encoding:'utf8'});
+  assert.equal(native.status,0,native.stdout+native.stderr);
+  const batch=JSON.parse(native.stdout);
+  for(const address of ['task:two','task:bad']) {
+    const commands=batch.map(row=>row.command).filter(command=>(command.target||'task:'+command.id)===address);
+    assert.equal(commands.length,1);assert.equal(commands[0].op,'save_object');
+    assert.deepEqual(commands[0].data,{assignee:null});
+  }
+
+  for(const name of ['one','plain'])git(state.checkout,'merge-base','--is-ancestor',f.heads[name],targetHead(state));
+  for(const name of ['two','bad'])assert.equal(spawnSync('git',['-C',state.checkout,'merge-base','--is-ancestor',
+    f.heads[name],targetHead(state)]).status,1);
+});
+
+
+for(const ordinary of [false,true])test('the selected migration keeps MERGE_CONFLICT and later migrations remain deferred: '+ordinary,t=>{
+  const f=fixture(t,'true');migrationBranches(f);
+  git(f.seed,'checkout','main');const file=path.join(f.seed,'packages/db/migrations/0890_one.sql');
+  fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,'select 2;\n');
+  git(f.seed,'add','.');git(f.seed,'commit','-m','Conflicting target migration');git(f.seed,'push','origin','main');
+  f.state.base=targetHead(f.state);
+  const result=candidate(f.state,f.repo,f.pins(['one','two','bad',...(ordinary?['plain']:[])]),f.root);
+  assert.deepEqual(result.accepted.map(item=>item.address),ordinary?['task:plain']:[]);
+  assert.deepEqual(result.failed,{'task:one':'MERGE_CONFLICT'});
+  assert.deepEqual(result.deferred.map(item=>item.address),['task:two','task:bad']);assert.equal(f.calls(),ordinary?1:0);
+});
+
+test('an existing migration edit does not consume the new migration branch slot',t=>{
+  const f=fixture(t,'true');migrationBranches(f);
+  git(f.seed,'checkout','main');git(f.seed,'merge','--ff-only',f.heads.one);git(f.seed,'push','origin','main');
+  f.state.base=targetHead(f.state);git(f.seed,'checkout','task-one');
+  fs.writeFileSync(path.join(f.seed,'packages/db/migrations/0890_one.sql'),'select 3;\n');
+  git(f.seed,'commit','-am','Change an existing migration');git(f.seed,'push','origin','HEAD');
+  f.heads.one=git(f.seed,'rev-parse','HEAD');
+  const result=candidate(f.state,f.repo,f.pins(['one','two','bad']),f.root);
+  assert.deepEqual(result.accepted.map(item=>item.address),['task:one','task:two']);
+  assert.deepEqual(result.deferred.map(item=>item.address),['task:bad']);assert.deepEqual(result.failed,{});
+});
+
+test('branch classification uses the descendant tip when it removes an older added migration',t=>{
+  const f=fixture(t,'true');migrationBranches(f);const older=f.heads.one;
+  git(f.seed,'checkout','task-one');git(f.seed,'rm','packages/db/migrations/0890_one.sql');
+  git(f.seed,'commit','-m','Remove the unused new migration');git(f.seed,'push','origin','HEAD');
+  f.heads.one=git(f.seed,'rev-parse','HEAD');const pins=f.pins(['one','two','bad']);
+  const result=candidate(f.state,f.repo,[{...pins[0],head:older,address:'task:older-one'},...pins],f.root);
+  assert.deepEqual(result.accepted.map(item=>item.address),['task:older-one','task:one','task:two']);
+  assert.deepEqual(result.deferred.map(item=>item.address),['task:bad']);
+  assert.equal(fs.existsSync(path.join(f.state.checkout,'packages/db/migrations/0890_one.sql')),false);
+});

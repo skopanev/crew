@@ -128,7 +128,9 @@ function output(state, landed = []) {
     for (const item of landed) releaseEvidence(value.retained_runs_folder, item.address);
   } catch (error) { console.error('lander: evidence not kept: ' + error.message); }
   const done = new Set(landed.map(item => item.address));
+  const deferred = new Set((state.deferred || []).filter(item => item.reason === 'MIGRATION_BATCH_LIMIT').map(item => item.address));
   for (const item of items) {
+    if (deferred.has(item.address)) continue;
     const address = item.address, reason = state.failed[address] || state.pending || 'NOT_LANDED';
     const exhausted = budget && item.document.data[budget.field]?.count >= budget.max_attempts;
     if (done.has(address)) {
@@ -155,11 +157,18 @@ function output(state, landed = []) {
   }
   const complete = done.size === items.length;
   const partial = done.size > 0 && !complete && !state.pending &&
-    items.every(item => done.has(item.address) || state.failed[item.address]);
+    items.every(item => done.has(item.address) || state.failed[item.address] || deferred.has(item.address));
   const reason = complete ? 'All claimed heads are in the checked target ancestry.' :
-    String(done.size) + ' of ' + items.length + ' heads landed. ' + (state.pending || 'Excluded branches require review.');
+    String(done.size) + ' of ' + items.length + ' heads landed. ' + (state.pending || (Object.keys(state.failed).length ? 'Excluded branches require review.' : 'Other migration branches remain pending.'));
   write(path.join(root, value.publication.file), {operations, outcome: {status: complete ? 'published' : 'blocked',
     reason_code: complete ? 'LANDED' : partial ? 'PARTIAL_LANDING' : state.pending || 'NOT_LANDED', reason}});
+}
+// Deferred units stay outside this run's push fence and every target rebuild.
+function select(state, repo) {
+  const selected = candidate(state, repo, state.pins, root);
+  const deferred = new Map([...(state.deferred || []), ...selected.deferred].map(item => [item.address, item]));
+  Object.assign(state, selected, {deferred:[...deferred.values()]});
+  state.pins = state.pins.filter(item => !deferred.has(item.address));
 }
 function build() {
   const {repo, items} = settings();
@@ -178,8 +187,7 @@ function build() {
     state.pending = Object.values(state.failed)[0];
     write(stateFile,state); output(state); signal('REPORT','A claimed branch changed. No branch landed.'); return;
   }
-  const selected = candidate(state, repo, state.pins, root);
-  Object.assign(state, selected);
+  select(state, repo);
   write(stateFile, state);
   if (state.pending || !state.accepted.length) { output(state); signal('REPORT', state.pending || 'No branch can land.'); }
   else signal('BUILT', 'Combined candidate passed the full configured gates.');
@@ -211,8 +219,7 @@ function push() {
       }
       state.rebuilds++;
       state.base = now;
-      const selected = candidate(state, repo, state.pins, root);
-      Object.assign(state, selected);
+      select(state, repo);
     }
     write(stateFile, state);
     if (state.pending || !state.accepted.length) { output(state); signal('REPORT', state.pending || 'No branch can land.'); return; }

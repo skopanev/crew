@@ -136,13 +136,15 @@ function branchUnits(heads) {
   }
   return [...units.values()];
 }
+function branchTips(state, heads) {
+  return branchUnits(heads).flatMap(unit => unit.filter((item, index) => !unit.some((other, otherIndex) =>
+    otherIndex !== index && (other.head === item.head ? otherIndex < index : ancestor(state.checkout, item.head, other.head)))));
+}
 function merge(state, heads) {
   git(state.checkout, 'reset', '--hard', state.base);
   git(state.checkout, 'clean', '-fdx');
   // Merge each branch tip before its older Task heads. Keep every Task in the selected unit.
-  const tips = branchUnits(heads).flatMap(unit => unit.filter((item, index) => !unit.some((other, otherIndex) =>
-    otherIndex !== index && (other.head === item.head ? otherIndex < index : ancestor(state.checkout, item.head, other.head)))));
-  for (const item of tips) {
+  for (const item of branchTips(state, heads)) {
     try { git(state.checkout, 'merge', '--no-ff', '--no-edit', '-m', 'Integrate checked Task branch', item.head); }
     catch (error) {
       if (!git(state.checkout, 'diff', '--name-only', '--diff-filter=U')) throw error;
@@ -162,6 +164,27 @@ function tolerates(state, baseline, result) {
   return true;
 }
 export function candidate(state, repo, heads, root) {
+  const paths = repo.migrationPaths;
+  require(paths === undefined || Array.isArray(paths) && paths.every(value => {
+    const directory = typeof value === 'string' ? value.replace(/\/$/, '') : '';
+    return directory && !/[\\\0\r\n]/.test(value) &&
+      directory.split('/').every(part => part && !['.', '..', '.git'].includes(part));
+  }), 'migrationPaths must contain relative repository directories');
+  const prefixes = (paths || []).map(value => value.replace(/\/$/, '') + '/');
+  const included = [], deferred = [];
+  let migrationSelected = false;
+  for (const unit of branchUnits(heads)) {
+    const migration = prefixes.length > 0 && branchTips(state, unit).some(item => {
+      const added = git(state.checkout, 'diff', '--diff-filter=A', '--no-renames', '--name-only', '-z',
+        git(state.checkout, 'merge-base', state.base, item.head), item.head).split('\0').filter(Boolean);
+      return added.some(file => prefixes.some(prefix => file.startsWith(prefix)));
+    });
+    if (migration && migrationSelected) deferred.push(...unit.map(item => ({...item, reason:'MIGRATION_BATCH_LIMIT'})));
+    else { included.push(...unit); if (migration) migrationSelected = true; }
+  }
+  return {...checkedCandidate(state, repo, included, root), deferred};
+}
+function checkedCandidate(state, repo, heads, root) {
   let accepted = [], failed = {};
   for (const unit of branchUnits(heads)) {
     const merged = merge(state, [...accepted, ...unit]);

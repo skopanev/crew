@@ -7,7 +7,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 
 const lander = fileURLToPath(new URL('..', import.meta.url));
-for (const scenario of ['published', 'unreleased', 'recovery', 'other-blocked', 'accepted', 'cleanup-failed', 'partial', 'partial-unreleased', 'partial-recovery', 'partial-no-target', 'partial-unknown', 'partial-pending', 'partial-not-landed']) {
+for (const scenario of ['published', 'unreleased', 'recovery', 'other-blocked', 'accepted', 'cleanup-failed', 'partial', 'partial-unreleased', 'partial-recovery', 'partial-no-target', 'partial-unknown', 'partial-pending', 'partial-not-landed', 'partial-deferred', 'partial-deferred-invalid', 'partial-deferred-unreleased']) {
   test(`the workflow finishes a published Task rejection safely: ${scenario}`, t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lander-rejection-route-'));
     t.after(() => fs.rmSync(root, {recursive:true, force:true}));
@@ -24,6 +24,10 @@ for (const scenario of ['published', 'unreleased', 'recovery', 'other-blocked', 
       ...(partial ? {landed:scenario === 'partial-no-target' ? null : 'a'.repeat(40),
         failed:scenario === 'partial-unknown' ? {} : {'task:conflict':'MERGE_CONFLICT'},
         ...(scenario === 'partial-pending' ? {pending:'PUSH_FAILED'} : {})} : {pending:result.reason_code})};
+    if (scenario.includes('deferred')) {
+      state.failed = {};
+      state.deferred = [{address:'task:conflict',reason:scenario === 'partial-deferred-invalid' ? 'UNKNOWN' : 'MIGRATION_BATCH_LIMIT'}];
+    }
     const configFile = path.join(root, 'config.json');
     fs.writeFileSync(configFile, JSON.stringify({repositories:[{id:'fixture'}]}));
     const fixture = path.join(root, 'fixture.json');
@@ -58,7 +62,7 @@ console.log('<signal:BLOCKED>The Task rejection was published.</signal:BLOCKED>'
     const runDir = path.join(runs,folders[0]);
     const outcome = JSON.parse(fs.readFileSync(path.join(runDir,'outcome.json')));
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(runDir,'artifacts/result.json'))),result);
-    if (['published', 'partial'].includes(scenario)) {
+    if (['published', 'partial', 'partial-deferred'].includes(scenario)) {
       assert.equal(run.status,0,run.stdout + run.stderr);
       assert.equal(outcome.outcome,'succeeded');
       assert.equal(outcome.error,undefined);

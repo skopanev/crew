@@ -181,11 +181,12 @@ async function main() {
       Array.isArray(state.accepted) && state.accepted.length === 0 && !state.landed) code = 'TASK_REJECTED';
     const items = input.items || (input.selected ? [input.selected] : []);
     const accepted = new Set(state.accepted?.map(item => item.address));
+    const deferred = new Set((state.deferred || []).filter(item => item.reason === 'MIGRATION_BATCH_LIMIT').map(item => item.address));
     if (code === 'BLOCKED' && result.status === 'blocked' && result.reason_code === 'PARTIAL_LANDING' &&
       result.claim_released === true && !result.needs_recovery && !state.pending &&
       /^[a-f0-9]{40}([a-f0-9]{24})?$/.test(state.landed || '') && accepted.size > 0 && accepted.size < items.length &&
       [...accepted].every(address => items.some(item => item.address === address)) &&
-      items.every(item => accepted.has(item.address) || state.failed?.[item.address])) code = 'PARTIAL_LANDING';
+      items.every(item => accepted.has(item.address) || state.failed?.[item.address] || deferred.has(item.address))) code = 'PARTIAL_LANDING';
   } catch (error) {
     console.error('AC completion deferred: ' + error.message);
     try { persist([{status: 'deferred', reason: error.message}]); }

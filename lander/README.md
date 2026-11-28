@@ -143,6 +143,22 @@ A moved or unavailable branch stops the whole batch before the push.
 Its pending delivery stays unchanged with an evidence note.
 With `repeat: true`, Lander retries that pending head each interval until the producer records a current reviewed head.
 
+Set a repository's `migrationPaths` to limit new migrations to one branch per batch:
+
+```json
+"migrationPaths": ["packages/db/migrations/"]
+```
+
+Lander checks added files against these relative directories before merge and gate checks.
+It keeps the first migration branch in queue order and all ordinary branches.
+Later migration branches remain pending. Lander writes no note, failure tag, or repair result for them.
+The shared publication stage only releases their execution claims.
+All Tasks of a branch stay together. Changes to existing migration files do not consume the migration slot.
+A selected migration branch can still receive `MERGE_CONFLICT` against the target.
+Deferred branches stay outside this run's push fence and target rebuild.
+A confirmed landing with deferred branches uses the existing `PARTIAL_LANDING` cleanup route.
+Omit `migrationPaths`, or use an empty array, to retain unrestricted batches for a repository.
+
 Tasks that share `delivery.branch` form one branch unit.
 Lander merges the descendant heads first and keeps every Task in that unit together.
 A merge conflict excludes the whole unit. A gate or interaction failure still rejects the batch.
