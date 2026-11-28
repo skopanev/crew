@@ -2,12 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import {spawn,spawnSync} from 'node:child_process';
 import {packageFixture, packageLanding} from '../test-support/launcher-joppa.fixture.mjs';
 import {nextTask, claimTask, guardTaskClaims, finishTask, executionId, runHoldsTasks} from '../joppa.mjs';
 import {repairEvidence} from '../repair-delivery.mjs';
 import {api} from '../joppa-common.mjs';
 import {recordPendingDelivery} from '../pending-delivery.mjs';
 import {save} from '../runtime.mjs';
+import {fakeDocker,git,laneCheckout,stoppedPgid} from '../test-support/retained-checkout.fixture.mjs';
+import {laneGit} from '../retained-checkout.mjs';
 
 async function fixture(t) {
   const f = await packageFixture(t), address = 'task:t2', head = 'a'.repeat(40), branch = 'saved-task-branch';
@@ -135,17 +138,57 @@ test('the configured attempt limit excludes a persistent repair and preserves it
   assert.equal((await nextTask(f.run.config)).candidate.id, 'task:t1');
 });
 
-test('an unfinished merge keeps the repair claim and checkout before any release request', async t => {
+test('a stopped failed repair releases its claim and preserves a real unmerged checkout', async t => {
   const f = await fixture(t); chooseRepair(f);
+  t.after(fakeDocker(f.root));
   await claimTask(f.run, f.persist, f.runId);
-  const directory = path.join(f.run.config.worktreeRoot, f.run.executionId, '.git');
-  fs.mkdirSync(directory, {recursive: true});
-  fs.writeFileSync(path.join(directory, 'MERGE_HEAD'), f.head + '\n');
-  await assert.rejects(finishTask(f.run, f.stateFile, {code: 2, status: 'failed'}, null), /MERGE_HEAD/);
-  assert.equal(f.task.document.data.assignee, f.run.claim.assignee);
-  assert.equal(f.run.repairFailureRequest, undefined);
-  assert.equal(fs.readFileSync(path.join(directory, 'MERGE_HEAD'), 'utf8'), f.head + '\n');
+  const checkout=path.join(f.run.config.worktreeRoot,f.run.executionId);
+  laneCheckout(checkout,f.run.executionId);
+  git(checkout,'checkout','-qb','incoming');
+  fs.writeFileSync(path.join(checkout,'a.txt'),'incoming\n');git(checkout,'commit','-qam','incoming');
+  git(checkout,'checkout','-q','ticket-'+f.run.executionId);
+  fs.writeFileSync(path.join(checkout,'a.txt'),'local\n');git(checkout,'commit','-qam','local');
+  const merge=spawnSync('git',['-c','user.name=lane','-c','user.email=lane@local','merge','--no-commit','--no-ff','incoming'],
+    {cwd:checkout,encoding:'utf8'});
+  assert.equal(merge.status,1,merge.stdout+merge.stderr);
+  const directory=path.join(checkout,'.git');
+  const index=fs.readFileSync(path.join(directory,'index')),mergeHead=fs.readFileSync(path.join(directory,'MERGE_HEAD'));
+  const conflict=fs.readFileSync(path.join(checkout,'a.txt')),head=git(checkout,'rev-parse','HEAD');
+  assert.throws(()=>laneGit(checkout),/MERGE_HEAD/,'The strict checkout guard must still reject conflicts');
+  f.run.launchPgid=stoppedPgid();
+  const result={code:2,status:'failed'};
+  await finishTask(f.run,f.stateFile,result,null);
+  assert.equal(result.released,true);assert.equal(result.repairPending,true);assert.equal(f.run.releaseConfirmed,true);
+  assert.equal(f.task.document.data.assignee,undefined);
+  assert.equal(f.task.document.data.delivery.head,f.head);assert.equal(f.task.document.data.delivery.branch,f.branch);
+  assert.equal(git(checkout,'rev-parse','HEAD'),head);
+  assert.deepEqual(fs.readFileSync(path.join(directory,'index')),index);
+  assert.deepEqual(fs.readFileSync(path.join(directory,'MERGE_HEAD')),mergeHead);
+  assert.deepEqual(fs.readFileSync(path.join(checkout,'a.txt')),conflict);
+  f.run.result=result;assert.equal(runHoldsTasks(f.run),false);
+  assert.throws(()=>laneGit(checkout),/MERGE_HEAD/);
 });
+
+test('a live repair writer keeps its claim before any failure-release request',async t=>{
+  const f=await fixture(t);chooseRepair(f);
+  await claimTask(f.run,f.persist,f.runId);
+  const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'});
+  const closed=new Promise(resolve=>child.once('close',resolve));
+  t.after(()=>{try{process.kill(-child.pid,'SIGTERM');}catch{}return closed;});
+  f.run.launchPgid=child.pid;
+  await assert.rejects(finishTask(f.run,f.stateFile,{code:2,status:'failed'},null),/stopped writers remain unconfirmed/);
+  assert.equal(f.task.document.data.assignee,f.run.claim.assignee);
+  assert.equal(f.run.repairFailureRequest,undefined);
+});
+
+for(const detail of [{publicationUncertain:true},{cleanupError:'Container stop was not confirmed'}]) {
+  test('an uncertain repair keeps its claim: '+Object.keys(detail)[0],async t=>{
+    const f=await fixture(t);chooseRepair(f);await claimTask(f.run,f.persist,f.runId);
+    await assert.rejects(finishTask(f.run,f.stateFile,{code:2,status:'failed',...detail},null),/remain unconfirmed/);
+    assert.equal(f.task.document.data.assignee,f.run.claim.assignee);
+    assert.equal(f.run.repairFailureRequest,undefined);
+  });
+}
 
 test('an explicit acceptance defect returns its parent with a finding and preserves the pending Task', async t => {
   const f = await fixture(t); chooseRepair(f);

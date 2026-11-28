@@ -7,7 +7,7 @@ import {api, batchRequest, mutateTasks, claimTasks, sameContract} from './joppa-
 import {save} from './runtime.mjs';
 import {nodeAssignee, saveNode} from './joppa-nodes.mjs';
 import {heldBy} from './joppa-claims.mjs';
-import {writerGone, checkoutPath, laneGit} from './retained-checkout.mjs';
+import {writerGone, checkoutPath} from './retained-checkout.mjs';
 import {repairSettings, repairCandidate, repairParentReady, failedRepairChanges} from './repair-delivery.mjs';
 const need = (ok, message) => { if (!ok) throw new Error('DELIVERY_REPAIR: ' + message); };
 
@@ -16,8 +16,7 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
   need(policy && run.repairDelivery && objects.length === 1 && claims.length === 1, 'failure needs one repair claim');
   need(!result.publicationUncertain && !result.cleanupError && (!run.launchPgid || writerGone(run, checkoutPath(run))),
     'publication or stopped writers remain unconfirmed');
-  const checkout = checkoutPath(run);
-  if (fs.existsSync(path.join(checkout, '.git'))) laneGit(checkout);
+  // Failure releases the claim against the saved branch. It does not read or change the repair checkout.
   const read = (tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args});
   const task = objects[0], source = run.repairDelivery;
   need(repairCandidate(run.config, task) && task.document.data.delivery.head === source.head &&
