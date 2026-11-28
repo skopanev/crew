@@ -156,21 +156,23 @@ A moved or unavailable branch stops the whole batch before the push.
 Its pending delivery stays unchanged with an evidence note.
 With `repeat: true`, Lander retries that pending head each interval until the producer records a current reviewed head.
 
-Set a repository's `migrationPaths` to limit new migrations to one branch per batch:
+The backend can resolve migration number collisions with a private command:
 
 ```json
-"migrationPaths": ["packages/db/migrations/"]
+"migrationRenumber": "node /private/crew/scripts/lander-renumber-migrations.mjs"
 ```
 
-Lander checks added files against these relative directories before merge and gate checks.
-It keeps the first migration branch in queue order and all ordinary branches.
-Later migration branches remain pending. Lander writes no note, failure tag, or repair result for them.
-The shared publication stage only releases their execution claims.
-All Tasks of a branch stay together. Changes to existing migration files do not consume the migration slot.
-A selected migration branch can still receive `MERGE_CONFLICT` against the target.
-Deferred branches stay outside this run's push fence and target rebuild.
-A confirmed landing with deferred branches uses the existing `PARTIAL_LANDING` cleanup route.
-Omit `migrationPaths`, or use an empty array, to retain unrestricted batches for a repository.
+Only `finik-backend` can configure this command. The previous `migrationPaths` batch limit no longer applies.
+Lander processes branch tips in queue order. It merges each branch without a commit first.
+If a branch adds numbered SQL files under `packages/db/migrations/`, Lander calls the command in the candidate checkout.
+The environment supplies three pinned commits: `LANDER_MERGE_BASE`, `LANDER_MERGE_TARGET`, and `LANDER_MERGE_HEAD`.
+The target is the candidate before this branch. The base is its merge base with the branch head.
+The command resolves migration files and stages its changes. It must leave other conflicts unresolved.
+Exit 1 rejects that branch with `MERGE_CONFLICT`. Exit 125 or an interrupted command stops the batch with `GATE_INTERRUPTED`.
+Lander restores the candidate after a failed command. It commits a resolved merge with the message `Renumber migrations`.
+The merge preserves the original branch ancestry. All Tasks of the branch stay together.
+The command checks the journal and snapshot without package setup or test runs.
+Lander runs the existing setup and full gate after the final branch. That gate retains the complete migration lint.
 
 Tasks that share `delivery.branch` form one branch unit.
 Lander merges the descendant heads first and keeps every Task in that unit together.

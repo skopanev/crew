@@ -99,7 +99,7 @@ function prepare(state, repo, attempt, log) {
   if (!repo.preflight) return {passed: true};
   return runGate(state, repo, fs.mkdtempSync(path.join(attempt, 'setup-')), log, [repo.preflight]);
 }
-export function check(state, repo, heads, root) {
+export function check(state, repo, heads, root, premerged = false) {
   const key = JSON.stringify([state.base, heads.map(item => item.head)]);
   const cached = state.cache[key];
   if (cached) {
@@ -112,8 +112,9 @@ export function check(state, repo, heads, root) {
     }
     return cached;
   }
-  const merged = merge(state, heads);
+  const merged = premerged ? {} : merge(state, heads, repo);
   if (merged.conflict) return {passed: false, ...merged};
+  if (merged.infrastructure) return {passed:false, ...merged};
   const commit = git(state.checkout, 'rev-parse', 'HEAD');
   const attempt = path.join(root, 'checks', String(Object.keys(state.cache).length + 1));
   fs.mkdirSync(path.join(attempt, 'artifacts'), {recursive: true});
@@ -140,14 +141,39 @@ function branchTips(state, heads) {
   return branchUnits(heads).flatMap(unit => unit.filter((item, index) => !unit.some((other, otherIndex) =>
     otherIndex !== index && (other.head === item.head ? otherIndex < index : ancestor(state.checkout, item.head, other.head)))));
 }
-function merge(state, heads) {
-  git(state.checkout, 'reset', '--hard', state.base);
-  git(state.checkout, 'clean', '-fdx');
+function merge(state, heads, repo, reset = true) {
+  if (reset) {
+    git(state.checkout, 'reset', '--hard', state.base);
+    git(state.checkout, 'clean', '-fdx');
+  }
   // Merge each branch tip before its older Task heads. Keep every Task in the selected unit.
   for (const item of branchTips(state, heads)) {
-    try { git(state.checkout, 'merge', '--no-ff', '--no-edit', '-m', 'Integrate checked Task branch', item.head); }
+    const target = git(state.checkout,'rev-parse','HEAD');
+    const base = git(state.checkout,'merge-base',target,item.head);
+    const renumber = repo.migrationRenumber && !ancestor(state.checkout,item.head,target) &&
+      git(state.checkout,'diff','--diff-filter=A','--no-renames','--name-only','-z',base,item.head).split('\0')
+        .some(file => /^packages\/db\/migrations\/\d{4}_[A-Za-z0-9_-]+\.sql$/.test(file));
+    let conflicted = false;
+    try { git(state.checkout, 'merge', '--no-ff', ...(renumber ? ['--no-commit'] : ['--no-edit']),
+      '-m', 'Integrate checked Task branch', item.head); }
     catch (error) {
       if (!git(state.checkout, 'diff', '--name-only', '--diff-filter=U')) throw error;
+      conflicted = true;
+    }
+    if (renumber) {
+      const result = spawnSync('bash',['-c',repo.migrationRenumber],{cwd:state.checkout,encoding:'utf8',timeout:120000,
+        env:{...process.env,LANDER_MERGE_BASE:base,LANDER_MERGE_TARGET:target,LANDER_MERGE_HEAD:item.head},maxBuffer:8 * 1024 * 1024});
+      fs.appendFileSync(path.join(git(state.checkout,'rev-parse','--absolute-git-dir'),'migration-renumber.log'),
+        JSON.stringify({head:item.head,status:result.status,stdout:result.stdout,stderr:result.stderr}) + '\n');
+      if (result.status !== 0 || git(state.checkout,'diff','--name-only','--diff-filter=U')) {
+        git(state.checkout,'merge','--abort');
+        git(state.checkout,'reset','--hard',target);
+        git(state.checkout,'clean','-fdx');
+        return result.error || result.signal || [124,125,126,127,130,137,143].includes(result.status) ?
+          {infrastructure:'GATE_INTERRUPTED',retainCheckout:true} : {conflict:item.address};
+      }
+      git(state.checkout,'commit','-m','Renumber migrations');
+    } else if (conflicted) {
       git(state.checkout, 'merge', '--abort');
       return {conflict: item.address};
     }
@@ -164,35 +190,27 @@ function tolerates(state, baseline, result) {
   return true;
 }
 export function candidate(state, repo, heads, root) {
-  const paths = repo.migrationPaths;
-  require(paths === undefined || Array.isArray(paths) && paths.every(value => {
-    const directory = typeof value === 'string' ? value.replace(/\/$/, '') : '';
-    return directory && !/[\\\0\r\n]/.test(value) &&
-      directory.split('/').every(part => part && !['.', '..', '.git'].includes(part));
-  }), 'migrationPaths must contain relative repository directories');
-  const prefixes = (paths || []).map(value => value.replace(/\/$/, '') + '/');
-  const included = [], deferred = [];
-  let migrationSelected = false;
-  for (const unit of branchUnits(heads)) {
-    const migration = prefixes.length > 0 && branchTips(state, unit).some(item => {
-      const added = git(state.checkout, 'diff', '--diff-filter=A', '--no-renames', '--name-only', '-z',
-        git(state.checkout, 'merge-base', state.base, item.head), item.head).split('\0').filter(Boolean);
-      return added.some(file => prefixes.some(prefix => file.startsWith(prefix)));
-    });
-    if (migration && migrationSelected) deferred.push(...unit.map(item => ({...item, reason:'MIGRATION_BATCH_LIMIT'})));
-    else { included.push(...unit); if (migration) migrationSelected = true; }
-  }
-  return {...checkedCandidate(state, repo, included, root), deferred};
+  require(repo.migrationRenumber === undefined || repo.id === 'finik-backend' &&
+    typeof repo.migrationRenumber === 'string' && repo.migrationRenumber.trim(),
+  'migrationRenumber requires a command on finik-backend');
+  return {...checkedCandidate(state, repo, heads, root), deferred:[]};
 }
 function checkedCandidate(state, repo, heads, root) {
   let accepted = [], failed = {};
+  merge(state, [], repo);
   for (const unit of branchUnits(heads)) {
-    const merged = merge(state, [...accepted, ...unit]);
-    if (merged.conflict) for (const item of unit) failed[item.address] = 'MERGE_CONFLICT';
+    const before = git(state.checkout,'rev-parse','HEAD');
+    const merged = merge(state, unit, repo, false);
+    if (merged.infrastructure) return {accepted:[],failed,pending:merged.infrastructure,checked:merged};
+    if (merged.conflict) {
+      git(state.checkout,'reset','--hard',before);
+      git(state.checkout,'clean','-fdx');
+      for (const item of unit) failed[item.address] = 'MERGE_CONFLICT';
+    }
     else accepted.push(...unit);
   }
   if (!accepted.length) return {accepted:[], failed, pending:'TASK_REJECTED'};
-  let checked = check(state, repo, accepted, root);
+  let checked = check(state, repo, accepted, root, true);
   const interrupted = result => ({accepted: [], failed, pending: result.infrastructure, checked: result});
   if (checked.infrastructure) return interrupted(checked);
   if (checked.passed) return {accepted, failed, checked};
