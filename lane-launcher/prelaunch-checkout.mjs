@@ -37,7 +37,7 @@ export function clearPreviousCheckout(run, dir, persist, announce) {
   const dotGit = path.join(checkout, '.git');
   need(fs.lstatSync(dotGit).isDirectory() && fs.realpathSync(dotGit) === dotGit,
     'The preexisting checkout has no private Git directory');
-  const metadata = laneGit(checkout, {metadataOnly: true}), head = metadata('rev-parse', '--verify', 'HEAD^{commit}');
+  const metadata = laneGit(checkout, {metadataOnly: true, allowInProgress: true}), head = metadata('rev-parse', '--verify', 'HEAD^{commit}');
   need(metadata('symbolic-ref', '-q', 'HEAD') === `refs/heads/ticket-${run.executionId}`,
     'The preexisting checkout has another branch');
   if (!prior.discardCheckout) need(prior.retained.head === head &&
@@ -56,7 +56,7 @@ export function clearPreviousCheckout(run, dir, persist, announce) {
       before.mtimeMs === after.mtimeMs && !exists(saved), 'The Git index lock changed');
     fs.renameSync(lock, saved);
   }
-  const git = laneGit(checkout);
+  const git = laneGit(checkout, {allowInProgress: true});
   need(git('rev-parse', '--verify', 'HEAD^{commit}') === head &&
     git('symbolic-ref', '-q', 'HEAD') === `refs/heads/ticket-${run.executionId}`, 'The checkout changed during lock inspection');
   const ref = 'refs/crew-recovery/prelaunch-' + randomUUID();

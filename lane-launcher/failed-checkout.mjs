@@ -52,7 +52,7 @@ export function saveRecovery(run, checkout, artifacts) {
   const existing = stat(patch);
   require(!existing || existing.isFile() && !existing.isSymbolicLink(), 'Recovery patch is not a plain file');
   require(!stat(failure) || stat(failure).isFile() && !stat(failure).isSymbolicLink(), 'Failure report is not a plain file');
-  const git = laneGit(checkout);
+  const git = laneGit(checkout, {allowInProgress: true});
   const recorded = fs.readFileSync(path.join(checkout, '.git/lane-base'), 'utf8').trim();
   require(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(recorded), 'Recovery base is invalid');
   const previous = existing && stat(failure) && fs.readFileSync(failure, 'utf8').match(/Recovery base: ([0-9a-f]{40}(?:[0-9a-f]{24})?)\b/g)?.at(-1)?.slice('Recovery base: '.length);
@@ -66,7 +66,7 @@ export function saveRecovery(run, checkout, artifacts) {
   const pending = patch + '.' + randomUUID() + '.tmp';
   try {
     const env = {...process.env, GIT_INDEX_FILE: path.join(temp, 'index')};
-    const index = laneGit(checkout, {env});
+    const index = laneGit(checkout, {allowInProgress: true, env});
     index('read-tree', base);
     index('add', '-A', '--', '.');
     require(!index('ls-files', '--stage', '-z').split('\0').some(row => row.startsWith('160000 ')),
@@ -80,7 +80,7 @@ export function saveRecovery(run, checkout, artifacts) {
     }
     const fd = fs.openSync(pending, 'wx', 0o600);
     try {
-      laneGit(checkout, {env, stdio: ['ignore', fd, 'pipe']})('diff', '--cached', '--binary', '--full-index',
+      laneGit(checkout, {allowInProgress: true, env, stdio: ['ignore', fd, 'pipe']})('diff', '--cached', '--binary', '--full-index',
         '--no-ext-diff', '--no-textconv', base, '--');
       fs.fsyncSync(fd);
     } finally { fs.closeSync(fd); }

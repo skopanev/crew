@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
 import {save} from '../runtime.mjs';
 import {configFrom} from '../launcher-config.mjs';
 import {prepareDiscardCheckout, removeEmptyDiscardCheckout, discardFailedCheckout} from '../failed-checkout.mjs';
-import {recordRetained, prepareReuse} from '../retained-checkout.mjs';
+import {recordRetained, prepareReuse, laneGit} from '../retained-checkout.mjs';
 import {claimTask, finishTask, contractDigest} from '../joppa.mjs';
 import {formatContexts, formatRecoveryNote, taskInput} from '../joppa-input.mjs';
 import {packageFixture} from '../test-support/launcher-joppa.fixture.mjs';
@@ -264,4 +265,43 @@ test('a failed removal frees the ticket path and preserves the remaining files',
   assert.equal(fs.readFileSync(path.join(f.run.discardCheckout.discardedPath, 'work.txt'), 'utf8'), 'implementation');
   assert.match(f.run.discardCheckout.error, /permission denied/);
   assert.ok(prepareDiscardCheckout({...f.run, discardCheckout: undefined}, () => {}));
+});
+
+
+test('a released repair exports conflict markers before disposal and frees the next checkout', async t => {
+  const f = await fixture(t);
+  laneCheckout(f.checkout, f.run.executionId);
+  f.run.recoveryBase = fs.readFileSync(path.join(f.checkout, '.git/lane-base'), 'utf8').trim();
+  git(f.checkout, 'checkout', '-qb', 'incoming', f.run.recoveryBase);
+  fs.writeFileSync(path.join(f.checkout, 'a.txt'), 'incoming\n');
+  git(f.checkout, 'commit', '-qam', 'incoming');
+  git(f.checkout, 'checkout', '-q', 'ticket-' + f.run.executionId);
+  const merged = spawnSync('git', ['-c', 'user.name=lane', '-c', 'user.email=lane@local', 'merge', '--no-commit', '--no-ff', 'incoming'],
+    {cwd: f.checkout, encoding: 'utf8'});
+  assert.equal(merged.status, 1, merged.stdout + merged.stderr);
+  const index = fs.readFileSync(path.join(f.checkout, '.git/index'));
+  const mergeHead = fs.readFileSync(path.join(f.checkout, '.git/MERGE_HEAD'));
+  const conflict = fs.readFileSync(path.join(f.checkout, 'a.txt'));
+  assert.match(conflict.toString(), /<<<<<<< HEAD/);
+  assert.throws(() => laneGit(f.checkout), /MERGE_HEAD/);
+  const restore = path.join(f.root, 'restore');
+  git(f.checkout, 'clone', '-q', '--no-hardlinks', f.checkout, restore);
+  git(restore, 'checkout', '-q', '--detach', f.run.recoveryBase);
+  f.run.releaseConfirmed = true;
+  f.run.result = {status: 'failed', code: 2, released: true, repairPending: true};
+  discardFailedCheckout(f.run, f.stateFile, line => {
+    if (line.includes('Recovery patch saved:')) {
+      assert.deepEqual(fs.readFileSync(path.join(f.checkout, '.git/index')), index);
+      assert.deepEqual(fs.readFileSync(path.join(f.checkout, '.git/MERGE_HEAD')), mergeHead);
+    }
+    f.announce(line);
+  });
+  assert.equal(f.run.discardCheckout.error, undefined);
+  assert.equal(f.run.discardCheckout.removed, true);
+  assert.equal(fs.existsSync(f.checkout), false);
+  const patch = path.join(f.run.runFolder, 'artifacts/recovery.patch');
+  git(restore, 'apply', '--binary', patch);
+  assert.deepEqual(fs.readFileSync(path.join(restore, 'a.txt')), conflict);
+  assert.ok(prepareDiscardCheckout({...f.run, discardCheckout: undefined}, () => {}));
+  assert.deepEqual(fs.readdirSync(f.checkout), []);
 });

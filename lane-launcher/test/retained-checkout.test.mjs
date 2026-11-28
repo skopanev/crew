@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import {recordRetained, retainedCheckout, retainedLine, prepareReuse} from '../retained-checkout.mjs';
+import {recordRetained, retainedCheckout, retainedLine, prepareReuse, laneGit, checkoutState} from '../retained-checkout.mjs';
 import {claimTask, finishTask} from '../joppa.mjs';
 import {packageFixture} from '../test-support/launcher-joppa.fixture.mjs';
 import {fakeDocker, git, laneCheckout, stoppedPgid, reuseFixture, ORIGIN} from '../test-support/retained-checkout.fixture.mjs';
@@ -197,4 +197,31 @@ test('a single-Task failure records the clean checkout and notes it in the Task 
   const note = f.run.blockRequest.operations[1].command;
   assert.equal(note.text, `CREW_FAILURE\nTask: task:t1\nRun: ${f.runId}\nReason: GATE_FAIL\n` +
     `${retainedLine(f.run.retained)}\nRequired check failed`);
+});
+
+
+test('in-progress Git state permits host recovery only and still forbids retained reuse', async t => {
+  const f = await reuseFixture(t);
+  const head = git(f.checkout, 'rev-parse', 'HEAD');
+  for (const name of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply']) {
+    const file = path.join(f.checkout, '.git', name);
+    if (name.startsWith('rebase-')) fs.mkdirSync(file);
+    else fs.writeFileSync(file, head + '\n');
+    assert.throws(() => laneGit(f.checkout), /checkout has/);
+    assert.throws(() => checkoutState(f.checkout, f.run.executionId), /checkout has/);
+    assert.equal(recordRetained(f.prior, f.artifacts), null);
+    assert.equal((await retainedCheckout(f.run, f.dir)).retained, undefined);
+    assert.equal(laneGit(f.checkout, {allowInProgress: true})('rev-parse', '--verify', 'HEAD^{commit}'), head);
+    fs.rmSync(file, {recursive: true});
+  }
+  for (const name of ['objects/info/alternates', 'commondir', 'config.worktree', 'index.lock']) {
+    const file = path.join(f.checkout, '.git', name);
+    fs.writeFileSync(file, '');
+    assert.throws(() => laneGit(f.checkout, {allowInProgress: true}), /checkout has/);
+    fs.unlinkSync(file);
+  }
+  git(f.checkout, 'config', 'filter.unsafe.clean', 'false');
+  assert.throws(() => laneGit(f.checkout, {allowInProgress: true}), /config sets/);
+  git(f.checkout, 'config', '--unset', 'filter.unsafe.clean');
+  assert.throws(() => laneGit(f.checkout, {allowInProgress: 'true'}), /must be a boolean/);
 });
