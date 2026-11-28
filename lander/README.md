@@ -119,6 +119,19 @@ The batch, the separate branch checks, the combinations and a target rebuild use
 Before the push, `gates.py verify` compares both receipts again from a digest-bound proof,
 and `land.sh` refuses unless the target still equals the baseline target. Tests do not run again for the proof.
 Lander records nothing as an accepted test result. Without `noNewRed`, a red baseline stays `BASELINE_RED`.
+Failure attribution reads paths and simple quoted SQL identifiers from failed native blocks and failed JUnit cases.
+It matches missing SQL objects against changed SQL and database schema source files in each pinned Task head.
+A schema source must be under a `db` or `database` directory. HTTP route schemas are excluded.
+Missing columns need `of relation` context and a matching CREATE TABLE, ALTER TABLE, or CREATE INDEX statement.
+A column name alone cannot identify a branch.
+Function errors use PostgreSQL `name(argument_types)` syntax. Only literal simple type signatures supply function matches.
+Complex signatures keep ordinary checks. PostgreSQL notices that end with `, skipping` do not supply SQL evidence.
+Quoted SQL identifiers and qualified names match as the same name. Identifier prefixes do not match.
+Unchanged files, deleted files, symlinks, passing cases, and skipped cases do not supply SQL content evidence.
+The existing path rule stays active. Lander combines both evidence sources.
+It stops before baseline checks only when their matches identify one branch unit.
+Several matching branch units keep the normal baseline and separate branch checks.
+
 For a green baseline, Lander checks branches separately and then checks their combinations.
 The first `BRANCH_GATE_FAIL` or `INTERACTION_*` stops the run with `TASK_REJECTED`.
 No branch lands in that run.

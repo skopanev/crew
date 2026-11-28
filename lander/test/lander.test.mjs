@@ -647,3 +647,104 @@ test('branch classification uses the descendant tip when it removes an older add
   assert.deepEqual(result.deferred.map(item=>item.address),['task:bad']);
   assert.equal(fs.existsSync(path.join(f.state.checkout,'packages/db/migrations/0890_one.sql')),false);
 });
+
+
+test('the missing client card relation identifies its migration branch before baseline checks',t=>{
+  const gate=`if [ -e packages/db/indexes/0215_client_card_name_variants_client_confirmed_idx.sql ]; then
+    printf '%s\n' '✖ failing tests:' 'test at packages/assets/src/admin-network-fees.itest.ts:249:3' '  Error [PostgresError]: relation "compliance.client_card_name_variants" does not exist'
+    printf '<testsuite><testcase name="initializes each rail" file="packages/assets/src/admin-network-fees.itest.ts"><failure>relation &quot;compliance.client_card_name_variants&quot; does not exist</failure></testcase></testsuite>' > "$CREW_TEST_REPORT_DIR/results.xml"
+    exit 1
+  fi
+  printf '<testsuite><testcase name="initializes each rail"/></testsuite>' > "$CREW_TEST_REPORT_DIR/results.xml"`;
+  const f=fixture(t,gate);f.repo.testReport={path:'results.xml',format:'junit',identity:'{name}'};
+  git(f.seed,'checkout','task-one');
+  const files=['packages/db/migrations/0890_client_card_name_variants.sql',
+    'packages/db/indexes/0215_client_card_name_variants_client_confirmed_idx.sql'];
+  const contents=['CREATE TABLE "compliance"."client_card_name_variants" (client_id text);\n',
+    'CREATE INDEX client_confirmed_idx ON compliance.client_card_name_variants (client_id);\n'];
+  for(let i=0;i<files.length;i++) {
+    fs.mkdirSync(path.dirname(path.join(f.seed,files[i])),{recursive:true});fs.writeFileSync(path.join(f.seed,files[i]),contents[i]);
+  }
+  git(f.seed,'add','.');git(f.seed,'commit','-m','Add the client card name variants table and index');
+  git(f.seed,'push','origin','HEAD');f.heads.one=git(f.seed,'rev-parse','HEAD');
+  const result=candidate(f.state,f.repo,f.pins(['two','one','bad']),f.root);
+  assert.equal(result.pending,'TASK_REJECTED');assert.deepEqual(result.failed,{'task:one':'BRANCH_GATE_FAIL'});
+  assert.equal(f.calls(),1);
+  assert.deepEqual(result.attribution.references,[{kind:'relation',name:'compliance.client_card_name_variants'}]);
+  assert.deepEqual(result.attribution.matches.map(item=>item.address),['task:one']);
+  assert.deepEqual(result.attribution.matches[0].files,[...files].sort());
+});
+
+
+function addRelationSource(f,name,file='packages/db/schema/'+name+'.sql') {
+  git(f.seed,'checkout','task-'+name);fs.mkdirSync(path.dirname(path.join(f.seed,file)),{recursive:true});
+  fs.writeFileSync(path.join(f.seed,file),'CREATE TABLE "compliance"."client_card_name_variants" (id text);\n');
+  git(f.seed,'add','.');git(f.seed,'commit','-m','Add relation source');git(f.seed,'push','origin','HEAD');
+  f.heads[name]=git(f.seed,'rev-parse','HEAD');
+}
+const missingRelationGate=`printf '%s\n' '✖ failing tests:' '  Error [PostgresError]: relation "compliance.client_card_name_variants" does not exist'
+  printf '<testsuite><testcase name="missing relation"><failure>relation &quot;compliance.client_card_name_variants&quot; does not exist</failure></testcase></testsuite>' > "$CREW_TEST_REPORT_DIR/results.xml"
+  exit 1`;
+
+test('several matching SQL branches preserve the baseline path instead of assigning a unique culprit',t=>{
+  const f=fixture(t,missingRelationGate);f.repo.testReport={path:'results.xml',format:'junit',identity:'{name}'};
+  addRelationSource(f,'one');addRelationSource(f,'two');
+  const result=candidate(f.state,f.repo,f.pins(['one','two']),f.root);
+  assert.equal(result.pending,'BASELINE_RED');assert.deepEqual(result.failed,{});assert.equal(f.calls(),2);
+  const evidence=JSON.parse(fs.readFileSync(path.join(f.root,'checks/1/artifacts/failure-attribution.json')));
+  assert.deepEqual(evidence.matches.map(item=>item.address),['task:one','task:two']);
+});
+
+test('a matching SQL branch marks every Task in that branch unit',t=>{
+  const f=fixture(t,'if [ -e packages/db/schema/one.sql ]; then '+missingRelationGate+'; fi');
+  f.repo.testReport={path:'results.xml',format:'junit',identity:'{name}'};addRelationSource(f,'one');
+  const pins=f.pins(['one','two']);
+  const result=candidate(f.state,f.repo,[pins[0],{...pins[0],address:'task:shared'},pins[1]],f.root);
+  assert.equal(result.pending,'TASK_REJECTED');assert.equal(f.calls(),1);
+  assert.deepEqual(result.failed,{'task:one':'BRANCH_GATE_FAIL','task:shared':'BRANCH_GATE_FAIL'});
+});
+
+test('an unchanged SQL source cannot attribute the target failure to an unrelated Task',t=>{
+  const f=fixture(t,missingRelationGate);f.repo.testReport={path:'results.xml',format:'junit',identity:'{name}'};
+  git(f.seed,'checkout','main');const file=path.join(f.seed,'packages/db/schema/existing.sql');
+  fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,'CREATE TABLE compliance.client_card_name_variants (id text);\n');
+  git(f.seed,'add','.');git(f.seed,'commit','-m','Existing relation source');git(f.seed,'push','origin','main');
+  f.state.base=targetHead(f.state);
+  const result=candidate(f.state,f.repo,f.pins(['one','two']),f.root);
+  assert.equal(result.pending,'BASELINE_RED');assert.deepEqual(result.failed,{});assert.equal(f.calls(),2);
+  const evidence=JSON.parse(fs.readFileSync(path.join(f.root,'checks/1/artifacts/failure-attribution.json')));
+  assert.deepEqual(evidence.matches,[]);
+});
+
+test('SQL evidence combines with path evidence without overriding another matching branch',t=>{
+  const gate=missingRelationGate.replace('name="missing relation"','name="missing relation" file="two.txt"');
+  const f=fixture(t,gate);f.repo.testReport={path:'results.xml',format:'junit',identity:'{name}'};addRelationSource(f,'one');
+  const result=candidate(f.state,f.repo,f.pins(['one','two']),f.root);
+  assert.equal(result.pending,'BASELINE_RED');assert.deepEqual(result.failed,{});assert.equal(f.calls(),2);
+  const evidence=JSON.parse(fs.readFileSync(path.join(f.root,'checks/1/artifacts/failure-attribution.json')));
+  assert.deepEqual(evidence.matches.map(item=>item.address),['task:one','task:two']);
+  assert.deepEqual(evidence.matches[1].files,['two.txt']);
+});
+
+
+for(const innocent of ['migration','HTTP schema'])test('a missing postings column cannot blame an innocent '+innocent,t=>{
+  const gate=`if [ -e packages/ledger/src/q.ts ]; then
+    printf '%s\n' '✖ failing tests:' 'PostgresError: column "status" of relation "postings" does not exist'
+    printf '<testsuite><testcase name="read postings"><failure>column &quot;status&quot; of relation &quot;postings&quot; does not exist</failure></testcase></testsuite>' > "$CREW_TEST_REPORT_DIR/results.xml"
+    exit 1
+  fi
+  printf '<testsuite><testcase name="read postings"/></testsuite>' > "$CREW_TEST_REPORT_DIR/results.xml"`;
+  const f=fixture(t,gate);f.repo.testReport={path:'results.xml',format:'junit',identity:'{name}'};
+  git(f.seed,'checkout','task-one');
+  const file=innocent==='migration'?'packages/db/migrations/0891_audit.sql':'apps/admin-api/src/routes/x/schemas.ts';
+  fs.mkdirSync(path.dirname(path.join(f.seed,file)),{recursive:true});
+  fs.writeFileSync(path.join(f.seed,file),innocent==='migration'?'CREATE TABLE compliance.audit (id uuid, status text);\n':'export const status = "status";\n');
+  git(f.seed,'add','.');git(f.seed,'commit','-m','Unrelated status field');git(f.seed,'push','origin','HEAD');f.heads.one=git(f.seed,'rev-parse','HEAD');
+  git(f.seed,'checkout','task-two');const query=path.join(f.seed,'packages/ledger/src/q.ts');
+  fs.mkdirSync(path.dirname(query),{recursive:true});fs.writeFileSync(query,'export const query = "select status from postings";\n');
+  git(f.seed,'add','.');git(f.seed,'commit','-m','Invalid postings query');git(f.seed,'push','origin','HEAD');f.heads.two=git(f.seed,'rev-parse','HEAD');
+  const result=candidate(f.state,f.repo,f.pins(['one','two']),f.root);
+  assert.deepEqual(result.failed,{'task:two':'BRANCH_GATE_FAIL'});assert.equal(f.calls(),4);
+  const attribution=JSON.parse(fs.readFileSync(path.join(f.root,'checks/1/artifacts/failure-attribution.json')));
+  assert.deepEqual(attribution.matches,[]);
+});

@@ -1,0 +1,6 @@
+✖ failing tests:
+
+
+test at packages/assets/src/admin-network-fees.itest.ts:249:3
+✖ [9zfqfmyj] initializes each rail without changing its provider fee or flags (31980.187219ms)
+  Error [PostgresError]: relation "compliance.client_card_name_variants" does not exist

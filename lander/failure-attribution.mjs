@@ -1,5 +1,5 @@
-// Read repository paths only from failed native test evidence.
-export function failurePaths(nativeLog, junit, knownPaths) {
+// Read paths and SQL identifiers from failed native test evidence.
+export function failureEvidence(nativeLog, junit, knownPaths) {
   const failed = [];
   let active = false;
   for (const raw of nativeLog.replace(/\x1b\[[0-9;]*m/g, '').split('\n')) {
@@ -24,5 +24,72 @@ export function failurePaths(nativeLog, junit, knownPaths) {
       if (knownPaths.has(file)) { paths.add(file); break; }
     }
   }
-  return [...paths].sort();
+  const references = new Map();
+  const decoded = text.replace(/\\+"/g, '"');
+  const add = reference => references.set(JSON.stringify(reference), reference);
+  for (const match of decoded.matchAll(/\brelation\s+"([A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*){0,2})"\s+does not exist\b(?!\s*,\s*skipping\b)/gi)) {
+    if (/\b(?:of|for)\s+$/i.test(decoded.slice(Math.max(0, match.index - 16), match.index))) continue;
+    add({kind:'relation', name:match[1]});
+  }
+  // A column name alone cannot identify its table or a responsible branch.
+  for (const match of decoded.matchAll(/\bcolumn\s+"([A-Za-z_][A-Za-z0-9_$]*)"\s+of\s+relation\s+"([A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*){0,2})"\s+does not exist\b(?!\s*,\s*skipping\b)/gi)) {
+    add({kind:'column', name:match[1], relation:match[2]});
+  }
+  for (const match of normalizeIdentifiers(decoded).matchAll(/\bfunction\s+([A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*){0,2})\s*\(([^()\r\n]*)\)\s+does not exist\b(?!\s*,\s*skipping\b)/gi)) {
+    const args = match[2].trim() ? match[2].split(',').map(value => value.trim()) : [];
+    if (args.every(value => /^[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*){0,2}(?:\[\])?$/.test(value)))
+      add({kind:'function', name:match[1], arguments:args});
+  }
+  return {files:[...paths].sort(), references:[...references.values()].sort((a,b) =>
+    a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name) || JSON.stringify(a).localeCompare(JSON.stringify(b)))};
+}
+
+export function failurePaths(nativeLog, junit, knownPaths) {
+  return failureEvidence(nativeLog, junit, knownPaths).files;
+}
+
+const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const normalizeIdentifiers = source => source.replace(/"([A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)*)"|'(?:''|[^'])*'|[A-Za-z_][A-Za-z0-9_$]*/g,
+  (token, quoted) => quoted ?? (token.startsWith("'") ? token : token.toLowerCase()))
+  .replace(/\s*\.\s*/g, '.');
+const identifier = name => '(?:^|[^A-Za-z0-9_$' + (name.includes('.') ? '.' : '') + '])' + escape(name);
+const contains = (source, name) => new RegExp(identifier(name) + '(?![A-Za-z0-9_$' + (name.includes('.') ? '.' : '') + '])').test(source);
+
+// Bind a column to its table in one simple DDL statement. Other SQL forms keep ordinary gate checks.
+function columnScope(source, {name, relation}) {
+  if (!relation) return false;
+  const table = (relation.includes('.') ? '' : '(?:[A-Za-z_][A-Za-z0-9_$]*\\.){0,2}') + escape(relation) + '(?![A-Za-z0-9_$.])';
+  const sql = source.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'/g, ' ');
+  return sql.split(';').some(statement => {
+    const create = new RegExp('\\bcreate\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?' + table + '\\s*\\(([\\s\\S]*)').exec(statement);
+    if (create && new RegExp('(?:^|,)\\s*' + escape(name) + '\\s+[A-Za-z_]').test(create[1])) return true;
+    const alter = new RegExp('\\balter\\s+table\\s+(?:if\\s+exists\\s+)?(?:only\\s+)?' + table + '\\s+([\\s\\S]*)').exec(statement);
+    if (alter && new RegExp('\\b(?:add|drop|alter|rename)\\s+(?:column\\s+)?(?:if\\s+(?:not\\s+)?exists\\s+)?' + escape(name) + '(?![A-Za-z0-9_$])').test(alter[1])) return true;
+    const index = new RegExp('\\bcreate\\s+(?:unique\\s+)?index\\b[\\s\\S]*?\\bon\\s+(?:only\\s+)?' + table + '\\s*\\(([\\s\\S]*)').exec(statement);
+    return Boolean(index && contains(index[1], name));
+  });
+}
+
+// Read only changed SQL or schema source files. Missing files cannot supply content evidence.
+export function referenceFiles(references, files, readFile) {
+  if (!references.length) return [];
+  const matches = [];
+  for (const file of files) {
+    if (/(?:^|\/)routes?\//i.test(file)) continue;
+    const schema = /(?:^|\/)(?:db|database)\//i.test(file) && /(?:^|[/.])schemas?(?:[/.])/i.test(file) && /\.(?:[cm]?[jt]sx?|json)$/i.test(file);
+    const sql = /\.sql$/i.test(file);
+    if (!sql && !schema) continue;
+    if (/\.(?:test|itest|spec)\.[cm]?[jt]sx?$/i.test(file)) continue;
+    const source = readFile(file);
+    if (typeof source !== 'string') continue;
+    const normalized = normalizeIdentifiers(source);
+    const found = references.filter(reference => {
+      if (reference.kind === 'column') return sql && columnScope(normalized, reference);
+      if (reference.kind === 'function') return Array.isArray(reference.arguments) &&
+        new RegExp(identifier(reference.name) + '\\s*\\(\\s*' + reference.arguments.map(escape).join('\\s*,\\s*') + '\\s*\\)').test(normalized);
+      return contains(normalized, reference.name);
+    });
+    if (found.length) matches.push({file, references:found});
+  }
+  return matches.sort((a,b) => a.file.localeCompare(b.file));
 }

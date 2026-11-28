@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {failurePaths} from './failure-attribution.mjs';
+import {failureEvidence, referenceFiles} from './failure-attribution.mjs';
 
 export const tooling = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const require = (ok, message) => { if (!ok) throw new Error(message); };
@@ -202,10 +202,19 @@ function checkedCandidate(state, repo, heads, root) {
       git(state.checkout, 'merge-base', state.base, item.head), item.head).split('\0').filter(Boolean)}));
     const known = new Set([...git(state.checkout, 'ls-files', '-z').split('\0').filter(Boolean), ...changes.flatMap(item => item.files)]);
     const evidence = name => fs.existsSync(path.join(folder,name)) ? fs.readFileSync(path.join(folder,name),'utf8') : '';
-    const files = failurePaths(evidence('native.log'), evidence(repo.testReport?.path || 'results.xml'), known);
-    const matches = changes.filter(item => item.files.some(file => files.includes(file)));
-    const attribution = {files, matches:matches.map(item => ({address:item.address, head:item.head,
-      files:item.files.filter(file => files.includes(file))}))};
+    const {files, references} = failureEvidence(evidence('native.log'), evidence(repo.testReport?.path || 'results.xml'), known);
+    const matches = changes.flatMap(item => {
+      const sources = referenceFiles(references, item.files, file => {
+        const entry = git(state.checkout, '--literal-pathspecs', 'ls-tree', item.head, '--', file);
+        if (!/^100(?:644|755) blob /.test(entry)) return null;
+        return git(state.checkout, 'show', item.head + ':' + file);
+      });
+      const matchedFiles = [...new Set([...item.files.filter(file => files.includes(file)), ...sources.map(item => item.file)])].sort();
+      const matchedReferences = [...new Map(sources.flatMap(item => item.references).map(item => [JSON.stringify(item), item])).values()];
+      return matchedFiles.length ? [{...item, matchedFiles, references:matchedReferences}] : [];
+    });
+    const attribution = {files, references, matches:matches.map(item => ({address:item.address, head:item.head,
+      files:item.matchedFiles, references:item.references}))};
     write(path.join(checked.attempt,'artifacts/failure-attribution.json'),attribution);
     const units = branchUnits(matches);
     if (units.length === 1) {
