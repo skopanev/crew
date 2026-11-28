@@ -5,15 +5,46 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 
 from common import read, write
 from stdio import group_alive
 from mcp import Joppa
 import flow_publication
 from flow_recovery import observe_release
+from joppa_reads import Maintenance
 
 STOP_SECONDS = 10
 RELEASE_SECONDS = 30
+# A Joppa deploy or outage can outlast one release attempt. A claim that waits for the release does not hold the panel.
+RELEASE_RETRY_DELAYS = (5, 15, 30, 60, 120, 180, 240, 300)
+
+
+def transient(error):
+    """Joppa is unreachable or in maintenance: the release can be sent again after a wait."""
+    if isinstance(error, (Maintenance, TimeoutError)):
+        return True
+    text = str(error)
+    return "transport failed" in text or "disconnected" in text or "timed out" in text
+
+
+def release_once(config, target, reason):
+    """One guarded release attempt. Receipt safety is re-checked inside on every attempt."""
+    def timeout(number, frame):
+        raise TimeoutError("Flow claim release exceeded its 30 s budget")
+    previous = signal.signal(signal.SIGALRM, timeout)
+    signal.alarm(RELEASE_SECONDS)
+    try:
+        api = Joppa(config["url"], config.get("token_file"), config.get("mcp_command"))
+        try:
+            if not observe_release(api, config, target):
+                flow_publication.fail(api, config, target, reason)
+        finally:
+            if api.stdio:
+                api.stdio.close()
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def release(config, folder, reason, stopped):
@@ -25,21 +56,20 @@ def release(config, folder, reason, stopped):
     try:
         if not stopped:
             raise ValueError("Medulla shutdown was not confirmed; claim retained")
-        def timeout(number, frame):
-            raise TimeoutError("Flow claim release exceeded its 30 s budget")
-        previous = signal.signal(signal.SIGALRM, timeout)
-        signal.alarm(RELEASE_SECONDS)
-        try:
-            api = Joppa(config["url"], config.get("token_file"), config.get("mcp_command"))
+        for attempt, delay in enumerate((0, *RELEASE_RETRY_DELAYS)):
+            if delay:
+                print(f"flow claim release waits {delay} s for Joppa to answer "
+                      f"({attempt} of {len(RELEASE_RETRY_DELAYS)})", file=sys.stderr)
+                time.sleep(delay)
             try:
-                if not observe_release(api, config, target):
-                    flow_publication.fail(api, config, target, reason)
-            finally:
-                if api.stdio:
-                    api.stdio.close()
-        finally:
-            signal.alarm(0)
-            signal.signal(signal.SIGALRM, previous)
+                release_once(config, target, reason)
+                return
+            except Exception as error:
+                # A refused or uncertain release never waits. Only an unreachable Joppa does.
+                if not transient(error) or attempt == len(RELEASE_RETRY_DELAYS):
+                    raise
+                write(result_file, {**prior, "status": "blocked", "reason": reason, "release_error": str(error),
+                      "claim_released": False, "release_pending": True, "acceptance_verified": False})
     except Exception as error:
         write(result_file, {**prior, "status": "blocked", "reason": reason, "release_error": str(error),
               "claim_released": False, "needs_recovery": True, "acceptance_verified": False})
