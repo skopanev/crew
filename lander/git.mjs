@@ -99,10 +99,10 @@ function prepare(state, repo, attempt, log) {
   if (!repo.preflight) return {passed: true};
   return runGate(state, repo, fs.mkdtempSync(path.join(attempt, 'setup-')), log, [repo.preflight]);
 }
-export function check(state, repo, heads, root, premerged = false) {
+export function check(state, repo, heads, root, premerged = false, fresh = false) {
   const key = JSON.stringify([state.base, heads.map(item => item.head)]);
   const cached = state.cache[key];
-  if (cached) {
+  if (cached && !fresh) {
     git(state.checkout, 'reset', '--hard', cached.commit);
     git(state.checkout, 'clean', '-fdx');
     if ((cached.passed || cached.tolerated) && repo.preflight) {
@@ -116,7 +116,8 @@ export function check(state, repo, heads, root, premerged = false) {
   if (merged.conflict) return {passed: false, ...merged};
   if (merged.infrastructure) return {passed:false, ...merged};
   const commit = git(state.checkout, 'rev-parse', 'HEAD');
-  const attempt = path.join(root, 'checks', String(Object.keys(state.cache).length + 1));
+  const attempt = fresh ? fs.mkdtempSync(path.join(root, 'checks', 'retry-')) :
+    path.join(root, 'checks', String(Object.keys(state.cache).length + 1));
   fs.mkdirSync(path.join(attempt, 'artifacts'), {recursive: true});
   const log = fs.openSync(path.join(attempt, 'output.log'), 'a');
   let result;
@@ -124,7 +125,7 @@ export function check(state, repo, heads, root, premerged = false) {
     const setup = prepare(state, repo, attempt, log);
     result = setup.passed ? runGate(state, repo, attempt, log, repo.gateCommands) : setup;
   } finally { fs.closeSync(log); }
-  result = {...result, commit, attempt};
+  result = {...result, commit, attempt, ...(fresh ? {retryOf:cached?.receipt} : {})};
   state.cache[key] = result;
   return result;
 }
@@ -244,6 +245,17 @@ function checkedCandidate(state, repo, heads, root) {
   const interrupted = result => ({accepted: [], failed, pending: result.infrastructure, checked: result});
   if (checked.infrastructure) return interrupted(checked);
   if (checked.passed) return {accepted, failed, checked};
+  if (repo.branchGateCommands && checked.receipt) {
+    const receipt = read(checked.receipt);
+    if (receipt.unchanged && receipt.test_report?.results?.some(row => row.outcome === 'fail')) {
+      // Retry the same accepted commit once. Keep its red receipt and require a fresh full receipt.
+      git(state.checkout, 'reset', '--hard', checked.commit);
+      git(state.checkout, 'clean', '-fdx');
+      checked = check(state, repo, accepted, root, true, true);
+      if (checked.infrastructure) return interrupted(checked);
+      if (checked.passed) return {accepted, failed, checked};
+    }
+  }
   if (checked.receipt && !repo.noNewRed && accepted.length > 1) {
     const folder = path.join(path.dirname(checked.receipt), 'test-report');
     const changes = accepted.map(item => ({...item, files:git(state.checkout, 'diff', '--name-only', '-z',
