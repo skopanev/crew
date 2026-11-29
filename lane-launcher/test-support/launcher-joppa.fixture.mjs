@@ -134,6 +134,17 @@ async function packageFixture(t, mode = 'success') {
         .filter(([key]) => key === 'address' || args.fields?.includes(key)))),
         ...(end < rows.length ? {next_cursor: String(end)} : {})};
       if (args.count) value = {total: rows.length};
+      if (args.group_by) {
+        const groups = new Map();
+        for (const row of rows) {
+          const fields = Object.fromEntries(args.group_by.map(key => [key,
+            key === 'kind' ? row.kind : key === 'status' ? row.status : row.data[key.replace(/^data\./, '')] ?? null]));
+          const key = JSON.stringify(fields);
+          if (!groups.has(key)) groups.set(key, {...fields, count: 0});
+          groups.get(key).count++;
+        }
+        value = {total: rows.length, groups: [...groups.values()]};
+      }
       if (args.cursor && batch.rejectCursorOnce) {
         delete batch.rejectCursorOnce;
         rejected = true; value = {error: 'object list changed, start again without cursor'};

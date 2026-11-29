@@ -57,7 +57,7 @@ test('legacy grouped flows count captured units without slots or an occupied bat
     'queue: 1 queued (group 1 landing / 1 queued)');
 });
 
-test('the live dashboard subtracts captured branch units while retaining slot admission', async t => {
+test('the live dashboard refreshes aggregate pending counts at full capacity without candidate reads', async t => {
   const f = await slotsFixture(t);
   f.write({...f.config, batch: {size: 3, by: 'data.repository', unit_field: 'data.delivery.branch'}});
   const run = f.start();
@@ -69,10 +69,13 @@ test('the live dashboard subtracts captured branch units while retaining slot ad
       input.items = pass.slot === 'A' ? [f.objects.get('ac:a1'), f.objects.get('ac:a3')] : [f.objects.get('ac:a2')];
       fs.writeFileSync(file + '.next', JSON.stringify(input)); fs.renameSync(file + '.next', file);
     }
-    await run.until(output => output.includes('queue: unknown queued (A 2 landing / unknown queued · B 1 landing / unknown'));
+    await run.until(output => output.includes('queue: 3 queued items (A 2 landing / 2 queued · B 1 landing / 1 queued)'));
+    const lists = f.calls.filter(call => call.name === 'joppa_objects' && call.args.limit).length;
     const next = structuredClone(f.objects.get('ac:a3')); next.address = 'ac:a4'; next.document.data.delivery.branch = 'next';
     f.objects.set(next.address, next);
-    await run.until(output => output.includes('queue: unknown queued (A 2 landing / unknown queued · B 1 landing / unknown'));
+    await run.until(output => output.includes('queue: 4 queued items (A 2 landing / 3 queued · B 1 landing / 1 queued)'));
+    assert.equal(f.calls.filter(call => call.name === 'joppa_objects' && call.args.limit).length, lists);
+    assert.ok(f.calls.some(call => call.name === 'joppa_objects' && call.args.group_by?.[0] === 'repository'));
     assert.equal(f.starts().length,2,'Full slots do not discover or advance a queue cursor');
     assert.equal(f.starts().length, 2, 'The display does not free an occupied slot');
   } finally { await run.stop(); }

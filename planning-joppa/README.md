@@ -36,7 +36,11 @@ Overlapping slots cannot start the same selected object twice.
 A batch counts complete branch units and retains its configured minimum, age, and producer checks.
 Selection reads complete branch membership before admission.
 Preparation reads the selected branch members again before its atomic claim.
-The queue display shows `unknown` when discovery does not cover the complete queue.
+Repository slot displays use `native-availability.availableCounts` to read one aggregate per tick.
+The query preserves the native queue filter, including unassigned items, dependencies, urgent tiers, and excluded tags.
+The display counts pending items. Batch selection still counts branch units and keeps its admission checks.
+Local claim recovery does not hide a valid server count. Failed aggregate reads still show `unknown`.
+Flows without slots retain the discovery-based queue display.
 
 ## Preparation
 

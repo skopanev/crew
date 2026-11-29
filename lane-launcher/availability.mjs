@@ -1,8 +1,7 @@
 // Display native candidates without running Task admission or repository checks.
-import path from 'node:path';
 import {api} from './joppa-common.mjs';
-import {readRun, runDirectories} from './runtime.mjs';
-import {availableCounts, availabilityLabel} from './native-availability.mjs';
+import {availabilityLabel} from './native-availability.mjs';
+import {taskQuery} from './task-filter.mjs';
 
 export async function dolberAvailability(config, signal, read = (tool, args) =>
   api(config, config.joppa.workers[0], tool, {workspace: config.workspace, ...args}, {signal})) {
@@ -12,12 +11,11 @@ export async function dolberAvailability(config, signal, read = (tool, args) =>
     const kinds = Object.keys(types || {}).filter(kind => types[kind].role === 'task');
     if (!kinds.length || !config.joppa.filter?.data?.stage || config.joppa.priorities?.length)
       return {text: '?', ms: performance.now() - started};
-    const active = runDirectories(config.stateDir).map(dir => readRun(path.join(dir, 'launch.json'))).filter(run => !run.result);
-    const known = active.every(run => run.claim && !run.releaseConfirmed && !run.completionRequest && !run.blockRequest);
-    const result = await availableCounts({workspace: config.workspace,
-      selection: {kind: kinds, ...config.joppa.filter}, exclude_tags: config.joppa.excludeTags}, null, signal,
-      known, args => read('joppa_objects', args));
-    return {...result, ms: performance.now() - started};
+    const args = {...taskQuery(config), workspace: config.workspace, kind: kinds, count: true};
+    delete args.fields; delete args.limit; delete args.order;
+    const result = await read('joppa_objects', args);
+    if (!Number.isSafeInteger(result.total) || result.total < 0) throw new Error('Invalid aggregate count');
+    return {text: String(result.total), reads: 1, ms: performance.now() - started};
   } catch { return {text: '?', ms: performance.now() - started}; }
 }
 

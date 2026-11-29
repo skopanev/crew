@@ -16,15 +16,15 @@ test('Dolber counts schema Task kinds with native filters, tag exclusions and no
   const read = async (tool, args) => {
     calls.push({tool, args});
     if (tool === 'joppa_tree') return {schema: {types: {work: {role: 'task'}, criterion: {role: 'ac'}}}};
-    return {total: 8, groups: [{tags: null, count: 3}, {tags: ['human'], count: 5}]};
+    return {total: 3};
   };
   assert.equal((await dolberAvailability(config, null, read)).text, '3');
   assert.deepEqual(calls, [{tool: 'joppa_tree', args: {}}, {tool: 'joppa_objects', args: {
     workspace: 'fixture', kind: ['work'], parent: 'project:one', depth: 5, data: {stage: 'working'},
-    assignee: '', group_by: ['tags']}}]);
+    assignee: '', blocked: false, data_none: {'delivery.state': ['pending'], tags: ['human']}, count: true}}]);
   const runs = path.join(root, 'runs', 'one'); fs.mkdirSync(runs, {recursive: true});
   fs.writeFileSync(path.join(runs, 'launch.json'), JSON.stringify({ticket: 'work:a'}));
-  assert.equal((await dolberAvailability(config, null, read)).text, '?');
+  assert.equal((await dolberAvailability(config, null, read)).text, '3', 'Local claim recovery does not hide the native count');
   fs.writeFileSync(path.join(runs, 'launch.json'), JSON.stringify({claim: {assignee: 'held'}}));
   assert.equal((await dolberAvailability(config, null, read)).text, '3');
   assert.equal((await dolberAvailability(config, null, async () => { throw Error('Unavailable'); })).text, '?');

@@ -98,7 +98,7 @@ export async function main(argv) {
     return [config.workflow ? path.basename(path.dirname(config.workflow)).toUpperCase() : 'PLANNING JOPPA',
       `workspace: ${config.workspace} · ${Math.max(pool.size, rows.filter(row => row.active).length)} running · concurrency ${concurrency}` +
         (config.workflow ? ` · ${availabilityLabel(state)}` : '') + ` · ${avgPace(rows)} · last 30 runs`,
-      ...(state.queue === undefined ? [] : [queueLabel(state.queue, state.occupied, landingQueue(rows, config, active), state.queueComplete).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, width)]),
+      ...(state.queue === undefined ? [] : [queueLabel(state.queue, state.occupied, landingQueue(rows, config, active), state.queueComplete, state.queueCounts).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, width)]),
       ...(flushes.length ? [('flush requested: ' + [...new Set(flushes.map(request => request.slot))].join(' · ')).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, width)] : []),
       '─'.repeat(width), ...table,
       ...(state.error ? [String(state.error).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, width)] : []),
@@ -153,14 +153,14 @@ export async function main(argv) {
           await pause();
           continue;
         }
-        if (config.workflow) state.available = undefined;
+        if (config.workflow) { state.available = undefined; state.queueCounts = undefined; }
         try {
           const rows = plannerRows(root, pool.current, Infinity, {...config, dispatcherId: owner});
           if (config.workflow) {
             selection = new AbortController();
-            const active = rows.filter(row => row.active);
-            state.available = (await availableCounts(config, tokenFile, selection.signal,
-              active.every(row => row.claimHeld) && active.length >= pool.size)).text;
+            const availability = await availableCounts(config, tokenFile, selection.signal);
+            state.available = availability.text;
+            if (hasSlots(config)) state.queueCounts = availability;
             selection = null;
             if (loaded.reloaded) state.skipped = undefined;
           }

@@ -24,8 +24,8 @@ export function validateTaskFilter(config) {
   }
 }
 
-// One server call returns urgent work or the first normal item in the configured scope.
-export async function taskCandidate(config, read, {limit = 1, cursor, page: fullPage = false} = {}) {
+// Selection and aggregate displays use the same native Task filter.
+export function taskQuery(config, {limit = 1} = {}) {
   const tags = [...new Set([...(config.joppa.excludeTags || []), ...(config.repairDelivery ? [config.repairDelivery.redTag] : [])])];
   const repositoryField = config.taskFields?.repository;
   const repositoryProjection = repositoryField?.startsWith('data:') ? ['data.' + repositoryField.slice(5).split('.')[0]] : ['data.body', 'data.contract'];
@@ -48,7 +48,12 @@ export async function taskCandidate(config, read, {limit = 1, cursor, page: full
       ...(query.tiers ?? [{}]).map(tier => ({...tier, data_none}))];
     delete query.data_none;
   }
-  const page = await read('joppa_objects', {...query, ...(cursor ? {cursor} : {})});
+  return query;
+}
+
+// One server call returns urgent work or the first normal item in the configured scope.
+export async function taskCandidate(config, read, {limit = 1, cursor, page: fullPage = false} = {}) {
+  const page = await read('joppa_objects', {...taskQuery(config, {limit}), ...(cursor ? {cursor} : {})});
   if (!Array.isArray(page?.items)) throw new Error('Task selection returned no items');
   return fullPage ? page : page.items;
 }

@@ -10,6 +10,7 @@ import {configuredSelection} from '../../planning-joppa/configured-selection.mjs
 import {normalizeSlots} from '../../planning-joppa/slots.mjs';
 import {setup} from '../test-support/launcher.fixture.mjs';
 import {packageFixture} from '../test-support/launcher-joppa.fixture.mjs';
+import {dolberAvailability} from '../availability.mjs';
 
 const native = f => ({...f.run.config, delivery: 'branch', urgent_tag: 'urgent',
   joppa: {...f.run.config.joppa, filter: {data: {stage: 'ready'}}, excludeTags: ['stuck']}});
@@ -37,6 +38,36 @@ test('the repair tier shares the normal Dolber query', async t => {
   const config={...native(f),repairDelivery:{redTag:'lander-red',redData:{hold:'LANDER_RED'}}};
   assert.equal((await nextTask(config)).candidate.id,task.address);
   assert.equal(f.calls.length,1);
+});
+
+test('Dolber aggregate count shares urgent, repair, pending delivery and repository filters with selection', async t => {
+  const f = await packageFixture(t);
+  for (let index = 1; index <= 2; index++) f.objects.get(`task:t${index}`).document.data.repository = 'app';
+  f.objects.get('task:t2').document.parent = 'ac:a1';
+  Object.assign(f.objects.get('task:t2').document.data,
+    {tags: ['lander-red'], hold: 'LANDER_RED', delivery: {state: 'pending', branch: 'repair'}});
+  for (const [id, data, blocked] of [
+    ['pending', {delivery: {state: 'pending'}}, false],
+    ['foreign', {repository: 'other', tags: ['urgent']}, false],
+    ['urgent', {tags: ['urgent']}, false],
+    ['blocked', {tags: ['urgent']}, true],
+  ]) {
+    const task = structuredClone(f.objects.get('task:t1'));
+    task.address = `task:${id}`; task.document.parent = 'ac:a2';
+    Object.assign(task.document.data, data); task.blocked = blocked;
+    f.objects.set(task.address, task); f.queue.push(task.address);
+  }
+  const config = {...native(f), taskFields: {repository: 'data:repository'},
+    joppa: {...native(f).joppa, filter: {parent: 'ac:a1', depth: 1, data: {stage: 'ready'}}},
+    repairDelivery: {redTag: 'lander-red', redData: {hold: 'LANDER_RED'}}};
+  const counted = await dolberAvailability(config);
+  assert.equal(counted.text, '3');
+  const aggregates = f.calls.filter(call => call.name === 'joppa_objects');
+  assert.equal(aggregates.length, 1);
+  assert.equal(aggregates[0].args.count, true);
+  assert.ok(!aggregates[0].args.fields && !aggregates[0].args.limit && !aggregates[0].args.address);
+  const selected = await nextTask(config, {freeSlots: 10});
+  assert.deepEqual(selected.candidates.map(row => row.id).sort(), ['task:t1', 'task:t2', 'task:urgent']);
 });
 
 test('planner selection defers admission, parent, child, and remote checks until preparation', async t => {

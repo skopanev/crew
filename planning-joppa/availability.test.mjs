@@ -41,6 +41,53 @@ test('tag groups exclude any configured tag and duplicate native queries share o
     assignee: '', group_by: ['tags']}]);
 });
 
+test('repository slots share one aggregate read and keep their native selection filters', async () => {
+  const config = normalizeSlots({workspace: 'fixture', workflow: '/path/workflow.yaml', urgent_tag: 'urgent',
+    selection: {kind: 'task', parent: 'domain:one', depth: 4, assignee: '', data: {delivery: {state: 'pending'}}},
+    exclude_tags: ['stuck'], slots: [{label: 'back', data: {repository: 'backend'}},
+      {label: 'app', data: {repository: 'app'}}, {label: 'infra', data: {repository: 'infra'}}]});
+  const before = structuredClone(config), calls = [];
+  const result = await availableCounts(config, null, null, false, async args => {
+    calls.push(args); return {total: 12, groups: [{repository: 'backend', count: 10}, {repository: 'app', count: 2}]};
+  });
+  assert.equal(result.text, ': back 10 · app 2 · infra 0');
+  assert.equal(result.reads, 1);
+  assert.equal(calls.length, 1);
+  assert.equal(result.total, 12);
+  assert.deepEqual(calls[0].group_by, ['repository']);
+  assert.deepEqual(calls[0].data, {delivery: {state: 'pending'}});
+  assert.deepEqual(calls[0].data_any, {repository: ['backend', 'app', 'infra']});
+  assert.deepEqual(calls[0].data_none, {tags: ['stuck']});
+  assert.equal(calls[0].assignee, '');
+  assert.equal(calls[0].blocked, undefined, 'Lander does not enable the planner dependency filter');
+  assert.equal(calls[0].tiers[1].parent, 'domain:one');
+  assert.ok(!calls[0].fields && !calls[0].limit && !calls[0].cursor && !calls[0].address);
+  assert.deepEqual(config, before);
+  const overlap = structuredClone(config);
+  overlap.inputs.push({...overlap.inputs[0], slot: 'same-back'});
+  const repeated = await availableCounts(overlap, null, null, true,
+    async () => ({total: 12, groups: [{repository: 'backend', count: 10}, {repository: 'app', count: 2}]}));
+  assert.equal(repeated.total, 12, 'Two labels for one repository do not inflate the total queue');
+});
+
+test('repository tag groups preserve exclusions and reject incomplete aggregates', async () => {
+  const config = normalizeSlots({workspace: 'fixture', workflow: '/path/workflow.yaml',
+    selection: {kind: 'task', data: {stage: 'pending'}}, exclude_tags: ['stuck'],
+    slots: [{label: 'A', data: {repository: 'alpha'}}, {label: 'B', data: {repository: 'beta'}}]});
+  const result = await availableCounts(config, null, null, true, async args => {
+    assert.deepEqual(args.group_by, ['repository', 'tags']);
+    return {total: 8, groups: [{repository: 'alpha', tags: [], count: 3},
+      {repository: 'alpha', tags: ['stuck'], count: 4}, {repository: 'beta', tags: null, count: 1}]};
+  });
+  assert.equal(result.text, ': A 3 · B 1');
+  for (const reply of [{total: 8, groups: []}, {total: 1, groups: [{repository: 'other', count: 1}]},
+    {total: 2, groups: [{repository: 'alpha', count: -2}]}]) {
+    const incomplete = await availableCounts(config, null, null, true, async () => reply);
+    assert.equal(incomplete.text, ': A ? · B ?');
+    assert.equal(incomplete.reads, 1);
+  }
+});
+
 test('failed or incomplete counts remain unknown and independent profiles still show their counts', async () => {
   const partial = await availableCounts({workspace: 'fixture', inputs: [
     {selection: {kind: 'work', data: {stage: 'repair'}, unsupported: true}},
@@ -65,7 +112,7 @@ test('failed or incomplete counts remain unknown and independent profiles still 
   });
   assert.equal(result.text, ': repair ? · plan 17');
   const unknown = await availableCounts({workspace: 'fixture', selection: {kind: 'work'}}, null, null, false, async () => ({total: 4}));
-  assert.equal(unknown.text, '?', 'An unconfirmed startup must not inflate the available count');
+  assert.equal(unknown.text, '4', 'The server count remains visible during local claim recovery');
   assert.equal(availabilityLabel({available: '0'}), 'available 0');
 });
 
@@ -81,10 +128,10 @@ test('the dashboard refreshes counts at full capacity and never counts claimed r
     const {slots, ...single} = f.config;
     f.write(single);
     await run.until(output => output.includes('available 2 · avg pace: ? · last 30 runs'));
-    const start = f.calls.filter(call => call.args.count).length;
+    const start = f.calls.filter(call => call.args.count || call.args.group_by).length;
     f.objects.get('ac:a3').document.data.stage = 'done';
     await run.until(output => output.includes('available 1 · avg pace: ? · last 30 runs'));
-    assert.ok(f.calls.filter(call => call.args.count).length > start);
+    assert.ok(f.calls.filter(call => call.args.count || call.args.group_by).length > start);
     assert.equal(f.starts().length, 1, 'Counting does not bypass the concurrency limit');
     assert.ok(f.calls.filter(call => call.args.count).every(call => call.name === 'joppa_objects' &&
       call.args.assignee === '' && call.args.cursor === undefined && call.args.limit === undefined));
