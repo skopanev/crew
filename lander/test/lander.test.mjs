@@ -38,7 +38,7 @@ test('hourly report counts branches once and separates target evidence from publ
   assert.equal(value.runs[0].publication_confirmed, true);
 });
 
-function fixture(t, gate = 'test ! -e bad.txt') {
+function fixture(t, gate = 'test ! -e bad.txt', names = ['one', 'two', 'bad']) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'crew-lander-git-')));
   t.after(() => fs.rmSync(root, {recursive: true, force: true}));
   const seed = path.join(root, 'seed'), origin = path.join(root, 'remote.git'), source = path.join(root, 'source');
@@ -49,7 +49,7 @@ function fixture(t, gate = 'test ! -e bad.txt') {
   fs.writeFileSync(path.join(seed, 'base.txt'), 'base\n'); git(seed, 'add', '.'); git(seed, 'commit', '-m', 'Base');
   git(seed, 'remote', 'add', 'origin', origin); git(seed, 'push', 'origin', 'main');
   const base = git(seed, 'rev-parse', 'HEAD'), heads = {};
-  for (const name of ['one', 'two', 'bad']) {
+  for (const name of names) {
     git(seed, 'checkout', '-b', 'task-' + name, base);
     fs.writeFileSync(path.join(seed, name + '.txt'), name + '\n'); git(seed, 'add', '.');
     git(seed, 'commit', '-m', name); git(seed, 'push', 'origin', 'HEAD'); heads[name] = git(seed, 'rev-parse', 'HEAD');
@@ -144,7 +144,7 @@ test('a unique failed file rejects the batch before the baseline or branch check
   assert.equal(f.calls(),1);
 });
 
-test('two matching Tasks use ordinary branch checks and stop at the first culprit', t => {
+test('two matching Tasks use prefix bisection and verify the isolated culprit', t => {
   const gate = `if [ -e bad.txt ]; then
     printf '<testsuite><testcase name="proof"><failure>one.txt bad.txt</failure></testcase></testsuite>' > "$CREW_TEST_REPORT_DIR/results.xml"
     exit 1
@@ -156,7 +156,7 @@ test('two matching Tasks use ordinary branch checks and stop at the first culpri
   assert.equal(result.pending,'TASK_REJECTED');
   assert.deepEqual(result.accepted,[]);
   assert.deepEqual(result.failed,{'task:bad':'BRANCH_GATE_FAIL'});
-  assert.equal(f.calls(),4);
+  assert.equal(f.calls(),5);
 });
 
 test('a culprit found by branch checks stops the entire batch immediately', t => {
@@ -206,7 +206,7 @@ test('a branch gate failure after a merge conflict still rejects the batch and k
   assert.equal(result.pending,'TASK_REJECTED');
   assert.deepEqual(result.accepted,[]);
   assert.deepEqual(result.failed,{'task:two':'MERGE_CONFLICT','task:bad':'BRANCH_GATE_FAIL'});
-  assert.equal(f.calls(),4);
+  assert.equal(f.calls(),5);
 });
 
 test('every selected head conflicts and no gate runs on the bare target',t=>{
@@ -267,6 +267,61 @@ test('two branches that pass alone report an interaction when they fail together
   assert.equal(result.pending,'TASK_REJECTED');
   assert.equal(result.checked.passed, false); assert.equal(f.calls(), 4);
 });
+
+test('bisection finds a failing tenth branch within seven full gates', t => {
+  const names = [...Array.from({length: 9}, (_, i) => 'good-' + i), 'bad'];
+  const f = fixture(t, 'test ! -e bad.txt', names);
+  const result = candidate(f.state, f.repo, f.pins(names), f.root);
+  assert.deepEqual(result.accepted, []);
+  assert.deepEqual(result.failed, {'task:bad': 'BRANCH_GATE_FAIL'});
+  assert.equal(result.pending, 'TASK_REJECTED');
+  assert.equal(result.checked.passed, false);
+  assert.ok(f.calls() <= 7, `full gate calls: ${f.calls()}`);
+});
+
+for (const position of ['early', 'late']) test(`bisection proves an ${position} interaction within seven full gates`, t => {
+  const other = Array.from({length: 8}, (_, i) => 'good-' + i);
+  const names = position === 'early' ? ['one', 'two', ...other] : ['one', ...other, 'two'];
+  const f = fixture(t, 'if [ -e one.txt ] && [ -e two.txt ]; then exit 1; fi', names);
+  const result = candidate(f.state, f.repo, f.pins(names), f.root);
+  assert.deepEqual(result.accepted, []);
+  assert.deepEqual(result.failed, {'task:two': 'INTERACTION_FAIL'});
+  assert.equal(result.pending, 'TASK_REJECTED');
+  assert.equal(result.checked.passed, false);
+  assert.equal(git(f.state.checkout, 'rev-parse', 'HEAD'), result.checked.commit);
+  assert.ok(f.calls() <= 7, `full gate calls: ${f.calls()}`);
+});
+
+test('bisection proves a green-to-red boundary even when earlier prefixes are not monotonic', t => {
+  const names = ['one', 'two', ...Array.from({length: 6}, (_, i) => 'good-' + i), 'start', 'end'];
+  const gate = 'if [ -e one.txt ] && [ ! -e two.txt ]; then exit 1; fi; if [ -e start.txt ] && [ -e end.txt ]; then exit 1; fi';
+  const f = fixture(t, gate, names);
+  const result = candidate(f.state, f.repo, f.pins(names), f.root);
+  assert.deepEqual(result.accepted, []);
+  assert.deepEqual(result.failed, {'task:end': 'INTERACTION_FAIL'});
+  assert.equal(result.pending, 'TASK_REJECTED');
+  assert.equal(git(f.state.checkout, 'rev-parse', 'HEAD'), result.checked.commit);
+  assert.ok(f.calls() <= 7, `full gate calls: ${f.calls()}`);
+});
+
+test('bisection keeps every Task of a failing delivery branch in one unit', t => {
+  const names = [...Array.from({length: 4}, (_, i) => 'good-' + i), 'bad'];
+  const f = fixture(t, 'test ! -e bad.txt', names), pins = f.pins(names);
+  pins.push({...pins.at(-1), address: 'task:bad-second'}, {...pins.at(-1), address: 'task:bad-third'});
+  const result = candidate(f.state, f.repo, pins, f.root);
+  assert.deepEqual(result.accepted, []);
+  assert.deepEqual(result.failed, {'task:bad': 'BRANCH_GATE_FAIL', 'task:bad-second': 'BRANCH_GATE_FAIL', 'task:bad-third': 'BRANCH_GATE_FAIL'});
+  assert.ok(f.calls() <= 6, `full gate calls: ${f.calls()}`);
+});
+
+test('bisection stops on an interrupted midpoint without blaming a Task', t => {
+  const names = [...Array.from({length: 9}, (_, i) => 'good-' + i), 'bad'];
+  const f = fixture(t, 'if [ -e bad.txt ]; then exit 1; fi; if [ -e good-4.txt ]; then exit 124; fi', names);
+  const result = candidate(f.state, f.repo, f.pins(names), f.root);
+  assert.deepEqual(result.accepted, []); assert.deepEqual(result.failed, {});
+  assert.equal(result.pending, 'GATE_TIMEOUT');
+  assert.equal(f.calls(), 3);
+});
 test('a moved branch is not replaced with an unchecked head', t => {
   const f = fixture(t);
   git(f.seed, 'checkout', 'task-one'); fs.appendFileSync(path.join(f.seed, 'one.txt'), 'new\n');
@@ -281,6 +336,19 @@ const JUNIT = `r="$CREW_TEST_REPORT_DIR/r.xml"; { echo '<testsuite name="s">';
   if [ -e bad.txt ]; then echo '<testcase classname="c" name="core"><failure message="new"/></testcase>';
   elif [ -e one.txt ]; then echo '<testcase classname="c" name="core"><skipped/></testcase>';
   else echo '<testcase classname="c" name="core"/>'; fi; echo '</testsuite>'; } > "$r"; grep -q '<failure' "$r" && exit 1; exit 0`;
+
+test('bisection uses the existing no-new-red comparison on every prefix and singleton', t => {
+  const names = [...Array.from({length: 9}, (_, i) => 'good-' + i), 'bad'];
+  const f = fixture(t, JUNIT, names);
+  Object.assign(f.repo, {noNewRed: {testCommand: f.repo.gateCommands[0]},
+    testReport: {path: 'r.xml', format: 'junit', identity: '{classname}.{name}'}});
+  const result = candidate(f.state, f.repo, f.pins(names), f.root);
+  assert.deepEqual(result.accepted, []);
+  assert.deepEqual(result.failed, {'task:bad': 'BRANCH_GATE_FAIL'});
+  assert.equal(result.pending, 'TASK_REJECTED');
+  assert.ok(f.calls() <= 7, `full gate calls: ${f.calls()}`);
+});
+
 function redTarget(t, gate = JUNIT) {
   const f = fixture(t, gate);
   Object.assign(f.repo, {noNewRed: {testCommand: f.repo.gateCommands[0]},
