@@ -7,6 +7,8 @@ import {contextAdmission} from './context-admission.mjs';
 import {api} from '../lane-launcher/joppa-common.mjs';
 import {admissionAllowed} from './configured-admission.mjs';
 import {batchField} from './flow-batch.mjs';
+import {nativeChildFilter, excludesChild} from './child-filter.mjs';
+import {selectionPages} from './urgent.mjs';
 
 export async function configuredSelection({config, root, tokenFile, signal, rows, pool, detached, concurrency, attempted, cooldowns}) {
   const used = new Set(rows.map(row => row.flushRequest?.id).filter(Boolean));
@@ -50,6 +52,12 @@ export async function configuredSelection({config, root, tokenFile, signal, rows
     };
     const allow=async row=>{
       if(busy(row.address)||candidates.some(candidate=>candidate.address===row.address)||skipRetry(row))return true;
+      for(const filter of [profile.exclude_children ?? []].flat()){
+        const {nativeFilter,exceptTag,fields}=nativeChildFilter(filter);
+        for await(const page of selectionPages(selectedRead,{...nativeFilter,parent:row.address,depth:1,fields,limit:25})){
+          if(page.items.some(child=>excludesChild(child,row.address,exceptTag)))return true;
+        }
+      }
       if(await conflicts(row,profile,selectedRead))return true;
       if(profile.admission_module){
         stats.checked=(stats.checked || 0)+1;

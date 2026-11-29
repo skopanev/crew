@@ -201,6 +201,8 @@ def load(api, config, address):
             "selected object data differs from the configured filter")
     require(not any(tag in (selected["document"]["data"].get("tags") or []) for tag in config.get("exclude_tags", [])),
             "selected object has an excluded tag")
+    if config.get("exclude_children") is not None and children(api, config, selected, config["exclude_children"], excluding=True):
+        return {"workspace": workspace, "selected": selected, "skip_reason": "selected object has excluded children"}
     batch = flow_batch.settings(config)
     anchor = {**selected, "revision": selected["current_revision"], "parent": selected["document"].get("parent")}
     if not admitted_rows(config, [anchor]):
@@ -250,8 +252,6 @@ def load(api, config, address):
         row = next((item for item in candidates if item.get("address") == address), None) if batch else \
               next((item for item in rows if item.get("address") == address), None)
     require(row and row.get("revision") == selected["current_revision"], "selected object no longer matches the configured filter")
-    if config.get("exclude_children") is not None:
-        require(not children(api, config, selected, config["exclude_children"], excluding=True), "selected object has excluded children")
     help = api.call("joppa_help", {"workspace": workspace, "op": "save_object"})
     refs = {}
     for field in config.get("references", []):
@@ -289,8 +289,8 @@ def load(api, config, address):
                 break
             excluded_units = {flow_batch.field(candidate, batch['unit_field']) for candidate in candidates
                               if candidate['address'] in excluded} if batch.get('unit_field') else set()
-            require(not batch.get('unit_field') or flow_batch.field(selected, batch['unit_field']) not in excluded_units,
-                    'selected unit has excluded children')
+            if batch.get('unit_field') and flow_batch.field(selected, batch['unit_field']) in excluded_units:
+                return {"workspace": workspace, "selected": selected, "skip_reason": "selected unit has excluded children"}
             candidates = [candidate for candidate in candidates if candidate["address"] not in excluded and
                           (not batch.get('unit_field') or flow_batch.field(candidate, batch['unit_field']) not in excluded_units)]
         items = []

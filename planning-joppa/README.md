@@ -25,6 +25,8 @@ Each pass starts without a cursor. Rejected or reserved rows do not consume free
 A changed snapshot restarts paging within the same pass.
 A full pool does not discover candidates.
 Configured admission runs before a candidate consumes capacity.
+`configured-selection.configuredSelection` also checks the configured direct child filters through native lists.
+It skips an excluded object on every pass and can select it after its children change, without a parent revision change.
 Other configured context checks still run during preparation.
 
 `urgent.normalizeUrgent` combines compatible Writer stages into one native query.
@@ -41,6 +43,7 @@ The queue display shows `unknown` when discovery does not cover the complete que
 `flow_context.load` reads and validates the selected item and its configured context.
 It applies `admission_module`, `exclude_children`, references, and related context before the claim.
 `flow_stages.prepare` records `ADMISSION_SKIP` when admission refuses the selected item.
+It uses the same result when excluded children appear before preparation.
 It emits `SKIPPED` without a claim, model call, or failure escalation.
 The operator workflow must route `SKIPPED` to `__exit_ok__`.
 The next tick can select another item.

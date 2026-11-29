@@ -160,3 +160,49 @@ test('configured selection uses one reader per pass without implicit candidate d
   assert.equal(seen.length,4);assert.equal(seen[2],seen[3]);assert.notEqual(seen[0],seen[2]);
   assert.equal(f.calls.length,4);
 });
+
+test('excluded children prevent repeat selection and become eligible when only the child changes', async t => {
+  const f = await fixture(t);
+  f.queue.push('task:t1');
+  f.objects.get('task:t1').document.data.stage = 'to_implement';
+  const config = {...f.config, retry:'always', exclude_children:{kind:'task',data:{stage:'to_implement'}}};
+  const select = () => configuredSelection({config,root:f.root,tokenFile:config.token_file,rows:[],
+    pool:{size:0,active:new Map(),owns:()=>false},detached:false,concurrency:1,
+    attempted:new Set(),cooldowns:new Map()});
+  for (let tick = 0; tick < 3; tick++) {
+    const result = await select();
+    assert.equal(result.next.address,'ac:a2');
+    assert.equal(result.filtered,1);
+  }
+  assert.equal(f.objects.get('ac:a1').current_revision,3);
+  assert.ok(f.calls.some(call=>call.args.parent==='ac:a1'&&call.args.depth===1));
+  assert.ok(f.calls.every(call=>call.name==='joppa_objects'&&!call.args.address));
+  f.objects.get('task:t1').document.data.stage='done';
+  assert.equal((await select()).next.address,'ac:a1','A child change does not need a parent revision change');
+});
+
+test('child filters page past pending exceptions and do not inherit a repository slot filter', async t => {
+  const f = await fixture(t);
+  Object.assign(f.objects.get('ac:a1').document.data,{repository:'alpha'});
+  Object.assign(f.objects.get('ac:a2').document.data,{repository:'beta'});
+  for(let index=0;index<26;index++){
+    const address=`task:child-${index}`,node=structuredClone(f.objects.get('task:t1'));
+    node.address=address;
+    node.document.data={stage:'to_review',tags:['lander-red'],delivery:{state:'pending'}};
+    if(index===25)node.document.data.assignee='working-lane';
+    f.objects.set(address,node);f.queue.push(address);
+  }
+  const config={...f.config,inputs:[{slot:'A',selection:{kind:'ac',data:{repository:'alpha'}}},
+    {slot:'B',selection:{kind:'ac',data:{repository:'beta'}}}],exclude_children:[
+      {kind:'task',data:{stage:'to_implement'}},
+      {kind:'task',data:{stage:'to_review'},except_pending_tag:'lander-red'}]};
+  const select=()=>configuredSelection({config,root:f.root,tokenFile:config.token_file,rows:[],
+    pool:{size:0,active:new Map(),owns:()=>false},detached:false,concurrency:2,
+    attempted:new Set(),cooldowns:new Map()});
+  assert.deepEqual((await select()).candidates.map(row=>row.address),['ac:a2']);
+  const children=f.calls.filter(call=>call.args.parent==='ac:a1');
+  assert.ok(children.some(call=>call.args.cursor==='25'));
+  assert.ok(children.every(call=>!call.args.data_any?.repository&&!call.args.data?.repository));
+  delete f.objects.get('task:child-25').document.data.assignee;
+  assert.deepEqual((await select()).candidates.map(row=>row.address),['ac:a1','ac:a2']);
+});
