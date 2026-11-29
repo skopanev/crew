@@ -88,6 +88,24 @@ test('repository tag groups preserve exclusions and reject incomplete aggregates
   }
 });
 
+test('combined repository counts intersect the existing data_any repository scope', async () => {
+  const config = normalizeSlots({workspace: 'fixture', workflow: '/path/workflow.yaml', urgent_tag: 'urgent',
+    selection: {kind: 'task', data: {stage: 'pending'}, data_any: {repository: ['backend']}},
+    slots: [{label: 'back', data: {repository: 'backend'}}, {label: 'app', data: {repository: 'app'}}]});
+  const before = structuredClone(config), calls = [];
+  const result = await availableCounts(config, null, null, true, async args => {
+    calls.push(args);
+    assert.deepEqual(args.data_any.repository, ['backend']);
+    const rows = [{repository: 'backend', count: 3}, {repository: 'app', count: 7}]
+      .filter(row => args.data_any.repository.includes(row.repository));
+    return {total: rows.reduce((sum, row) => sum + row.count, 0), groups: rows};
+  });
+  assert.equal(result.text, ': back 3 · app 0');
+  assert.equal(result.total, 3);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(config, before);
+});
+
 test('failed or incomplete counts remain unknown and independent profiles still show their counts', async () => {
   const partial = await availableCounts({workspace: 'fixture', inputs: [
     {selection: {kind: 'work', data: {stage: 'repair'}, unsupported: true}},

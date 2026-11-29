@@ -35,7 +35,8 @@ export async function availableCounts(config, tokenFile, signal, _claimsKnown = 
       if (groupedRepositories) {
         args.data = {...args.data};
         delete args.data.repository;
-        args.data_any = {...args.data_any, repository: [...new Set(repositories)]};
+        const allowed = args.data_any?.repository;
+        args.data_any = {...args.data_any, repository: [...new Set(repositories)].filter(repo => !allowed || allowed.includes(repo))};
         args.group_by = ['repository', ...(args.group_by || [])];
         delete args.count;
       }
