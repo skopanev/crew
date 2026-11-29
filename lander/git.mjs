@@ -248,28 +248,26 @@ function checkedCandidate(state, repo, heads, root) {
   if (!baseline.passed && !red) return {accepted: [], failed: {}, pending: 'BASELINE_RED', checked: baseline};
   const green = result => result.passed || red && tolerates(state, baseline, result);
   if (green(checked)) return {accepted, failed, checked};
-  const alone = [];
-  for (const unit of branchUnits(accepted)) {
-    const result = check(state, repo, unit, root);
+  const units = branchUnits(accepted);
+  // Keep a checked green prefix below a checked red prefix. Split their interval until one branch remains.
+  let lower = 0, upper = units.length;
+  while (upper - lower > 1) {
+    const middle = Math.floor((lower + upper) / 2);
+    const result = check(state, repo, units.slice(0, middle).flat(), root);
     if (result.infrastructure) return interrupted(result);
-    if (!green(result)) return {accepted:[], failed:{...failed,
-      ...Object.fromEntries(unit.map(item => [item.address, 'BRANCH_GATE_FAIL']))}, pending:'TASK_REJECTED', checked:result};
-    else alone.push(unit);
+    if (green(result)) lower = middle;
+    else upper = middle;
   }
-  accepted = [];
-  for (const unit of alone) {
-    const result = check(state, repo, [...accepted, ...unit], root);
-    if (result.infrastructure) return interrupted(result);
-    if (green(result)) accepted.push(...unit);
-    else return {accepted:[], failed:{...failed, ...Object.fromEntries(unit.map(item =>
-      [item.address, result.conflict ? 'INTERACTION_CONFLICT' : 'INTERACTION_FAIL']))},
-      pending:'TASK_REJECTED', checked:result};
-  }
-  checked = check(state, repo, accepted, root);
+  const unit = units[upper - 1], result = check(state, repo, unit, root);
+  if (result.infrastructure) return interrupted(result);
+  if (!green(result)) return {accepted:[], failed:{...failed,
+    ...Object.fromEntries(unit.map(item => [item.address, 'BRANCH_GATE_FAIL']))}, pending:'TASK_REJECTED', checked:result};
+  // The branch passes alone. Restore its red prefix and keep that receipt as the interaction proof.
+  checked = check(state, repo, units.slice(0, upper).flat(), root);
   if (checked.infrastructure) return interrupted(checked);
-  // A restored candidate whose setup now fails cannot keep an earlier approval.
-  if (accepted.length && !green(checked)) return {accepted: [], failed, pending: 'CANDIDATE_NOT_GREEN', checked};
-  return {accepted, failed, checked};
+  if (green(checked)) return {accepted: [], failed, pending: 'CANDIDATE_NOT_GREEN', checked};
+  return {accepted:[], failed:{...failed, ...Object.fromEntries(unit.map(item =>
+    [item.address, checked.conflict ? 'INTERACTION_CONFLICT' : 'INTERACTION_FAIL']))}, pending:'TASK_REJECTED', checked};
 }
 export function cleanup(state, root, cleanupCommand) {
   if (!state?.checkout || !fs.existsSync(state.checkout)) return;
