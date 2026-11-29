@@ -146,10 +146,13 @@ test('a configured flow selects one ordered native item, skips excluded and star
     selected: {address: 'ac:a1', current_revision: 2, document: {data: {title: 'Configured title'}}}}));
   fs.writeFileSync(path.join(artifacts, 'result.json'), JSON.stringify({status: 'published', selected_revision: 3, item_revisions: {'ac:a1': 3, 'ac:a3': 5}}));
   const run = f.start();
+  await run.until(() => f.calls.some(call => call.args.parent === 'ac:a2'));
+  assert.deepEqual(f.passes(), [], 'The excluded child prevents a dispatcher start');
+  f.write({...f.config, exclude_children: {kind:'task',data:{title:'no such task'}}});
   await run.until(() => f.passes().length === 1);
   assert.deepEqual(f.passes(), ['start --item-id ac:a2']);
   assert.equal(f.calls.some(call => call.name === 'joppa_batch'), false);
-  assert.equal(f.calls.some(call => call.args.address || call.args.parent === 'ac:a2'), false);
+  assert.equal(f.calls.some(call => call.args.address), false);
   assert.equal(await run.stop(), 130);
   for (const [direction, first] of [['desc', 'ac:a2'], ['asc', 'ac:a1']]) {
     const config = {...f.config, ...flow, exclude_children: undefined, order: [{field: 'title', direction}]};

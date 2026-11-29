@@ -3,7 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import {spawn} from 'node:child_process';
 import {flowSettings, nextConfiguredItem} from '../../planning-joppa/queue.mjs';
+import {configuredSelection} from '../../planning-joppa/configured-selection.mjs';
 import {plannerFixture} from '../test-support/config-reload.fixture.mjs';
 import {contextAdmission} from '../../planning-joppa/context-admission.mjs';
 import {repairPublication} from '../../tasker/repair-plan.mjs';
@@ -134,11 +136,15 @@ test('either active child stage excludes an AC before a claim while done Tasks a
   const task=f.objects.get('task:t1');
   for(const stage of ['to_implement','to_review','done']){
     task.document.data.stage=stage;
-    const result=await nextConfiguredItem(config,config.token_file);
-    assert.equal(result.next.address,'ac:a1');
+    const result=await configuredSelection({config,root:f.root,tokenFile:config.token_file,rows:[],
+      pool:{size:0,active:new Map(),owns:()=>false},detached:false,concurrency:1,
+      attempted:new Set(),cooldowns:new Map()});
+    assert.equal(result.next?.address ?? null,stage==='done'?'ac:a1':null);
   }
   assert.equal(f.calls.some(call=>call.name==='joppa_batch'),false);
-  assert.ok(f.calls.filter(call=>call.args.parent==='ac:a1').every(call=>!Array.isArray(call.args.data?.stage)));
+  const reads=f.calls.filter(call=>call.args.parent==='ac:a1');
+  assert.ok(reads.length>0);
+  assert.ok(reads.every(call=>!Array.isArray(call.args.data?.stage)));
 });
 
 test('a typed owner question excludes its Task on the next selection without another claim',async t=>{
@@ -181,8 +187,12 @@ test('Tasker retries check current prerequisites before any claim, trees or mode
       CREW_FLOW_STAGES:new URL('../../planning-joppa/flow_stages.py',import.meta.url).pathname,
       PLANNING_JOPPA_CONFIG:f.configFile,PLANNING_JOPPA_ITEM:task.address,TASKER_BUN:process.execPath,
       FLOW_PUBLICATION:JSON.stringify(profile.publication)};
-    const child=Bun.spawn(command??[process.execPath,path.join(definition,'completion.mjs'),'preclaim'],{env,stdout:'pipe',stderr:'pipe'});
-    const [code,stdout,stderr]=await Promise.all([child.exited,new Response(child.stdout).text(),new Response(child.stderr).text()]);
+    const args=command??[process.execPath,path.join(definition,'completion.mjs'),'preclaim'];
+    const child=spawn(args[0],args.slice(1),{env,stdio:['ignore','pipe','pipe']});
+    let stdout='',stderr='';
+    child.stdout.setEncoding('utf8');child.stderr.setEncoding('utf8');
+    child.stdout.on('data',chunk=>stdout+=chunk);child.stderr.on('data',chunk=>stderr+=chunk);
+    const code=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});
     return {code,stdout,stderr,run};
   };
   for(const inherited of [false,true]){
