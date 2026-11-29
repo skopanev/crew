@@ -81,10 +81,23 @@ export async function* nodePages(read, filters, {initialLimit = 25, maxRestarts 
 
 // extraFields adds raw data paths, such as the configured covers reference or data.test_bindings.
 export async function* taskPages(read, filters = {}, extraFields = []) {
-  yield* nodePages(read, {kind: await roleKinds(read, 'task'),
-    fields: ['title', 'revision', 'parent', 'present', 'data.assignee', 'data.commit', 'data.priority',
-      'data.stage', 'data.delivery', ...extraFields],
-    ...filters});
+  const kind = await roleKinds(read, 'task'), seen = new Map();
+  for (const parent of [...new Set(Array.isArray(filters.parent) ? filters.parent : [filters.parent])]) {
+    for await (const page of nodePages(read, {kind,
+      fields: ['title', 'revision', 'parent', 'present', 'data.assignee', 'data.commit', 'data.priority',
+        'data.stage', 'data.delivery', ...extraFields],
+      ...filters, ...(parent === undefined ? {} : {parent})})) {
+      const items = page.items.filter(row => {
+        if (seen.has(row.address)) {
+          require(seen.get(row.address) === row.revision, 'Task revision changed between parent scopes');
+          return false;
+        }
+        seen.set(row.address, row.revision);
+        return true;
+      });
+      yield {...page, items};
+    }
+  }
 }
 
 export const coversFields = config => [...(config?.joppa?.coversReference ? [`data.${config.joppa.coversReference}`] : []),

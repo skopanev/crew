@@ -41,11 +41,12 @@ export function taskQuery(config, {limit = 1} = {}) {
   }
   if (config.repairDelivery) {
     const {data_none} = query, policy = config.repairDelivery;
-    query.tiers = [{...(config.joppa.filter?.parent === undefined ? {} : {parent: config.joppa.filter.parent}),
+    const parent = config.joppa.filter?.parent;
+    query.tiers = [...new Set(Array.isArray(parent) ? parent : [parent])].map(parent => ({...(parent === undefined ? {} : {parent}),
       ...(config.joppa.filter?.depth === undefined ? {} : {depth: config.joppa.filter.depth}), data: {...policy.redData, delivery: {state: 'pending'}},
       data_any: {tags: [policy.redTag]},
-      data_none: {tags: (config.joppa.excludeTags || []).filter(tag => tag !== policy.redTag)}},
-      ...(query.tiers ?? [{}]).map(tier => ({...tier, data_none}))];
+      data_none: {tags: (config.joppa.excludeTags || []).filter(tag => tag !== policy.redTag)}}))
+      .concat((query.tiers ?? [{}]).map(tier => ({...tier, data_none})));
     delete query.data_none;
   }
   return query;

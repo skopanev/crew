@@ -25,7 +25,11 @@ export function normalizeUrgent(config) {
 
 export function selectionQuery(config, selection, {fields, excludeTags = [], order, dataNone = {}, limit = 1, candidate = false}) {
   const tag = urgentTag(config), {parent, depth, ...filter} = selection;
-  const scope = parent !== undefined || depth !== undefined ? {parent: parent ?? '*', ...(depth === undefined ? {} : {depth})} : {};
+  if (Array.isArray(parent) && (!parent.length || parent.some(value => typeof value !== 'string' ||
+      !value || value.trim() !== value || value === '*')))
+    throw new Error('selection.parent must contain nonempty addresses without wildcard parents');
+  const scopes = [...new Set(Array.isArray(parent) ? parent : [parent])].map(parent =>
+    parent !== undefined || depth !== undefined ? {parent: parent ?? '*', ...(depth === undefined ? {} : {depth})} : {});
   const stages = (config.urgent_stages || [undefined]).map(stage => stage ? {data: {stage}} : {});
   const statusOrder = config.order?.find(item => item.field === 'status' && item.values);
   const ranked = statusOrder?.values.map(status => ({status})) ?? [];
@@ -33,14 +37,15 @@ export function selectionQuery(config, selection, {fields, excludeTags = [], ord
   const statuses = statusOrder ? statusOrder.direction === 'desc' ? [other, ...ranked.reverse(), {}] : [...ranked, {}] : [{}];
   const profiles = stages.flatMap(stage => statuses.map(status => ({...stage, ...status})));
   const excluded = {...dataNone, ...(excludeTags.length ? {tags: excludeTags} : {})};
-  if (tag === undefined) return {...selection, parent: selection.parent ?? '*', assignee: '', fields, limit,
+  if (tag === undefined) return {...(Array.isArray(parent) ? { ...filter, parent: '*', tiers: scopes } :
+    {...selection, parent: parent ?? '*'}), assignee: '', fields, limit,
     ...(Object.keys(excluded).length ? {data_none: excluded} : {}),
     ...(candidate ? {blocked: false} : {}), order: order?.length ? order : ['age asc']};
   return {...filter, parent: '*', assignee: '', fields, limit,
     ...(Object.keys(excluded).length ? {data_none: excluded} : {}),
     ...(candidate ? {blocked: false} : {}),
     tiers: profiles.map(profile => ({data_any: {tags: [tag]}, ...profile}))
-      .concat(profiles.map(profile => ({...scope, ...profile}))), order: order?.length ? order : ['age asc']};
+      .concat(scopes.flatMap(scope => profiles.map(profile => ({...scope, ...profile})))), order: order?.length ? order : ['age asc']};
 }
 
 // Claim saves check these current fields again. The write still pins the full object revision.

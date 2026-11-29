@@ -26,8 +26,9 @@ export async function selectionProgress(config, selected, {now = Date.now(), rea
       .filter(([, type]) => type.role === 'ac').map(([kind]) => kind);
     if (!kinds.length) throw new Error('The schema has no criterion type');
     const {parent = '*', depth} = config.joppa.filter || {};
-    const count = await read('joppa_objects', {kind: kinds, parent,
-      ...(depth !== undefined ? {depth} : {}), group_by: ['stage']});
+    const scope = Array.isArray(parent) ? {parent:'*', tiers: parent.map(parent => ({parent,
+      ...(depth !== undefined ? {depth} : {})}))} : {parent, ...(depth !== undefined ? {depth} : {})};
+    const count = await read('joppa_objects', {kind: kinds, ...scope, group_by: ['stage']});
     if (!Number.isSafeInteger(count.total) || count.total < 0 || !Array.isArray(count.groups) ||
       count.groups.some(group => !Number.isSafeInteger(group.count) || group.count < 0) ||
       count.groups.reduce((sum, group) => sum + group.count, 0) !== count.total) {
