@@ -32,6 +32,9 @@ function settings() {
   require(repo && path.isAbsolute(repo.path) && Array.isArray(repo.gateCommands) && repo.gateCommands.length &&
     repo.gateCommands.every(command => typeof command === 'string' && command.trim()), 'Repository needs path and full gateCommands');
   require(repo.preflight == null || typeof repo.preflight === 'string', 'Repository preflight must be a shell command');
+  require(repo.branchGateCommands == null || Array.isArray(repo.branchGateCommands) && repo.branchGateCommands.length > 0 &&
+    repo.branchGateCommands.every(command => typeof command === 'string' && command.trim()),
+  'Repository branchGateCommands must contain nonempty shell commands');
   require(repo.cleanupCommand == null || typeof repo.cleanupCommand === 'string' && repo.cleanupCommand.trim(),
     'Repository cleanupCommand must be a nonempty shell command');
   require(repo.afterLanded == null || Array.isArray(repo.afterLanded) && repo.afterLanded.length > 0
@@ -135,6 +138,7 @@ function output(state, landed = []) {
   for (const item of items) {
     if (deferred.has(item.address)) continue;
     const address = item.address, reason = state.failed[address] || state.pending || 'NOT_LANDED';
+    const branchCheck = (state.branchChecks || []).findLast(check => !check.passed && check.tasks.includes(address));
     const exhausted = budget && item.document.data[budget.field]?.count >= budget.max_attempts;
     if (done.has(address)) {
       operations.push({command: {op: 'save_object', kind: item.kind, id: address.slice(address.indexOf(':') + 1),
@@ -156,7 +160,8 @@ function output(state, landed = []) {
       id: 'lander-' + process.env.MEDULLA_RUN_ID + '-' + createHash('sha256').update(address).digest('hex').slice(0, 12),
       text: reason + '. Original branch retained.' + (state.failed[address] && exhausted ?
         ` Repair budget exhausted. Owner review required. Field: ${budget.field}; count: ${item.document.data[budget.field].count}.` : '') + ' Run: ' + process.env.MEDULLA_RUN_ID +
-        '. Evidence: ' + path.join(root, 'checks')}});
+        '. Evidence: ' + path.join(root, 'checks') +
+        (branchCheck ? '. Branch log: ' + path.join(branchCheck.attempt, 'output.log') : '')}});
   }
   const complete = done.size === items.length;
   const partial = done.size > 0 && !complete && !state.pending &&

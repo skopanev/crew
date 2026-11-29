@@ -76,9 +76,9 @@ export function environment(state, repo, attempt) {
     NOT_REPRODUCED: repo.notReproduced ? JSON.stringify(repo.notReproduced) : '',
     ...(repo.noNewRed ? {NO_NEW_RED: 'last'} : {})};
 }
-function runGate(state, repo, attempt, log, commands) {
+function runGate(state, repo, attempt, log, commands, extraEnv = {}) {
   fs.mkdirSync(path.join(attempt, 'artifacts'), {recursive: true});
-  const env = {...environment(state, repo, attempt), gate_commands: JSON.stringify(commands),
+  const env = {...environment(state, repo, attempt), ...extraEnv, gate_commands: JSON.stringify(commands),
     ...(commands === repo.gateCommands ? {} : {test_report: '', NO_NEW_RED: '', NOT_REPRODUCED: ''})};
   const process = spawnSync('python3', [path.join(tooling, 'lane/bin/gates.py'), 'run'],
     {cwd: state.checkout, env, timeout: (repo.gateTimeoutSeconds || 900) * commands.length * 1000 + 30000,
@@ -193,6 +193,9 @@ export function candidate(state, repo, heads, root) {
   require(repo.migrationRenumber === undefined || repo.id === 'finik-backend' &&
     typeof repo.migrationRenumber === 'string' && repo.migrationRenumber.trim(),
   'migrationRenumber requires a command on finik-backend');
+  require(repo.branchGateCommands == null || Array.isArray(repo.branchGateCommands) && repo.branchGateCommands.length > 0 &&
+    repo.branchGateCommands.every(command => typeof command === 'string' && command.trim()),
+  'branchGateCommands must contain nonempty shell commands');
   return {...checkedCandidate(state, repo, heads, root), deferred:[]};
 }
 function checkedCandidate(state, repo, heads, root) {
@@ -207,7 +210,34 @@ function checkedCandidate(state, repo, heads, root) {
       git(state.checkout,'clean','-fdx');
       for (const item of unit) failed[item.address] = 'MERGE_CONFLICT';
     }
-    else accepted.push(...unit);
+    else {
+      if (repo.branchGateCommands) {
+        const commit = git(state.checkout, 'rev-parse', 'HEAD');
+        const attempts = state.branchChecks ??= [];
+        const attempt = path.join(root, 'checks', 'branch-' + (attempts.length + 1));
+        fs.mkdirSync(path.join(attempt, 'artifacts'), {recursive:true});
+        const log = fs.openSync(path.join(attempt, 'output.log'), 'a');
+        let result;
+        try {
+          const setup = prepare(state, repo, attempt, log);
+          result = setup.passed ? runGate(state, repo, attempt, log, repo.branchGateCommands, {
+            LANDER_BRANCH_BASE:before, LANDER_BRANCH_HEAD:commit,
+            LANDER_BRANCH_TASKS:JSON.stringify(unit.map(item => item.address))}) : setup;
+        } finally { fs.closeSync(log); }
+        const evidence = {...result, base:before, commit, attempt, tasks:unit.map(item => item.address)};
+        attempts.push(evidence);
+        write(path.join(attempt, 'artifacts/branch-check.json'), evidence);
+        // A branch receipt never enters the full-gate cache or authorizes the target push.
+        if (result.infrastructure) return {accepted:[], failed, pending:result.infrastructure, checked:evidence};
+        if (!result.passed) {
+          git(state.checkout, 'reset', '--hard', before);
+          git(state.checkout, 'clean', '-fdx');
+          for (const item of unit) failed[item.address] = 'BRANCH_GATE_FAIL';
+          continue;
+        }
+      }
+      accepted.push(...unit);
+    }
   }
   if (!accepted.length) return {accepted:[], failed, pending:'TASK_REJECTED'};
   let checked = check(state, repo, accepted, root, true);
