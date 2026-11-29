@@ -65,3 +65,15 @@ test('empty and unavailable grouped counts do not invent completed criteria', as
   const failed = await selectionProgress(config, selected, {read: async () => { throw new Error('Unavailable'); }});
   assert.match(failed.error, /PROGRESS_UNAVAILABLE: Unavailable/);
 });
+
+test('progress reads the criterion kinds when native selection supplies no schema', async t => {
+  const config = fixture(t), calls=[];
+  const result=await selectionProgress(config,{}, {read:async(tool,args)=>{
+    calls.push({tool,args});
+    return tool==='joppa_tree' ? {schema:{types:{ac:{role:'ac'},task:{role:'task'}}}} :
+      {total:2,groups:[{stage:'done',count:1},{stage:'to_task',count:1}]};
+  }});
+  assert.equal(result.error,undefined);
+  assert.match(result.line,/done 1\/2 \(50%\)/);
+  assert.deepEqual(calls[1].args.kind,['ac']);
+});

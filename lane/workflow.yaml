@@ -20,12 +20,8 @@ vars:
   REVIEWERS_JSON: '[{"harness":"codex","model":"gpt-6.1-sol","effort":"high","slug":"architecture","flag":"--dangerously-bypass-hook-trust"},{"harness":"agy","model":"gemini-4-carbon-high","effort":"high","slug":"codereview"},{"harness":"claude-code","model":"claude-sonnet-5-5","effort":"high","slug":"security","flag":"--settings","settings":"/tmp/lane-settings.json"}]'
   DELIVERY: target
   DELIVERY_BRANCH: ''
-  REQUIREMENT_BRANCH: ''
-  REQUIREMENT_HEAD: ''
-  REQUIREMENT_FINAL: 'false'
   REQUIREMENT_READER_FILE: ''
   JOPPA_READER_COMMAND_JSON: ''
-  FINALIZE_ONLY: 'false'
   LANE_MEMORY_CONFIG: ''
   LANE_HOOKS_CONFIG: ''
   LANE_MEMORY_scout_ROLE: ''
@@ -63,7 +59,6 @@ nodes:
     timeout: 120
     on_signal:
       READY: cbm_discovery
-      REQUIREMENT_READY: create_worktree
       RESUME: create_worktree
       SCOUT_SKIPPED: create_worktree
       REPAIR_READY: create_worktree
@@ -75,15 +70,6 @@ nodes:
       set -euo pipefail
       mkdir -p "$MEDULLA_RUN_DIR/artifacts"
       printf '<signal:var key=RUN_ARTIFACTS>%s/artifacts</signal:var>\n' "$MEDULLA_RUN_DIR"
-      if [ "$FINALIZE_ONLY" = true ]; then
-        jq -e -s --arg id "$ticket_id" --arg ws "$project_name" --arg run "$MEDULLA_RUN_DIR" '
-          select(length == 1) | .[0] | select(.source == "joppa-finalization" and
-            .id == $id and .workspace == $ws and .delivery.input.finalizeOnly == true and .delivery.plan.final == true) |
-          . + {run_dir: $run}' "$LAUNCH_CLAIM_FILE" > "$MEDULLA_RUN_DIR/artifacts/claim.json"
-        jq '.ticket' "$MEDULLA_RUN_DIR/artifacts/claim.json" > "$MEDULLA_RUN_DIR/artifacts/ticket.json"
-        echo '<signal:REQUIREMENT_READY>Finalize completed Requirement work without a Task claim.</signal:REQUIREMENT_READY>'
-        exit 0
-      fi
       rm -f "$MEDULLA_RUN_DIR/artifacts/claim.json"
       # Adopt the host worker's confirmed claim. Never claim from the container.
       claim="$MEDULLA_RUN_DIR/artifacts/claim.json"
@@ -124,7 +110,7 @@ nodes:
         echo '<signal:RESUME>Continue the confirmed retained candidate for this Task.</signal:RESUME>'
         exit 0
       fi
-      if [ "$REPAIR_BASELINE_ENABLED" = true ] && [ -z "${REQUIREMENT_BRANCH:-}" ] && [ "$FINALIZE_ONLY" != true ] && jq -e '.repair.tests | type == "array"' "$MEDULLA_RUN_DIR/artifacts/ticket.json" >/dev/null; then
+      if [ "$REPAIR_BASELINE_ENABLED" = true ] && jq -e '.repair.tests | type == "array"' "$MEDULLA_RUN_DIR/artifacts/ticket.json" >/dev/null; then
         echo '<signal:REPAIR_READY>Check the recorded repair tests on the fresh target.</signal:REPAIR_READY>'
         exit 0
       fi
@@ -156,13 +142,8 @@ nodes:
         exit 1
       fi
       rm -f "$_sc.err" "$_sc.reply"
-      if [ -n "${REQUIREMENT_BRANCH:-}" ]; then
-        printf '<signal:var key=SCOUT_SOURCE>%s</signal:var>\n' "$LANE_WORKTREE"
-        echo '<signal:REQUIREMENT_READY>Prepare the requirement checkout before source inspection.</signal:REQUIREMENT_READY>'
-      else
-        printf '<signal:var key=SCOUT_SOURCE>%s</signal:var>\n' "$project_dir"
-        echo '<signal:READY>lane prepared</signal:READY>'
-      fi
+      printf '<signal:var key=SCOUT_SOURCE>%s</signal:var>\n' "$project_dir"
+      echo '<signal:READY>lane prepared</signal:READY>'
   cbm_discovery:
     timeout: 900
     pre: 'node "$TOOLING_ROOT/lane/bin/prompt-context.mjs" scout'
@@ -208,8 +189,6 @@ nodes:
       DELIVERY_REPAIR: delivery_repair
       VERIFY_EXISTING: prepare_review
       RESUME_REVIEW: prepare_review
-      REQUIREMENT_SCOUT: cbm_discovery
-      FINALIZE_READY: git_landing
       NO_GIT_KEY: notify_failure
       FETCH_FAILED: notify_failure
       MERGE_CONFLICT: notify_failure
@@ -247,9 +226,6 @@ nodes:
           fi
           recovery_source=false
           git merge-base --is-ancestor "$recovery_base" "refs/remotes/origin/${target}" && recovery_source=true
-          if [ -n "${REQUIREMENT_BRANCH:-}" ] && [ -n "${REQUIREMENT_HEAD:-}" ]; then
-            git merge-base --is-ancestor "$REQUIREMENT_HEAD" "$recovery_base" && recovery_source=true
-          fi
           if [ -z "$recovery_base" ] \
              || ! git merge-base --is-ancestor "$recovery_base" "$recovery_sha" \
              || [ "$recovery_source" != true ]; then
@@ -276,35 +252,11 @@ nodes:
           fi
           if [ "${MEDULLA_LAST_SIGNAL:-}" != "DUPLICATE" ]; then
             git checkout -B "ticket-${ticket_id}" "$recovery_sha"
-            if [ -n "${REQUIREMENT_BRANCH:-}" ]; then
-              git rebase --onto "$task_base" "$recovery_base" || {
-                echo 'RECOVERY_VERIFY_FAILED: checkpoint conflicts with the current requirement branch' >&2; exit 1; }
-              printf '%s\n' "$task_base" > .git/lane-base
-            else
-              printf '%s\n' "$recovery_base" > .git/lane-base
-            fi
+            printf '%s\n' "$recovery_base" > .git/lane-base
             recovery_note=" ${recovery_instruction}"
           fi
         fi
       }
-      if [ -n "${REQUIREMENT_BRANCH:-}" ] && [ "${MEDULLA_LAST_NODE:-}" = cbm_discovery ]; then
-        cd "$LANE_WORKTREE"
-        [ "$(git symbolic-ref --short HEAD)" = "ticket-${ticket_id}" ] || exit 1
-        target="$(bash "$TOOLING_ROOT/lane/bin/target.sh" "$project_dir")"
-        task_base="$(cat .git/lane-base)"
-        if [ ! -s "$MEDULLA_RUN_DIR/artifacts/scout.txt" ]; then
-          printf '%s\n' "${MEDULLA_LAST_MESSAGE:-No scout report was supplied.}" > "$MEDULLA_RUN_DIR/artifacts/scout.txt"
-        fi
-        if [ "${MEDULLA_LAST_SIGNAL:-}" = DUPLICATE ]; then
-          printf '%s\n' "$TICKET_CHECKS" > "$MEDULLA_RUN_DIR/artifacts/ticket-checks.json"
-          echo '<signal:var key=VERIFY_ONLY>true</signal:var>'
-          echo '<signal:VERIFY_EXISTING>Verify existing behavior on the requirement branch.</signal:VERIFY_EXISTING>'
-        else
-          restore_recovery
-          printf '<signal:READY>Requirement checkout is ready for this Task.%s</signal:READY>\n' "${recovery_note:-}"
-        fi
-        exit 0
-      fi
       # Every Git write belongs to this checkout, including objects and refs.
       if [ -n "$(ls -A "${LANE_WORKTREE}")" ]; then
         echo "<signal:BRANCH_HAS_WORK>checkout retained at ${LANE_WORKTREE}; inspect before retrying</signal:BRANCH_HAS_WORK>"
@@ -349,24 +301,12 @@ nodes:
         echo '<signal:DELIVERY_REPAIR>Repair existing work on the fresh target.</signal:DELIVERY_REPAIR>'
         exit 0
       fi
-      if [ -n "${REQUIREMENT_BRANCH:-}" ]; then
-        actual="$(git rev-parse --verify --quiet "refs/remotes/origin/${REQUIREMENT_BRANCH}^{commit}" || true)"
-        [ "$actual" = "${REQUIREMENT_HEAD:-}" ] || {
-          echo '<signal:FETCH_FAILED>Requirement branch changed after claim; retry with its current head.</signal:FETCH_FAILED>'; exit 0; }
-        [ -z "$actual" ] || checkout_base="origin/${REQUIREMENT_BRANCH}"
-      fi
       git checkout -B "ticket-${ticket_id}" "$checkout_base"
       git rev-parse HEAD > .git/lane-base
-      if [ -n "${REQUIREMENT_BRANCH:-}" ]; then
-        git merge --no-edit "origin/${target}" >> "$MEDULLA_RUN_DIR/artifacts/fetch.txt" 2>&1 || {
-          git status --short > "$MEDULLA_RUN_DIR/artifacts/rebase-status.txt"
-          git merge --abort || exit 1
-          echo '<signal:MERGE_CONFLICT>Default branch merge conflicts; see artifacts/fetch.txt.</signal:MERGE_CONFLICT>'; exit 0; }
-      fi
       task_base="$(git rev-parse HEAD)"
       # This is the checkout base until land.sh replaces it with the pre-push target tip.
       git rev-parse HEAD > .git/lane-base
-      if [ "$REPAIR_BASELINE_ENABLED" = true ] && [ -z "${REQUIREMENT_BRANCH:-}" ] && [ "$FINALIZE_ONLY" != true ] && jq -e '.repair.tests | type == "array"' "$MEDULLA_RUN_DIR/artifacts/ticket.json" >/dev/null; then
+      if [ "$REPAIR_BASELINE_ENABLED" = true ] && jq -e '.repair.tests | type == "array"' "$MEDULLA_RUN_DIR/artifacts/ticket.json" >/dev/null; then
         printf 'Repair baseline started.\n' > "$MEDULLA_RUN_DIR/artifacts/repair-baseline.txt"
         repair_setup() {
           if LANE_SETUP_REQUIRED=true bash -euo pipefail "$TOOLING_ROOT/lane/bin/setup-worktree.sh"; then return 0; fi
@@ -389,19 +329,8 @@ nodes:
         printf '<signal:READY>Implement the recorded failing repair tests.%s</signal:READY>\n' "${recovery_note:-}"
         exit 0
       else
-        if [ -z "${REQUIREMENT_BRANCH:-}" ]; then restore_recovery; fi
+        restore_recovery
         source "$TOOLING_ROOT/lane/bin/setup-worktree.sh"
-      fi
-      if [ -n "${REQUIREMENT_BRANCH:-}" ]; then
-        if [ "$FINALIZE_ONLY" = true ]; then
-          printf '%s\n%s\n' "$(git write-tree)" "$(git rev-parse HEAD)" > "$MEDULLA_RUN_DIR/artifacts/reviewed-tree.txt"
-          echo '<signal:FINALIZE_READY>Run full gates and deliver completed Requirement work.</signal:FINALIZE_READY>'
-          exit 0
-        fi
-        if [ "$SCOUT_ENABLED" != false ]; then
-          echo '<signal:REQUIREMENT_SCOUT>Inspect this requirement checkout before implementation.</signal:REQUIREMENT_SCOUT>'
-          exit 0
-        fi
       fi
       # Preserve the scout report; use its signal as data only when the report is missing.
       mkdir -p "$MEDULLA_RUN_DIR/artifacts"
@@ -524,7 +453,6 @@ nodes:
       # A resolved rebase may have commits to land with an empty index.
       target="$(bash "${TOOLING_ROOT}/lane/bin/target.sh" "$project_dir")"
       change_base="origin/${target}"
-      if [ -n "${REQUIREMENT_BRANCH:-}" ]; then change_base="$(cat .git/lane-base)"; fi
       if [ "${VERIFY_ONLY}" != "true" ] && git diff --cached --quiet "$base" -- 2>/dev/null \
          && [ -z "$(git log --oneline "${change_base}..HEAD" 2>/dev/null)" ]; then
         if ! verification="$(python3 "${TOOLING_ROOT}/lane/bin/gates.py" existing 2>&1)"; then
@@ -560,7 +488,6 @@ nodes:
       tree="$(git write-tree)"
       base="$(git rev-parse HEAD)"
       review_base="origin/${target}"
-      if [ -n "${REQUIREMENT_BRANCH:-}" ]; then review_base="$(cat .git/lane-base)"; fi
       git diff --binary "${review_base}...HEAD" > "$MEDULLA_RUN_DIR/artifacts/diff.patch"
       export gate_commands="${review_commands:-$gate_commands}"
       if ! gate_log="$(python3 "${TOOLING_ROOT}/lane/bin/gates.py" run 2>&1)"; then
@@ -773,7 +700,6 @@ nodes:
       LAND_FAILED: notify_failure
       CONFLICT: git_fix
       MERGE_CONFLICT: notify_failure
-      REQUIREMENT_GATE_FAIL: notify_failure
       REQUIREMENT_CHANGED: notify_failure
       GATE_FAIL: reject_gate
       __failed__: notify_failure
@@ -805,12 +731,10 @@ nodes:
         echo "<signal:LAND_FAILED>untracked files appeared after review: ${new_files}</signal:LAND_FAILED>"; exit 0; }
       have_tree="$(git write-tree)"
       [ "$have_tree" = "$want_tree" ] || { echo "<signal:LAND_FAILED>сажаем не то, что смотрела панель: $have_tree против $want_tree</signal:LAND_FAILED>"; exit 0; }
-      if [ "$FINALIZE_ONLY" != true ]; then
-        gate_commands="${review_commands:-$gate_commands}" python3 "${TOOLING_ROOT}/lane/bin/gates.py" verify || {
-          echo "<signal:LAND_FAILED>no passing gates for this candidate</signal:LAND_FAILED>"; exit 0; }
-      fi
+      gate_commands="${review_commands:-$gate_commands}" python3 "${TOOLING_ROOT}/lane/bin/gates.py" verify || {
+        echo "<signal:LAND_FAILED>no passing gates for this candidate</signal:LAND_FAILED>"; exit 0; }
 
-      if [ "${VERIFY_ONLY}" = "true" ] && [ "$DELIVERY" != requirement ]; then
+      if [ "${VERIFY_ONLY}" = "true" ]; then
         if [ -n "${JOPPA_READER_COMMAND_JSON:-}${REQUIREMENT_READER_FILE:-}" ]; then
           rc=0
           timeout --kill-after=5s 60s node "$TOOLING_ROOT/lane/bin/requirement-current.mjs" --tasks || rc=$?
@@ -830,7 +754,7 @@ nodes:
         exit 0
       fi
 
-      [ "$DELIVERY" = requirement ] || [ -n "$(git log --oneline "origin/${target}..HEAD" 2>/dev/null)" ] || {
+      [ -n "$(git log --oneline "origin/${target}..HEAD" 2>/dev/null)" ] || {
         echo "<signal:LAND_FAILED>nothing to land: no commit above origin/${target}</signal:LAND_FAILED>"; exit 0; }
 
       export PATH="/home/medulla/.bun/bin:${PATH}"
@@ -839,40 +763,6 @@ nodes:
         "${TOOLING_ROOT}/lane/bin/land.sh" "$target" > "$MEDULLA_RUN_DIR/artifacts/landing-log.txt" 2>&1 || rc=$?
         cat "$MEDULLA_RUN_DIR/artifacts/landing-log.txt"
       }
-
-      if [ "$DELIVERY" = requirement ]; then
-        [ -n "${REQUIREMENT_BRANCH:-}" ] || {
-          echo '<signal:LAND_FAILED>Requirement branch is missing.</signal:LAND_FAILED>'; exit 0; }
-        if [ "${REQUIREMENT_FINAL:-false}" != true ]; then
-          rc=0
-          timeout --kill-after=5s 60s node "$TOOLING_ROOT/lane/bin/requirement-current.mjs" --publish || rc=$?
-          case "$rc" in
-            0) ;;
-            75|124) echo '<signal:JOPPA_UNAVAILABLE>Task read failed after transport retries.</signal:JOPPA_UNAVAILABLE>'; exit 0 ;;
-            *) echo '<signal:REQUIREMENT_CHANGED>Task claim or Requirement context changed before publication.</signal:REQUIREMENT_CHANGED>'; exit 0 ;;
-          esac
-          task_base="$(cat .git/lane-base)"
-          rc=0
-          gate_commands="${review_commands:-$gate_commands}" \
-            bash "$TOOLING_ROOT/lane/bin/land.sh" "$REQUIREMENT_BRANCH" \
-            > "$MEDULLA_RUN_DIR/artifacts/landing-log.txt" 2>&1 || rc=$?
-          printf '%s\n' "$task_base" > .git/lane-base
-          cat "$MEDULLA_RUN_DIR/artifacts/landing-log.txt"
-          case "$rc" in
-            75) echo '<signal:JOPPA_UNAVAILABLE>Task read failed after transport retries.</signal:JOPPA_UNAVAILABLE>'; exit 0 ;;
-            76) echo '<signal:PUBLISH_BUDGET_LOW>No publication started; candidate preserved.</signal:PUBLISH_BUDGET_LOW>'; exit 0 ;;
-            4) echo '<signal:PUBLICATION_UNCERTAIN>Inspect target ancestry before retry.</signal:PUBLICATION_UNCERTAIN>'; exit 0 ;;
-          esac
-          [ "$rc" -eq 0 ] || echo "<signal:LAND_FAILED>Requirement publication exited $rc.</signal:LAND_FAILED>"
-          exit 0
-        fi
-        # A failed final Task stays private. Retirement must not publish its code.
-        # Existing-code verification still needs full gates before requirement delivery.
-        # Its gate runs bind no coder tests. The host reports that gap.
-        [ "${VERIFY_ONLY}" != true ] || export TEST_BINDINGS_VERIFY_ONLY=true
-        export VERIFY_ONLY=false
-        echo '<signal:var key=VERIFY_ONLY>false</signal:var>'
-      fi
 
       if [ "$DELIVERY" = branch ]; then
         export gate_commands="${review_commands:-$gate_commands}"
@@ -933,23 +823,11 @@ nodes:
       mkdir -p "$MEDULLA_RUN_DIR/artifacts"
       head_sha="$(git -C "${LANE_WORKTREE}" rev-parse HEAD)"
       target="$(bash "${TOOLING_ROOT}/lane/bin/target.sh" "$project_dir")"
-      if { [ "${VERIFY_ONLY}" != true ] && [ "$DELIVERY" = branch ]; } \
-        || { [ "$DELIVERY" = requirement ] && [ "${REQUIREMENT_FINAL:-false}" != true ]; }; then
+      if [ "${VERIFY_ONLY}" != true ] && [ "$DELIVERY" = branch ]; then
         target="${DELIVERY_BRANCH:-ticket-${ticket_id}}"
       fi
       cd "${project_dir}"
-      if [ "$FINALIZE_ONLY" = true ]; then
-        if [ -f "$LANE_WORKTREE/.git/lane-verified" ]; then
-          printf 'Requirement: %s\nVerified existing SHA: %s\nTarget: %s\nRequirement head was already on target; no checks or push repeated.\n' \
-            "$ticket_id" "$head_sha" "$target" > "$MEDULLA_RUN_DIR/artifacts/verification.txt"
-          echo '<signal:VERIFIED>Requirement work was already delivered.</signal:VERIFIED>'
-        else
-          printf 'Requirement: %s\nLanded SHA: %s\nTarget: %s\n' "$ticket_id" "$head_sha" "$target" > "$MEDULLA_RUN_DIR/artifacts/landing.txt"
-          echo '<signal:LANDED>Requirement work delivered.</signal:LANDED>'
-        fi
-        exit 0
-      fi
-      if [ "${VERIFY_ONLY}" = "true" ] && [ "$DELIVERY" != requirement ]; then
+      if [ "${VERIFY_ONLY}" = "true" ]; then
         touch "${LANE_WORKTREE}/.git/lane-verified"
         printf 'Ticket: %s\nVerified existing SHA: %s\nTarget: %s\nChecks and review passed; no commit or push.\n' \
           "$ticket_id" "$head_sha" "$target" > "$MEDULLA_RUN_DIR/artifacts/verification.txt"
@@ -964,7 +842,7 @@ nodes:
         cat "$MEDULLA_RUN_DIR/artifacts/outcome.txt" >&2
         exit 1
       fi
-      if [ "${VERIFY_ONLY}" = "true" ] && [ "$DELIVERY" != requirement ]; then
+      if [ "${VERIFY_ONLY}" = "true" ]; then
         echo "<signal:VERIFIED>Existing implementation verified at ${head_sha}; the host records the Task outcome.</signal:VERIFIED>"
         exit 0
       fi
@@ -986,11 +864,6 @@ nodes:
       jq -n --arg node "${MEDULLA_LAST_NODE:-?}" --arg signal "${MEDULLA_LAST_SIGNAL:-none}" \
         --arg message "${MEDULLA_LAST_MESSAGE:-}" '{node: $node, signal: $signal, message: $message}' \
         > "$MEDULLA_RUN_DIR/artifacts/origin.json"
-      if [ "$FINALIZE_ONLY" = true ]; then
-        printf '%s\nNo Task claim or Task outcome was changed.\n' "$msg" > "$MEDULLA_RUN_DIR/artifacts/failure.txt"
-        cat "$MEDULLA_RUN_DIR/artifacts/failure.txt" >&2
-        exit 1
-      fi
       if [ "${MEDULLA_LAST_SIGNAL:-}" = RETAINED_CHANGED ]; then
         printf '%s\nCheckout preserved without Git writes.\n' "$msg" > "$MEDULLA_RUN_DIR/artifacts/failure.txt"
         cat "$MEDULLA_RUN_DIR/artifacts/failure.txt" >&2

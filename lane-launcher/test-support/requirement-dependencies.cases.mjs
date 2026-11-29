@@ -1,71 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import {execFileSync} from 'node:child_process';
-import {requirementBranch, requirementPlan, assertRequirementHead, parsePublication} from '../requirement-delivery.mjs';
-import {publicationReader} from '../publication-guard.mjs';
 import {dependencyCheck, remoteDependencyBlocker} from '../dependencies.mjs';
-
 import {fixture} from './requirement-delivery.fixture.mjs';
-
-test('cross-requirement dependencies wait for the real target branch', async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-publication-'));
-  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
-  const repo = path.join(root, 'repo'), remote = path.join(root, 'origin.git');
-  fs.mkdirSync(repo);
-  const env = {...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1'};
-  const git = args => execFileSync('git', ['-C', repo, ...args], {env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}).trim();
-  git(['init', '-q', '-b', 'develop']);
-  git(['config', 'user.name', 'fixture']); git(['config', 'user.email', 'fixture@local']);
-  git(['init', '--bare', '-q', remote]); git(['remote', 'add', 'origin', remote]);
-  fs.writeFileSync(path.join(repo, 'source'), 'base');
-  git(['add', '.']); git(['commit', '-qm', 'base']); git(['push', '-q', 'origin', 'HEAD:develop']);
-  fs.writeFileSync(path.join(repo, 'source'), 'dependency');
-  git(['add', '.']); git(['commit', '-qm', 'dependency']);
-  const sha = git(['rev-parse', 'HEAD']);
-  const f = fixture();
-  git(['push', '-q', 'origin', `HEAD:${f.branch}`]);
-  f.objects.get('work:two').document.data.commit = sha;
-  f.objects.get('work:one').document.links = [{relation: 'depends_on', blocking: true, target: 'work:two'}];
-  const config = {delivery: 'requirement', taskFields: f.run.config.taskFields, repositories: [{id: 'repo', path: repo, targetBranch: 'develop'}]};
-  const run = {...f.run, repository: config.repositories[0], config, requirementDelivery: {branch: f.branch}};
-  await publicationReader(config, f.read)(run);
-  f.objects.get('work:two').document.present = true;
-  f.objects.get('work:two').document.data.stage = 'done';
-  await publicationReader(config, f.read)(run);
-  f.add('spec:other', null); f.add('measure:b', 'spec:other');
-  f.objects.get('work:two').document.parent = 'measure:b';
-  await assert.rejects(publicationReader(config, f.read)(run), {code: 'DEPENDENCY_NOT_LANDED'});
-  git(['push', '-q', 'origin', 'HEAD:develop']);
-  await publicationReader(config, f.read)(run);
-  config.taskFields = {repository: 'data:repository'};
-  Object.assign(f.objects.get('work:two').document.data, {
-    body: 'Goal: delivered dependency', repository: 'repo', module: 'core',
-    steps: ['Preserve the delivered mechanism.'], checks: ['Exercise the mechanism => Required output']});
-  await publicationReader(config, f.read)(run);
-  f.objects.get('work:two').document.data.repository = 'unknown';
-  await assert.rejects(publicationReader(config, f.read)(run), {code: 'DEPENDENCY_INVALID'});
-  f.objects.get('work:two').document.data.repository = 'repo';
-  f.objects.get('work:two').document.data.steps = null;
-  await assert.rejects(publicationReader(config, f.read)(run), {code: 'DEPENDENCY_INVALID'});
-  const dependency = f.objects.get('work:two');
-  dependency.document.present = false;
-  dependency.document.data.repository = 'unknown';
-  dependency.document.data.commit = `repo ${sha}`;
-  const before = structuredClone(dependency);
-  await publicationReader(config, f.read)(run);
-  assert.deepEqual(dependency, before);
-  dependency.document.data.commit = `unknown ${sha}`;
-  await assert.rejects(publicationReader(config, f.read)(run), {code: 'DEPENDENCY_INVALID'});
-  dependency.document.data.commit = `repo ${sha} trailing text`;
-  await assert.rejects(publicationReader(config, f.read)(run), {code: 'DEPENDENCY_INVALID'});
-  fs.writeFileSync(path.join(repo, 'source'), 'not landed');
-  git(['add', '.']); git(['commit', '-qm', 'unpublished dependency']);
-  dependency.document.data.commit = `repo ${git(['rev-parse', 'HEAD'])}`;
-  await assert.rejects(publicationReader(config, f.read)(run), {code: 'DEPENDENCY_NOT_LANDED'});
-});
 
 test('top-level remote_links enforce access, presence, pinned revision, and satisfaction while failing closed', async () => {
   const f = fixture();

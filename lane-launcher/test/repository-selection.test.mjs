@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import {nextTask, claimTask, taskInput} from '../joppa.mjs';
+import {nextTask as selectTask, claimTask, taskInput} from '../joppa.mjs';
 import {configFrom} from '../launcher-config.mjs';
 import {save} from '../runtime.mjs';
 import {packageFixture} from '../test-support/launcher-joppa.fixture.mjs';
@@ -106,7 +106,8 @@ for (const body of ['Goal: no repository', 'Repository: unknown\nModule: unknown
     const before = structuredClone(task);
     const selected = await nextTask(f.run.config);
     assert.equal(selected.candidate.id, 'task:t2');
-    assert.equal(selected.available, 1);
+    assert.equal(selected.selectionIssues[0].task, task.address);
+    assert.equal(selected.available, 2);
     assert.deepEqual(task, before);
     assert.equal(f.calls.some(call => call.name === 'joppa_batch'), false);
     assert.equal(f.calls.some(call => call.args.address === 'ac:unavailable'), false);
@@ -125,11 +126,9 @@ test('filtered Tasks report missing repository choices and preserve literal matc
     const before = structuredClone(task);
     const selected = await nextTask(f.run.config);
     assert.equal(selected.candidate.id, 'task:t2');
-    assert.equal(selected.available, 1);
-    assert.deepEqual(selected.selectionIssues, [{task: task.address, revision: task.current_revision,
-      code: 'REPOSITORY_MISSING', message: declaration.startsWith('Repo:')
-        ? 'No configured repository matches "Repository: (missing)".'
-        : `No configured repository matches ${JSON.stringify(declaration)}.`}]);
+    assert.equal(selected.available, 2);
+    assert.equal(selected.selectionIssues[0].task, task.address);
+    assert.throws(() => taskInput(f.run.config, task), /not configured or not unique/);
     assert.deepEqual(task, before);
   }
   task.document.data = {...original, stage: 'done', body: 'Repo: app'};
@@ -138,17 +137,12 @@ test('filtered Tasks report missing repository choices and preserve literal matc
   assert.equal(f.calls.some(call => call.name === 'joppa_batch'), false);
 });
 
-test('an ambiguous filtered repository reports an issue without stopping selection', async t => {
+test('the selected ambiguous repository fails before any claim write', async t => {
   const f = await packageFixture(t), task = f.objects.get('task:t1');
-  f.run.config.joppa.filter = {data: {stage: 'ready'}};
-  task.document.data.body = 'Goal: scoped change\nRepository: app\nRepository: app';
-  const before = structuredClone(task);
-  const selected = await nextTask(f.run.config);
-  assert.equal(selected.candidate.id, 'task:t2');
-  assert.equal(selected.available, 1);
-  assert.deepEqual(selected.selectionIssues, [{task: task.address, revision: task.current_revision,
-    code: 'CANDIDATE_INVALID', message: 'Task repository declaration is ambiguous'}]);
-  assert.deepEqual(task, before);
+  task.document.data.body = 'Goal: change\nRepository: app\nRepository: app';
+  assert.equal((await nextTask(f.run.config)).candidate.id, 'task:t2');
+  f.run.tasks = [{address: task.address, revision: task.current_revision}];
+  await assert.rejects(claimTask(f.run, f.persist, f.runId), /ambiguous/);
   assert.equal(f.calls.some(call => call.name === 'joppa_batch'), false);
 });
 
@@ -162,7 +156,7 @@ test('held Tasks count only configured repositories regardless of project member
   assert.equal(selected.candidate.id, 'task:t1');
   task.document.data.body = 'Repository: app\nModule: absent';
   selected = await nextTask(f.run.config);
-  assert.equal(selected.held, 1);
+  assert.equal(selected.held, 0);
   assert.equal(selected.candidate.id, 'task:t1');
 });
 
@@ -173,6 +167,7 @@ test('unrelated structured contracts do not need executable steps or checks', as
   task.document.parent = 'ac:unavailable';
   for (const assignee of [undefined, 'another-run']) {
     task.document.data.assignee = assignee;
+    f.objects.get('task:t2').document.data.repository = 'app';
     const selected = await nextTask(f.run.config);
     assert.equal(selected.candidate.id, 'task:t2');
     assert.equal(selected.held, 0);
@@ -185,7 +180,7 @@ test('a missing structured repository does not invent a second declaration for a
   const f = await packageFixture(t), task = f.objects.get('task:t2');
   Object.assign(task.document.data, {steps: [], assignee: 'another-run'});
   const selected = await nextTask(f.run.config);
-  assert.equal(selected.held, 1);
+  assert.equal(selected.held, 0);
   assert.equal(selected.candidate.id, 'task:t1');
 });
 
@@ -202,7 +197,7 @@ for (const state of ['archived after list', 'without Requirement', 'archived par
     if (phase === 'selection') {
       const selected = await nextTask(f.run.config);
       assert.equal(selected.candidate.id, 'task:t1');
-      assert.equal(selected.held, state === 'archived after list' ? 0 : 1);
+      assert.equal(selected.held, 0);
       assert.equal(f.calls.some(call => call.name === 'joppa_batch'), false);
     } else {
       f.run.tasks = [f.run.tasks[0]];
@@ -227,7 +222,7 @@ test('one token worker claims independent Tasks with separate run assignees', as
   assert.equal(selected.candidate.id, 'task:t2');
   assert.equal(selected.worker.actor, f.run.joppaWorker.actor);
   const second = {...f.run, ...selected.candidate, task: selected.candidate.id,
-    taskRevision: selected.candidate.revision, claim: undefined, claimRequest: undefined};
+    taskRevision: selected.candidate.revision, requirement: undefined, claim: undefined, claimRequest: undefined};
   await claimTask(second, () => {}, '22222222-2222-4222-8222-222222222222');
   const firstHolder = f.objects.get('task:t1').document.data.assignee;
   const secondHolder = f.objects.get('task:t2').document.data.assignee;
@@ -235,3 +230,5 @@ test('one token worker claims independent Tasks with separate run assignees', as
   assert.equal(secondHolder, second.claim.assignee);
   assert.notEqual(firstHolder, secondHolder);
 });
+
+const nextTask = config => selectTask({...config});

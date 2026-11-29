@@ -94,17 +94,14 @@ test('a tree mismatch records nothing', async t => {
   assert.match(f.saved().testResults.diagnostic, /TEST_RESULTS_TREE_MISMATCH/);
 });
 
-test('intermediate Requirement and branch deliveries publish nothing', async t => {
-  for (const options of [{delivery: 'requirement', final: false, landingTarget: 'req/x'},
-    {delivery: 'branch', landingTarget: 'ticket-x'}, {delivery: 'target', landingTarget: 'other'}]) {
+test('branch deliveries and a mismatched target publish nothing', async t => {
+  for (const options of [{delivery: 'branch', landingTarget: 'ticket-x'}, {delivery: 'target', landingTarget: 'other'}]) {
     const f = fixture(t, options);
     await f.publish();
     assert.equal(f.calls.length, 0);
     assert.equal(f.saved().testResults.status, 'skipped');
   }
-  const final = fixture(t, {delivery: 'requirement', final: true});
-  await final.publish();
-  assert.equal(records(final.calls).length, 2);
+
 });
 
 test('an incomplete lane or an unconfigured repository does nothing', async t => {

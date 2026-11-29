@@ -22,9 +22,11 @@ export async function selectionProgress(config, selected, {now = Date.now(), rea
   const {hour, day} = doneRuns(config, now);
   const suffix = ` · DONE 60m: ${hour} · 24h: ${day}`;
   try {
-    if (!selected.criterionKinds?.length) throw new Error('The schema has no criterion type');
+    const kinds = selected.criterionKinds ?? Object.entries((await read('joppa_tree', {}))?.schema?.types ?? {})
+      .filter(([, type]) => type.role === 'ac').map(([kind]) => kind);
+    if (!kinds.length) throw new Error('The schema has no criterion type');
     const {parent = '*', depth} = config.joppa.filter || {};
-    const count = await read('joppa_objects', {kind: selected.criterionKinds, parent,
+    const count = await read('joppa_objects', {kind: kinds, parent,
       ...(depth !== undefined ? {depth} : {}), group_by: ['stage']});
     if (!Number.isSafeInteger(count.total) || count.total < 0 || !Array.isArray(count.groups) ||
       count.groups.some(group => !Number.isSafeInteger(group.count) || group.count < 0) ||

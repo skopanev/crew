@@ -1,7 +1,6 @@
 import {urgentTag} from '../planning-joppa/urgent.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {command} from './runtime.mjs';
 import {validateTestReport} from './test-results.mjs';
 import {validateTaskFilter} from './task-filter.mjs';
@@ -12,7 +11,6 @@ import {repairSettings} from './repair-delivery.mjs';
 import {selectionOrder} from './joppa-selection.mjs';
 const require = (condition, message) => { if (!condition) throw new Error(message); };
 const text = value => typeof value === 'string' && value.trim();
-const here = path.dirname(fileURLToPath(import.meta.url));
 const inside = (file, root) => file === root || file.startsWith(root + path.sep);
 
 export function validateJoppa(config) {
@@ -30,27 +28,10 @@ export function validateJoppa(config) {
   const url = new URL(joppa.url);
   require((url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) &&
     !url.username && !url.password && !url.search && !url.hash, 'Joppa needs HTTPS or loopback HTTP without URL credentials');
-  const sharedLogin = joppa.mcpCommand !== undefined;
-  if (sharedLogin) require(Array.isArray(joppa.mcpCommand) && joppa.mcpCommand.length &&
-    joppa.mcpCommand.every(arg => text(arg) && !arg.includes('\0')), 'Joppa mcpCommand needs an executable and arguments');
-  require(Array.isArray(joppa.workers) && joppa.workers.length >= 1, 'Joppa needs an authenticated worker');
-  if (sharedLogin) require(joppa.workers.length === 1, 'A shared Joppa login uses exactly one existing user actor');
-  if (sharedLogin) require(config.delivery !== 'requirement',
-    'Shared Joppa login currently supports target or branch delivery');
-  const actors = new Set(), tokens = new Set();
-  for (const worker of joppa.workers) {
-    require(text(worker.actor) && !actors.has(worker.actor), 'Joppa worker actors must be distinct');
-    if (sharedLogin) { actors.add(worker.actor); continue; }
-    require(text(worker.tokenFile) && path.isAbsolute(worker.tokenFile), 'Joppa worker tokenFile must be absolute');
-    const token = fs.realpathSync(worker.tokenFile);
-    require(fs.statSync(token).isFile() && !tokens.has(token), 'Joppa worker token files must be distinct files');
-    require((fs.statSync(token).mode & 0o077) === 0, 'Joppa token files must not grant group or other access');
-    const mounted = [config.sourceRoot, path.resolve(here, '..'), config.stateDir,
-      config.sshDir, ...(config.readOnlyRepos || []), ...(config.readWriteDirs || [])].filter(Boolean);
-    require(!mounted.some(root => inside(token, fs.existsSync(root) ? fs.realpathSync(root) : root)),
-      'Joppa token files must stay outside source, Crew, run, key and extra mount directories');
-    actors.add(worker.actor); tokens.add(token);
-  }
+  require(Array.isArray(joppa.mcpCommand) && joppa.mcpCommand.length &&
+    joppa.mcpCommand.every(arg => text(arg) && !arg.includes('\0')), 'Joppa needs the existing OAuth mcpCommand');
+  require(Array.isArray(joppa.workers) && joppa.workers.length === 1 && text(joppa.workers[0].actor),
+    'A shared Joppa login uses exactly one existing user actor');
   require(joppa.coversReference == null || (text(joppa.coversReference) && joppa.coversReference === joppa.coversReference.trim() &&
     !['acceptance', 'acceptance_checks', 'test_bindings', 'projects', 'assignee', 'commit'].includes(joppa.coversReference)),
   'joppa.coversReference must name one Task reference field other than a reserved data field');
@@ -78,10 +59,10 @@ export function validateJoppa(config) {
     require(Array.isArray(repo.gateCommands) && repo.gateCommands.length && repo.gateCommands.every(text), 'Repository needs gateCommands');
     require(repo.reviewCommands == null || Array.isArray(repo.reviewCommands) && repo.reviewCommands.length && repo.reviewCommands.every(text),
       'Repository reviewCommands must be a nonempty array of check commands');
-    if (['branch', 'requirement'].includes(config.delivery)) {
+    if (config.delivery === 'branch') {
       const review = repo.reviewCommands ?? config.reviewCommands;
       require(Array.isArray(review) && review.length && review.every(text),
-        'Branch and Requirement delivery need explicit reviewCommands for lint and focused tests');
+        'Branch delivery needs explicit reviewCommands for lint and focused tests');
     }
     require(repo.gateTimeoutSeconds == null || (Number.isSafeInteger(repo.gateTimeoutSeconds) && repo.gateTimeoutSeconds > 0),
       'Repository gateTimeoutSeconds must be a positive integer');
@@ -102,12 +83,15 @@ export function validateJoppa(config) {
     if (repo.testReport != null) validateTestReport(repo.testReport);
     ids.add(repo.id); paths.add(folder);
   }
-  require(['branch', 'target', 'requirement'].includes(config.delivery), 'delivery must be branch, target or requirement');
-  if (config.delivery === 'requirement' && !sharedLogin) {
-    const reader = joppa.readerTokenFile;
-    require(text(reader) && path.isAbsolute(reader) && fs.statSync(reader).isFile() &&
-      (fs.statSync(reader).mode & 0o077) === 0, 'Requirement delivery needs a private read-only joppa.readerTokenFile');
-    require(!tokens.has(fs.realpathSync(reader)), 'The Joppa reader must not use a worker mutation token');
+  require(['branch', 'target'].includes(config.delivery), 'delivery must be branch or target');
+  if (joppa.readerTokenFile !== undefined) {
+    const reader=joppa.readerTokenFile;
+    require(text(reader)&&path.isAbsolute(reader),'joppa.readerTokenFile must be absolute');
+    const file=fs.realpathSync(reader),stat=fs.statSync(file);
+    require(stat.isFile()&&(stat.mode&0o077)===0,'joppa.readerTokenFile must be a private read-only key file');
+    require(/^jpr_[a-f0-9]{64}$/.test(fs.readFileSync(file,'utf8').trim()),'joppa.readerTokenFile must contain a Joppa read-only key');
+    require(!joppa.workers.some(worker=>worker.tokenFile&&fs.existsSync(worker.tokenFile)&&fs.realpathSync(worker.tokenFile)===file),
+      'The Joppa reader must not use a worker mutation token');
   }
   require(text(config.worktreeRoot) && path.isAbsolute(config.worktreeRoot) &&
     inside(path.resolve(config.worktreeRoot), root) && path.resolve(config.worktreeRoot) !== root,

@@ -1,5 +1,5 @@
 """Configured modules filter every flow input before the native claim."""
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import os
 from pathlib import Path
@@ -43,6 +43,13 @@ class FlowAdmissionTests(unittest.TestCase):
                         config['batch'] = batch
                     with patch.dict(os.environ, {'MEDULLA_RUN_DIR': str(root / 'run'), 'PLANNING_JOPPA_ITEM': 'work:t1'}), \
                             patch.object(flow_stages, 'settings', return_value=config), \
-                            patch.object(flow_stages, 'client', return_value=api), self.assertRaises(ValueError):
-                        flow_stages.prepare()
+                            patch.object(flow_stages, 'client', return_value=api):
+                        if 'false' in body:
+                            with redirect_stdout(StringIO()):
+                                flow_stages.prepare()
+                            self.assertEqual(read(root / 'run/artifacts/result.json')['status'], 'skipped')
+                            self.assertFalse((root / 'run/artifacts/claim.json').exists())
+                        else:
+                            with self.assertRaises(ValueError):
+                                flow_stages.prepare()
                     self.assertEqual(api.batches, [])

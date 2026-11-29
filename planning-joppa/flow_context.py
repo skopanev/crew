@@ -196,13 +196,15 @@ def selected_matches(api, config, selected):
 def load(api, config, address):
     workspace = config["workspace"]
     schema = api.call("joppa_tree", {"workspace": workspace})["schema"]
-    help = api.call("joppa_help", {"workspace": workspace, "op": "save_object"})
     selected = object_read(api, workspace, address)
     require(matches_data(selected["document"]["data"], config["selection"]),
             "selected object data differs from the configured filter")
     require(not any(tag in (selected["document"]["data"].get("tags") or []) for tag in config.get("exclude_tags", [])),
             "selected object has an excluded tag")
     batch = flow_batch.settings(config)
+    anchor = {**selected, "revision": selected["current_revision"], "parent": selected["document"].get("parent")}
+    if not admitted_rows(config, [anchor]):
+        return {"workspace": workspace, "selected": selected, "skip_reason": "configured admission rejected the selected object"}
     fields = ["revision", *(["data.tags"] if config.get("exclude_tags") or "urgent_tag" in config else []), *([flow_batch.projection(batch[key]) for key in ("by", "unit_field", "age_field") if batch.get(key)] if batch else []),
               *[item["field"] for item in config.get("order", [])]]
     if config.get("admission_module"):
@@ -219,7 +221,8 @@ def load(api, config, address):
                 permitted = len(admitted) == len(members)
                 if permitted and config.get('exclude_children') is not None:
                     permitted = all(not children(api, config, item, config['exclude_children'], excluding=True) for item in members)
-                require(not anchor_unit or permitted, 'configured admission rejected the anchor unit')
+                if anchor_unit and not permitted:
+                    return {"workspace": workspace, "selected": selected, "skip_reason": "configured admission rejected the anchor unit"}
                 if not permitted:
                     continue
                 urgent = any(config['urgent_tag'] in (flow_batch.field(item, 'data.tags') or []) for item in members)
@@ -247,9 +250,9 @@ def load(api, config, address):
         row = next((item for item in candidates if item.get("address") == address), None) if batch else \
               next((item for item in rows if item.get("address") == address), None)
     require(row and row.get("revision") == selected["current_revision"], "selected object no longer matches the configured filter")
-    require(batch and "urgent_tag" not in config or admitted_rows(config, [row]), "configured admission rejected the selected object")
     if config.get("exclude_children") is not None:
         require(not children(api, config, selected, config["exclude_children"], excluding=True), "selected object has excluded children")
+    help = api.call("joppa_help", {"workspace": workspace, "op": "save_object"})
     refs = {}
     for field in config.get("references", []):
         spec = schema["types"][selected["kind"]].get("references", {}).get(field)

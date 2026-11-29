@@ -69,10 +69,11 @@ test('the live dashboard subtracts captured branch units while retaining slot ad
       input.items = pass.slot === 'A' ? [f.objects.get('ac:a1'), f.objects.get('ac:a3')] : [f.objects.get('ac:a2')];
       fs.writeFileSync(file + '.next', JSON.stringify(input)); fs.renameSync(file + '.next', file);
     }
-    await run.until(output => output.includes('queue: 0 queued (A 2 landing / 0 queued · B 1 landing / 0 queued)'));
+    await run.until(output => output.includes('queue: unknown queued (A 2 landing / unknown queued · B 1 landing / unknown'));
     const next = structuredClone(f.objects.get('ac:a3')); next.address = 'ac:a4'; next.document.data.delivery.branch = 'next';
     f.objects.set(next.address, next);
-    await run.until(output => output.includes('queue: 1 queued (A 2 landing / 1 queued · B 1 landing / 0 queued)'));
+    await run.until(output => output.includes('queue: unknown queued (A 2 landing / unknown queued · B 1 landing / unknown'));
+    assert.equal(f.starts().length,2,'Full slots do not discover or advance a queue cursor');
     assert.equal(f.starts().length, 2, 'The display does not free an occupied slot');
   } finally { await run.stop(); }
 });

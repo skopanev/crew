@@ -1,15 +1,4 @@
-import test from 'node:test';
-import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import {execFileSync} from 'node:child_process';
-import {requirementBranch, requirementPlan, assertRequirementHead, parsePublication} from '../requirement-delivery.mjs';
-import {publicationReader} from '../publication-guard.mjs';
-import {dependencyCheck, remoteDependencyBlocker} from '../dependencies.mjs';
-
 function fixture() {
-  const branch = requirementBranch('spec:r', 'repo');
   const types = {spec: {role: 'requirement', parents: []},
     measure: {role: 'ac', parents: ['spec']}, work: {role: 'task', parents: ['measure']}};
   const objects = new Map();
@@ -60,9 +49,9 @@ function fixture() {
     }
     throw new Error(`Unexpected read ${tool}`);
   };
-  const run = {requirement: 'spec:r', repository: 'repo', tasks: [{address: 'work:one', revision: 1}],
-    config: {FAILED_TASK_STAGE: 'review', repositories: [{id: 'repo'}], taskFields: {repository: 'body:Repository', module: 'body:Module'}}};
-  return {objects, add, read, run, branch};
+  const run = {tasks: [{address: 'work:one', revision: 1}], repository: {id: 'repo'},
+    config: {delivery: 'target', repositories: [{id: 'repo', targetBranch: 'develop'}], taskFields: {repository: 'body:Repository'}}};
+  return {objects, add, read, run};
 }
 
 

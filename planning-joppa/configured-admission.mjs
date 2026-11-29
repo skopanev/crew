@@ -45,7 +45,7 @@ function reader(config, tokenFile, signal) {
   return (tool, args) => api(service, {tokenFile}, tool, {...args, workspace: config.workspace}, {signal});
 }
 
-export async function admissionForItem(config, tokenFile, address, index = 0, signal) {
+export async function admissionForItem(config, tokenFile, address, index = 0, signal, revision) {
   config = normalizeSlots(config);
   if (config.inputs) {
     need(Number.isSafeInteger(index) && index >= 0 && index < config.inputs.length, 'invalid input index');
@@ -56,6 +56,7 @@ export async function admissionForItem(config, tokenFile, address, index = 0, si
   const item = await read('joppa_objects', {address});
   need(item?.address === address && item.historical === false && item.document?.present === true &&
     Number.isSafeInteger(item.current_revision), 'selected object is not current');
+  if (revision !== undefined && item.current_revision !== revision) return false;
   return admissionAllowed({...item, address, revision: item.current_revision, kind: item.kind,
     parent: item.document.parent, title: item.document.data?.title || address}, config, read);
 }

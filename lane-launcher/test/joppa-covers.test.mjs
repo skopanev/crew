@@ -93,12 +93,14 @@ test('selection keeps a shared Task with parent and covered acceptance rows, and
   assert.deepEqual(f.run.claim.contexts.map(context => context.address), ['ac:a1', 'req:r', 'ac:a2']);
 });
 
-test('selection skips a Task whose acceptance names a criterion outside its parent and covers', async t => {
+test('the selected Task refuses foreign acceptance before its claim', async t => {
   const f = await covering(t);
   Object.assign(f.objects.get('task:t1').document.data, {checks: ['Run one => ok'],
     acceptance_checks: [{ac: 'ac:foreign', check: 'Run one => ok'}]});
   const selected = (await nextTask(f.run.config)).candidate;
-  assert.notEqual(selected?.tasks?.[0]?.address, 'task:t1');
+  assert.equal(selected.tasks[0].address, 'task:t1');
+  await assert.rejects(claimTask(f.run, f.persist, f.runId), /BINDING_INVALID/);
+  assert.equal(batches(f).length, 0);
 });
 
 test('a partial claim save does not resend a stored data.acceptance field; covers saves pass', async t => {

@@ -142,6 +142,7 @@ nodes:
       node "$(dirname "$CREW_FLOW_STAGES")/agent-reader.mjs" prepare tasker_critic "@$a/tasker-critic-reader.json" "$a/tasker-base-mcp.json"
       echo '<signal:READY_TO_WRITE>The claim, the context and the develop trees are ready.</signal:READY_TO_WRITE>'
     on_signal:
+      SKIPPED: __exit_ok__
       READY_TO_WRITE: author
       ACTIVE: publish
       DECISION: publish

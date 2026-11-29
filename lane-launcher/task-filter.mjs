@@ -1,6 +1,6 @@
 // Joppa evaluates the filter. Crew keeps the workspace, node kinds and pagination under its control.
 import {urgentTag, selectionQuery, urgentMatches} from '../planning-joppa/urgent.mjs';
-import {taskPages, roleKinds, excludedNodeTag, coversFields} from './joppa-nodes.mjs';
+import {taskPages, excludedNodeTag, coversFields} from './joppa-nodes.mjs';
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const keys = new Set(['data', 'data_any', 'parent', 'depth', 'status', 'owner', 'assignee']);
 
@@ -26,13 +26,28 @@ export function validateTaskFilter(config) {
 
 // One server call returns urgent work or the first normal item in the configured scope.
 export async function taskCandidate(config, read, {limit = 1, cursor, page: fullPage = false} = {}) {
-  if (urgentTag(config) === undefined) return null;
   const tags = [...new Set([...(config.joppa.excludeTags || []), ...(config.repairDelivery ? [config.repairDelivery.redTag] : [])])];
-  const query = selectionQuery(config, {...config.joppa.filter, kind: await roleKinds(read, 'task')}, {
+  const repositoryField = config.taskFields?.repository;
+  const repositoryProjection = repositoryField?.startsWith('data:') ? ['data.' + repositoryField.slice(5).split('.')[0]] : ['data.body', 'data.contract'];
+  const query = selectionQuery(config, {...config.joppa.filter, kind: 'task'}, {
     fields: ['title', 'revision', 'parent', 'present', 'data.assignee', 'data.commit', 'data.priority',
-      'data.stage', 'data.delivery', 'data.tags', 'kind', ...coversFields(config)],
+      'data.stage', 'data.delivery', 'data.tags', 'kind', ...repositoryProjection, ...coversFields(config)],
     excludeTags: tags, dataNone: {'delivery.state': ['pending']},
     order: config.joppa.order ?? ['dependents desc', 'data.priority asc', 'age asc'], limit, candidate: true});
+  if (repositoryField?.startsWith('data:') && config.repositories?.length) {
+    const name = repositoryField.slice(5), allowed = config.joppa.filter?.data_any?.[name];
+    query.data_any = {...query.data_any, [name]: config.repositories.map(repo => repo.id)
+      .filter(id => !allowed || allowed.includes(id))};
+  }
+  if (config.repairDelivery) {
+    const {data_none} = query, policy = config.repairDelivery;
+    query.tiers = [{...(config.joppa.filter?.parent === undefined ? {} : {parent: config.joppa.filter.parent}),
+      ...(config.joppa.filter?.depth === undefined ? {} : {depth: config.joppa.filter.depth}), data: {...policy.redData, delivery: {state: 'pending'}},
+      data_any: {tags: [policy.redTag]},
+      data_none: {tags: (config.joppa.excludeTags || []).filter(tag => tag !== policy.redTag)}},
+      ...(query.tiers ?? [{}]).map(tier => ({...tier, data_none}))];
+    delete query.data_none;
+  }
   const page = await read('joppa_objects', {...query, ...(cursor ? {cursor} : {})});
   if (!Array.isArray(page?.items)) throw new Error('Task selection returned no items');
   return fullPage ? page : page.items;

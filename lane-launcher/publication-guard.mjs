@@ -1,5 +1,4 @@
 // Check dependency delivery before a new worker runs any repository code.
-import {requirementBranch} from './requirement-delivery.mjs';
 import {remoteDependencyBlocker} from './dependencies.mjs';
 import {taskContract, taskRepositoryChoice} from './task-contract.mjs';
 import {execFile} from 'node:child_process';
@@ -42,6 +41,7 @@ export async function guardPublications(run, read, ancestor) {
   const invalid = message => {
     const error = new Error(`DEPENDENCY_INVALID: ${message}`);
     error.code = 'DEPENDENCY_INVALID';
+    error.rejected = true;
     throw error;
   };
   const cache = new Map(), visited = new Set();
@@ -56,19 +56,10 @@ export async function guardPublications(run, read, ancestor) {
     if (!schema[value.kind]) invalid(`Dependency type is absent from the schema: ${address}`);
     return value;
   };
-  const requirement = async value => {
-    const seen = new Set();
-    while (value) {
-      if (seen.has(value.address)) invalid('Dependency parent cycle');
-      seen.add(value.address);
-      if (schema[value.kind]?.role === 'requirement') return value.address;
-      value = value.document.parent ? await object(value.document.parent, true) : null;
-    }
-    invalid('Dependency Task has no requirement ancestor');
-  };
   const pending = message => {
     const error = new Error(`DEPENDENCY_NOT_LANDED: ${message}`);
     error.code = 'DEPENDENCY_NOT_LANDED';
+    error.rejected = true;
     throw error;
   };
   async function visit(address) {
@@ -86,7 +77,7 @@ export async function guardPublications(run, read, ancestor) {
         const commit = target.document.data.commit;
         if (!commit && target.document.present === false) {
           throw Object.assign(new Error(`DEPENDENCY_REPLAN: ${target.address} is archived without a delivered commit`),
-            {code: 'DEPENDENCY_REPLAN'});
+            {code: 'DEPENDENCY_REPLAN', rejected:true});
         }
         if (!commit) continue;
         const parsed = typeof commit === 'string' && /^(?:(\S+)[ \t]+)?([0-9a-f]{40}(?:[0-9a-f]{24})?)$/.exec(commit);
@@ -100,9 +91,7 @@ export async function guardPublications(run, read, ancestor) {
           try { repo = taskRepositoryChoice(run.config, target.document.data); } catch { repo = null; }
         }
         if (!repo) invalid(`Dependency repository is not configured: ${target.address}`);
-        const internal = run.config.delivery === 'requirement' && repo.id === run.repository.id &&
-          await requirement(target) === run.requirement;
-        const branch = internal ? requirementBranch(run.requirement, repo.id) : repo.targetBranch;
+        const branch = repo.targetBranch;
         if (!await ancestor(repo, sha, branch)) pending(`${target.address} commit ${sha} is not on ${branch}`);
         continue;
       }

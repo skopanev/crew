@@ -27,7 +27,9 @@ test('an archived prerequisite without a commit returns the consumer before clai
     task.document.links = inherited ? [] : [{relation: 'depends_on', blocking: true, target: dependency.address}];
     parent.document.links = inherited ? [{relation: 'depends_on', blocking: true, target: dependency.address}] : [];
     const selected = await nextTask(f.run.config);
-    assert.equal(selected.candidate, null);
+    assert.equal(selected.candidate.id, task.address);
+    f.run.tasks = selected.candidate.tasks;
+    await assert.rejects(claimTask(f.run, f.persist, f.runId), /DEPENDENCY_REPLAN/);
     assert.equal(task.document.data.stage, f.run.config.FAILED_TASK_STAGE);
     const writes = f.calls.filter(call => call.name === 'joppa_batch').flatMap(call => call.args.operations);
     assert(writes.some(({command}) => command.op === 'note' && /DEPENDENCY_REPLAN: task:old/.test(command.text)));
@@ -54,8 +56,9 @@ test('readiness blocks an archived task without a commit and claim cannot acquir
   prerequisite.document.present = false;
   p.objects.get('task:t1').document.links = [{relation: 'depends_on', blocking: true, target: prerequisite.address}];
   p.run.tasks = [{address: 'task:t1', revision: 3}];
-  await assert.rejects(claimTask(p.run, p.persist, p.runId), /DEPENDENCY_NOT_READY: task:t2/);
-  assert.equal(p.calls.some(call => call.name === 'joppa_batch'), false);
+  await assert.rejects(claimTask(p.run, p.persist, p.runId), /DEPENDENCY_REPLAN: task:t2/);
+  assert.equal(p.objects.get('task:t1').document.data.stage, 'review');
+  assert.equal(p.objects.get('task:t1').document.data.assignee, undefined);
 });
 
 test('an archived prerequisite still needs its recorded commit on the delivery branch', async () => {
@@ -65,10 +68,10 @@ test('an archived prerequisite still needs its recorded commit on the delivery b
   let reads = 0;
   const ancestor = async () => { reads++; return false; };
   delete task.document.data.commit;
-  await assert.rejects(guardPublications(run, f.read, ancestor), {code: 'DEPENDENCY_REPLAN'});
+  await assert.rejects(guardPublications(run, f.read, ancestor), {code: 'DEPENDENCY_REPLAN',rejected:true});
   assert.equal(reads, 0);
   task.document.data.commit = `repo ${'a'.repeat(40)}`;
-  await assert.rejects(guardPublications(run, f.read, ancestor), {code: 'DEPENDENCY_NOT_LANDED'});
+  await assert.rejects(guardPublications(run, f.read, ancestor), {code: 'DEPENDENCY_NOT_LANDED',rejected:true});
   assert.equal(reads, 1);
   assert.deepEqual(await guardPublications(run, f.read, async () => true), {needsReader: false});
 });
@@ -84,15 +87,16 @@ test('a dependency return cannot overwrite a Task claimed after selection', asyn
     task.current_revision++;
   };
   const selected = await nextTask(f.run.config);
-  assert.equal(selected.candidate, null);
-  assert.equal(selected.selectionIssues[0].code, 'CANDIDATE_INVALID');
+  assert.equal(selected.candidate.id, task.address);
+  f.run.tasks = selected.candidate.tasks;
+  await assert.rejects(claimTask(f.run, f.persist, f.runId), /revision/);
   assert.equal(task.document.data.stage, 'ready');
   assert.equal(task.document.data.assignee, 'another-run');
   assert.deepEqual(task.annotations.comments, {});
   assert.equal(prerequisite.document.present, false);
 });
 
-test('preview reports an archived prerequisite without changing Joppa', async t => {
+test('preview selects without inspecting an archived prerequisite or changing Joppa', async t => {
   const f = await packageFixture(t), task = f.objects.get('task:t1');
   f.queue.splice(0, 1);
   f.run.config.launchLanes = false;
@@ -101,8 +105,8 @@ test('preview reports an archived prerequisite without changing Joppa', async t 
   task.document.links = [{relation: 'depends_on', blocking: true, target: prerequisite.address}];
   const before = structuredClone(f.objects);
   const selected = await nextTask(f.run.config);
-  assert.equal(selected.candidate, null);
-  assert.equal(selected.selectionIssues[0].code, 'DEPENDENCY_REPLAN');
+  assert.equal(selected.candidate.id, task.address);
+  assert.deepEqual(selected.selectionIssues, []);
   assert.equal(f.calls.some(call => call.name === 'joppa_batch'), false);
   assert.deepEqual(f.objects, before);
 });
@@ -125,7 +129,7 @@ test('archiving a prerequisite after claim does not hold a completed landing', a
   assert.equal(prerequisite.document.data.commit, undefined);
 });
 
-for (const dryRun of [false, true]) test(`the CLI ${dryRun ? 'dry run' : 'preview'} reports replan without writes or launch`, async t => {
+for (const dryRun of [false, true]) test(`the CLI ${dryRun ? 'dry run' : 'preview'} selects without detail reads, writes or launch`, async t => {
   const f = await setup(t, {launchLanes: dryRun});
   f.joppa.queue.splice(0, f.joppa.queue.length, 'task:t1');
   const task = f.joppa.objects.get('task:t1'), prerequisite = f.joppa.objects.get('task:t2');
@@ -134,9 +138,31 @@ for (const dryRun of [false, true]) test(`the CLI ${dryRun ? 'dry run' : 'previe
   const before = structuredClone(f.joppa.objects);
   const result = await execute(launcher, ['--config', f.configFile, dryRun ? '--dry-run' : '--once'], f.env);
   assert.equal(result.code, 0, result.stderr);
-  assert.match(result.stdout + result.stderr, /DEPENDENCY_REPLAN/);
-  assert.doesNotMatch(result.stdout, /Starting new one/);
+  assert.doesNotMatch(result.stdout + result.stderr, /DEPENDENCY_REPLAN/);
+  assert.match(result.stdout, /Starting new one/);
   assert.equal(f.calls.some(call => call.name === 'joppa_batch'), false);
   assert.equal(fs.existsSync(f.events), false);
   assert.deepEqual(f.joppa.objects, before);
+});
+
+test('preflight reports a dependency return without changing Joppa',async t=>{
+  const f=await packageFixture(t),task=f.objects.get('task:t1'),dependency=f.objects.get('task:t2');
+  dependency.document.present=false;
+  task.document.links=[{relation:'depends_on',blocking:true,target:dependency.address}];
+  f.run.tasks=[{address:task.address,revision:task.current_revision}];
+  const before=structuredClone(f.objects);
+  const result=await claimTask(f.run,()=>assert.fail('preflight persist'),f.runId,{preflight:true});
+  assert.deepEqual(result.replan,{task:task.address,blocker:dependency.address});
+  assert.deepEqual(f.objects,before);
+  assert.equal(f.calls.some(call=>call.name==='joppa_batch'),false);
+  await assert.rejects(claimTask(f.run,f.persist,f.runId),{code:'DEPENDENCY_REPLAN'});
+  assert.equal(f.calls.filter(call=>call.name==='joppa_batch').length,1);
+});
+
+test('a transport error remains technical during claim preflight',async t=>{
+  const f=await packageFixture(t);
+  f.run.config.joppa.mcpCommand=[process.execPath,'-e','process.exit(1)'];
+  await assert.rejects(claimTask(f.run,()=>assert.fail('preflight persist'),f.runId,{preflight:true}),
+    error=>error.name==='JoppaTransportError'&&error.code==='JOPPA_UNAVAILABLE'&&error.rejected!==true);
+  assert.equal(f.calls.length,0);
 });

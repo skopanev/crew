@@ -21,6 +21,7 @@ nodes:
       [ -n "$WORKTREE_ROOT" ] && [ -n "$FAILED_DATA" ]
       exec "$PLANNING_PYTHON" "$CREW_FLOW_STAGES" prepare
     on_signal:
+      SKIPPED: __exit_ok__
       PREPARED: build
       __failed__: failed
       __default__: failed

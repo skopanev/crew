@@ -136,8 +136,8 @@ READ_TOOLS = frozenset(("joppa_search", "joppa_tree", "joppa_objects", "joppa_he
 
 class Reader:
     """Expose workspace reads to agents. Keep publication in the workflow."""
-    def __init__(self, api, workspace, target):
-        self.api, self.workspace, self.target = api, workspace, target
+    def __init__(self, api, workspace):
+        self.api, self.workspace = api, workspace
         from reader_files import Files
         self.files = Files()
 
@@ -189,41 +189,7 @@ class Reader:
         if args.get("item_id"):
             raise MCPError("Use workspace and a full object address instead of item_id")
         args.setdefault("workspace", self.workspace)
-        address = args.get("address") if name == "joppa_objects" else None
-        if isinstance(address, str) and "," in address:
-            return {"items": [self.call(name, {**args, "address": part.strip()}) for part in address.split(",")]}
-        raw_call = getattr(self.api, "raw_call", self.api.call)
-        fenced = self.target is not None and address and not args.get("revision") and not args.get("history")
-        # A selected read gets the revision from the same server snapshot. Joppa advances it on every
-        # change of the node's own document, so it fences the selection. The caller's shape stays.
-        injected = fenced and isinstance(args.get("fields"), list) and "revision" not in args["fields"]
-        if injected:
-            args["fields"] = [*args["fields"], "revision"]
-        result = raw_call(name, args)
-        if fenced:
-            import context
-            obj = context.object_read(self.api, args["workspace"], address)
-            if isinstance(args.get("fields"), list):
-                if result.get("revision") != obj.get("current_revision"):
-                    raise MCPError("Joppa object changed before its planning snapshot")
-            elif "document" in result or "data" in result:
-                observed = normalize_detail(args, result)
-                if (obj.get("document") != observed.get("document")
-                        or obj.get("current_revision") != observed.get("current_revision")):
-                    raise MCPError("Joppa object changed before its planning snapshot")
-            if isinstance(result.get("comments"), dict):
-                comments = obj.get("annotations", {}).get("comments", {})
-                if (result["comments"].get("total", len(comments)) != len(comments)
-                        or any(comments.get(comment["id"]) != comment for comment in result["comments"].get("items", []))):
-                    raise MCPError("Joppa comments changed before their planning snapshot")
-            # A sparse read without comments says nothing about them. The snapshot reads them itself.
-            elif ("annotations" in result and not result["annotations"].get("comments")
-                  and obj.get("annotations", {}).get("comments")):
-                raise MCPError("Joppa comments changed before their planning snapshot")
-            context.capture_object(self.target, args["workspace"], obj, self.api)
-        if injected:
-            result = {key: value for key, value in result.items() if key != "revision"}
-        return result
+        return getattr(self.api, "raw_call", self.api.call)(name, args)
 
 
 from reader_server import serve
@@ -240,11 +206,9 @@ if __name__ == "__main__":
     credentials = parser.add_mutually_exclusive_group(required=True)
     credentials.add_argument("--token-file")
     credentials.add_argument("--mcp-command", type=json.loads)
-    parser.add_argument("--artifacts")
     args = parser.parse_args()
     try:
-        serve(Reader(Joppa(args.url, args.token_file, args.mcp_command), args.workspace,
-                     Path(args.artifacts) if args.artifacts else None))
+        serve(Reader(Joppa(args.url, args.token_file, args.mcp_command), args.workspace))
     except (MCPError, ValueError, OSError) as error:
         print("Joppa reader: " + str(error), file=sys.stderr)
         sys.exit(1)

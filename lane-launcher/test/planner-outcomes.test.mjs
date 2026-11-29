@@ -137,7 +137,8 @@ test('an active worker shows RUNNING while terminal rows without a reason retain
 test('the planning monitor shows complete long verdicts at wide and narrow table widths', async t => {
   const f = fixture(t, {stage: 'to_implement', code: 'ALREADY_IN_DEVELOP'});
   const file = path.join(f.root, 'config.json');
-  fs.writeFileSync(file, JSON.stringify({workspace: 'sample', runs_folder: f.root, result_colors: colors}));
+  const workflow = path.join(f.root, 'workflow.yaml'); fs.writeFileSync(workflow, 'nodes: {}\n');
+  fs.writeFileSync(file, JSON.stringify({workflow, selection: {kind: 'ac'}, mcp_command: ['unused'], workspace: 'sample', runs_folder: f.root, result_colors: colors}));
   for (const width of [240, 40]) {
     const run = watch(t, planner, ['--config', file, '--monitor'], {...process.env, COLUMNS: String(width), NO_COLOR: '1'});
     await run.until(output => /STATUS/.test(output) && /Ctrl\+C to stop/.test(output));

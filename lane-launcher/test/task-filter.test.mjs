@@ -32,14 +32,14 @@ test('native data filtering narrows available Tasks without hiding assigned Task
   const result = await nextTask(f.run.config);
   assert.equal(result.candidate.id, 'task:t2');
   assert.equal(result.available, 1);
-  assert.equal(result.held, 1);
+  assert.equal(result.held, 0);
   assert.deepEqual([...f.objects.values()], before);
   assert.deepEqual(f.calls.find(call => call.args.data)?.args.data, {stage: 'approved'});
   f.run.config.joppa.filter.data.stage = 'missing-project-value';
   const empty = await nextTask(f.run.config);
   assert.equal(empty.available, 0);
   assert.equal(empty.candidate, null);
-  assert.equal(empty.held, 1);
+  assert.equal(empty.held, 0);
 });
 
 test('every selected Task must match before the claim writes anything', async t => {

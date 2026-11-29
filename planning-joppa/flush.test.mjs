@@ -114,3 +114,25 @@ for (const shape of ['slots', 'inputs', 'default']) {
     assert.equal(JSON.stringify(raw), original);
   });
 }
+
+for (const execution of ['inline', 'detached']) test(`both ${execution} slot flushes retain their own frozen request`, async t => {
+  const f = await slotsFixture(t, {execution, concurrency:2});
+  f.write({...f.config, concurrency:2, batch:{size:5,min_size:5,by:'data.repository'}});
+  const requests = requestFlush(f.configFile);
+  const run = f.start();
+  try {
+    await run.until(() => f.starts().length === 2 && requests.every(request => !fs.existsSync(request.file)));
+    const records = fs.readdirSync(f.config.runs_folder).flatMap(name => {
+      const file = path.join(f.config.runs_folder,name,'launch.json');
+      return fs.existsSync(file) ? [JSON.parse(fs.readFileSync(file,'utf8'))] : [];
+    });
+    assert.equal(records.length, 2);
+    for (const record of records) {
+      assert.equal(record.flush_request.id, requests.find(request => request.slot === record.slot).id);
+      const captured = normalizeSlots(JSON.parse(fs.readFileSync(record.args[record.args.indexOf('--config')+1],'utf8')));
+      assert.equal(captured.inputs[record.input].batch.min_size, 1);
+    }
+    await pause(1100);
+    assert.equal(f.starts().length,2);
+  } finally {await run.stop();}
+});

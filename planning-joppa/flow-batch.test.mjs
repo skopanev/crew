@@ -51,7 +51,7 @@ test('small batches require idle evidence even when the age threshold passed', t
   }
 });
 
-test('queue counts cover all profiles, preserve selection order, and count each branch once', async t => {
+test('a free-slot window preserves profile order and counts observed branches once', async t => {
   const f = await plannerFixture(t);
   for (const [id, repo] of [['ac:a1', 'service'], ['ac:a2', 'other']]) {
     Object.assign(f.objects.get(id).document.data, {repository: repo, delivery: {branch: 'same'}});
@@ -64,7 +64,7 @@ test('queue counts cover all profiles, preserve selection order, and count each 
   const selected = await nextConfiguredItem(config, f.config.token_file);
   assert.equal(selected.next.address, 'ac:a1');
   assert.equal(selected.next.input, 0);
-  assert.equal(queueLabel(selected.queue), 'queue: 2 queued (service 0 landing / 1 queued · other 0 landing / 1 queued)');
+  assert.equal(queueLabel(selected.queue), 'queue: 1 queued (service 0 landing / 1 queued)');
   const rows = [{address: 'a', group: 'service', unit: 'same', 'data.tags': []},
     {address: 'b', group: 'service', unit: 'same', 'data.tags': []},
     {address: 'c', group: 'service', unit: 'hidden', 'data.tags': ['exclude']}];

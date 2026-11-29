@@ -57,6 +57,14 @@ def prepare():
     api = client(config)
     assignment = flow_context.load(api, config, os.environ["PLANNING_JOPPA_ITEM"])
     selected = assignment["selected"]
+    if assignment.get("skip_reason"):
+        if config.get("slot"):
+            assignment["slot"] = config["slot"]
+        write(target / "input.json", assignment)
+        write(target / "result.json", {"status": "skipped", "reason_code": "ADMISSION_SKIP",
+              "reason": assignment["skip_reason"], "selected_revision": selected["current_revision"]})
+        signal("SKIPPED", assignment["skip_reason"])
+        return
     contracts = {}
     for role in (config.get("context") or {}).get("roles", {}):
         require(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", role), "invalid context role key")

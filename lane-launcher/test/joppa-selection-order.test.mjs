@@ -19,62 +19,32 @@ async function fixture(t) {
   return f;
 }
 
-test('a server order reaches the Task list as written and the first listed Task wins over the client order', async t => {
+test('Joppa applies the requested order before its free-slot limit', async t => {
   const f = await fixture(t);
-  assert.equal((await nextTask(f.run.config)).candidate.id, 'task:t2', 'without a server order the client sorts by priority');
-  assert.equal(listCalls(f).filter(call => call.args.order !== undefined).length, 0);
-  f.calls.length = 0;
-  assert.equal((await nextTask(withOrder(f))).candidate.id, 'task:t1');
-  assert.deepEqual(listCalls(f).map(call => call.args.order), [order]);
+  assert.equal((await nextTask(withOrder(f, {order: 'data.priority asc'}))).candidate.id, 'task:t2');
+  assert.deepEqual([listCalls(f)[0].args.order].flat(), ['data.priority asc']);
   f.calls.length = 0;
   assert.equal((await nextTask(withOrder(f, {order: 'data.priority desc'}))).candidate.id, 'task:t1');
-  assert.deepEqual(listCalls(f).map(call => call.args.order), [['data.priority desc']]);
+  assert.deepEqual([listCalls(f)[0].args.order].flat(), ['data.priority desc']);
+  assert.equal(f.calls.length, 1);
+  assert.equal(detailReads(f).length, 0);
 });
 
-test('with a server order only the chosen Task is read in detail', async t => {
+test('the native blocked filter excludes a prerequisite before the window', async t => {
   const f = await fixture(t);
-  const selected = await nextTask(withOrder(f));
-  const read = new Set(detailReads(f).flatMap(names));
-  assert.ok(read.has('task:t1'));
-  assert.equal(read.has('task:t2'), false);
-  assert.equal(detailReads(f).some(call => call.args.address.includes(',')), false);
-  assert.equal(selected.available, 1, 'available counts the Tasks that passed the checks');
-  f.calls.length = 0;
-  await nextTask(f.run.config);
-  assert.ok(detailReads(f).some(call => call.args.address.includes(',')), 'the client order batches the details of every open Task');
+  f.objects.get('task:t1').blocked = true;
+  assert.equal((await nextTask(withOrder(f))).candidate.id, 'task:t2');
+  assert.equal(listCalls(f)[0].args.blocked, false);
+  assert.equal(detailReads(f).length, 0);
 });
 
-test('a listed Task that fails a check gives way to the next listed Task', async t => {
+test('repair work enters the same native query before normal work', async t => {
   const f = await fixture(t);
-  f.objects.get('task:t1').document.links = [{relation: 'depends_on', blocking: true, target: 'task:later'}];
-  f.objects.set('task:later', {...structuredClone(f.objects.get('task:t1')), address: 'task:later'});
-  const selected = await nextTask(withOrder(f));
-  assert.equal(selected.candidate.id, 'task:t2');
-});
-
-test('a red pending Task keeps the first place before the server order', async t => {
-  const f = await fixture(t);
-  Object.assign(f, {run: {...f.run, config: {...f.run.config, delivery: 'branch',
-    joppa: {...f.run.config.joppa, excludeTags: ['stuck']},
-    repairDelivery: {redTag: 'lander-red', runsFolder: f.root, parentStage: 'ready', returnStage: 'review', defectTaskStage: 'review',
-      attemptField: 'repair_attempt', maxAttempts: 2, exhaustedTag: 'stuck', redData: {hold: 'LANDER_RED'}}}}});
-  f.objects.get('ac:a2').document.data.stage = 'ready';
-  f.queue.splice(f.queue.indexOf('task:t1'), 1, 'task:t2', 'task:t1');
-  Object.assign(f.objects.get('task:t2').document.data, {priority: 'p1', tags: ['lander-red'], hold: 'LANDER_RED', delivery: {state: 'pending', branch: 'saved'}});
-  const selected = await nextTask(withOrder(f));
-  assert.equal(detailReads(f)[0].args.address, 'task:t2', 'the repair is read first');
-  assert.equal(selected.candidate.id, 'task:t1', 'a repair without saved evidence gives way to the next listed Task');
-  assert.ok(selected.selectionIssues.some(issue => issue.task === 'task:t2'));
-});
-
-test('requirement delivery keeps the client order: the list carries no server order and every open Task is read', async t => {
-  const f = await fixture(t);
-  const config = {...withOrder(f), delivery: 'requirement'};
-  // The fixture has no Requirement branch, so the pass ends at its remote read. The list calls come first.
-  await nextTask(config).catch(() => null);
-  assert.equal(listCalls(f).filter(call => call.args.order !== undefined || call.args.blocked !== undefined).length, 0);
-  assert.ok(detailReads(f).some(call => call.args.address.includes(',')), 'every open Task is read in detail');
-  assert.equal(listCalls(f).filter(call => call.args.fields?.includes('blocked')).length, 0, 'no computed field is asked for');
+  const config = {...withOrder(f), delivery: 'branch', repairDelivery: {redTag: 'lander-red', redData: {hold: 'LANDER_RED'}}};
+  Object.assign(f.objects.get('task:t2').document.data, {tags: ['lander-red'], hold: 'LANDER_RED', delivery: {state: 'pending', branch: 'saved'}});
+  assert.equal((await nextTask(config)).candidate.id, 'task:t2');
+  assert.equal(f.calls.length, 1);
+  assert.equal(detailReads(f).length, 0);
 });
 
 test('validateJoppa refuses a bad server order at load', async t => {

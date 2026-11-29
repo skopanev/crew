@@ -66,6 +66,7 @@ nodes:
       node "$reader" prepare decider_critic "$(files critic.md contract-decider.md contract-audit.md decider-assignment.json draft.json)" "$a/reader-mcp.json"
       echo '<signal:PREPARED>The decision context and the live contracts are ready.</signal:PREPARED>'
     on_signal:
+      SKIPPED: __exit_ok__
       PREPARED: author
       BLOCKED: __exit_fail__
       __failed__: failed

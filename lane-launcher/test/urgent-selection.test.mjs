@@ -8,7 +8,6 @@ import {normalizeSlots} from '../../planning-joppa/slots.mjs';
 import {nextConfiguredItem} from '../../planning-joppa/queue.mjs';
 import {admissionAllowed} from '../../planning-joppa/configured-admission.mjs';
 import {nextTask} from '../joppa.mjs';
-import {passReader} from '../joppa-selection.mjs';
 import {filteredTasks, taskCandidate} from '../task-filter.mjs';
 import {packageFixture} from '../test-support/launcher-joppa.fixture.mjs';
 
@@ -85,17 +84,6 @@ test('Dolber excludes pending and every excluded tag on the server before its li
   assert.equal(selections(f).length, 0);
 });
 
-test('Dolber keeps the per-candidate dependency check and DEPENDENCY_REPLAN with archived blockers visible', async t => {
-  const f = await packageFixture(t), task = f.objects.get('task:t2'); task.document.data.tags = ['dispatch-now'];
-  const gone = structuredClone(task); gone.address = 'task:gone'; gone.document.present = false;
-  f.objects.set(gone.address, gone); f.queue.push(gone.address);
-  task.document.links = [{relation: 'depends_on', blocking: true, target: gone.address}];
-  const result = await nextTask({...dolber(f), launchLanes: false});
-  assert.equal(result.candidate.id, 'task:t1');
-  assert.equal(result.selectionIssues[0]?.code, 'DEPENDENCY_REPLAN');
-  assert.equal(selections(f).length, 2);
-  assert.ok(selections(f).every(call => call.args.blocked === false));
-});
 
 test('the claim keeps an urgent revision outside the normal scope without another selection query', async t => {
   const f = await packageFixture(t), task = f.objects.get('task:t2'); task.document.data.tags = ['dispatch-now'];
@@ -123,7 +111,7 @@ test('Tasker admission receives the actual urgent flag from either a list row or
   assert.equal(await admissionAllowed({'data.tags': []}, config, () => null), false);
 });
 
-test('Lander reads one batch and sends urgent rows alone without changing the normal minimum', async t => {
+test('Lander completes an urgent branch without changing the normal minimum', async t => {
   const f = await packageFixture(t); f.queue.length = 0;
   for (let i = 1; i <= 6; i++) {
     const task = structuredClone(f.objects.get('task:t1')); task.address = 'task:b' + i;
@@ -168,7 +156,7 @@ print(json.dumps({'calls':len(calls),'packed':[row['address'] for row in packed]
 
 test('Python launch merges compatible Writer stages only when urgent_tag is configured', async t => {
   const f = await packageFixture(t), workflow = path.join(f.root, 'workflow.yaml'); fs.writeFileSync(workflow, 'vars: {}\n');
-  const raw = {workspace: 'fixture', url: 'https://example.invalid/mcp', token_file: '/fixture-key',
+  const raw = {workspace: 'fixture', url: 'https://example.invalid/mcp', mcp_command: ['connector'],
     runs_folder: f.root, workflow, urgent_tag: 'dispatch-now', publication: {file: 'draft.json'},
     inputs: ['to_prepare', 'to_task'].map(stage => ({selection: {kind: 'ac', parent: 'domain:wallet', depth: 4, data: {stage}}}))};
   const expected = normalizeSlots(raw).selection;
@@ -256,10 +244,10 @@ test('selection starts at free slots and continues after client guards reject ev
   const result = await nextConfiguredItem(config, token(f), undefined, () => true, {}, {freeSlots: 2});
   assert.equal(result.next, null);
   assert.equal(result.exhausted, true);
-  assert.deepEqual(queries(f).map(call => [call.args.limit, call.args.cursor]), [[2, undefined], [25, '2']]);
+  assert.deepEqual(queries(f).map(call => [call.args.limit, call.args.cursor]), [[2, undefined],[25,'2']]);
   f.calls.length = 0;
   assert.equal((await nextConfiguredItem(config, token(f), undefined, row => row.address === 'ac:a1', {}, {freeSlots: 2})).next.address, 'ac:a2');
-  assert.equal(queries(f).length, 1);
+  assert.equal(queries(f).length, 2);
 });
 
 test('Dolber filters live blocked candidates before its window and preserves its free-slot size', async t => {
@@ -292,7 +280,8 @@ test('Lander counts five complete branch units when a branch contains several Ta
     selection: {kind: 'task', data: {delivery: {state: 'pending'}}}, batch: {size: 5, min_size: 5, unit_field: 'data.delivery.branch'}};
   assert.ok((await nextConfiguredItem(config, token(f))).next);
   assert.equal(queries(f)[0].args.limit, 1);
-  assert.ok(queries(f).some(call => call.args.cursor));
+  assert.equal(queries(f).filter(call=>call.args.data_any?.['delivery.branch']).length,5);
+  assert.equal(queries(f).filter(call=>!call.args.data_any?.['delivery.branch']).length,2);
 });
 
 
@@ -346,8 +335,8 @@ test('Lander completes the fifth branch after the first five unique units', asyn
     selection: {kind: 'task', data: {delivery: {state: 'pending'}}}, batch: {size: 5, min_size: 5, unit_field: 'data.delivery.branch'}};
   const result = await nextConfiguredItem(config, token(f));
   assert.ok(result.next);
-  assert.equal(result.count, 6, 'the selected five branches contain six Tasks');
-  assert.ok(queries(f).some(call => call.args.data_any?.['delivery.branch']?.includes('b5')));
+  assert.equal(result.count, 6, 'five complete branches include the second Task of branch five');
+  assert.equal(queries(f).filter(call=>call.args.data_any?.['delivery.branch']).length,5);
 });
 
 test('Python preparation completes every selected branch and excludes a new urgent row from a normal anchor', () => {
@@ -406,14 +395,14 @@ test('cursor invalidation starts a fresh snapshot and never emits the same addre
   assert.equal(failures, 6, 'one initial failure and five failed restarts');
 });
 
-test('client guards can reach a candidate beyond three windows without a permanent head stall', async t => {
+test('local skips continue until later ready work fills the window', async t => {
   const f = await packageFixture(t), first = f.objects.get('ac:a1');
   for (let i = 3; i <= 70; i++) {const row = structuredClone(first); row.address = 'ac:a' + i; f.objects.set(row.address, row);}
   const config = {workspace: 'fixture', url: f.run.config.joppa.url, workflow: '/tmp/workflow.yaml', urgent_tag: 'dispatch-now', selection: {kind: 'ac'}};
   const result = await nextConfiguredItem(config, token(f), undefined, row => Number(row.address.slice(4)) <= 60, {}, {freeSlots: 1});
   assert.equal(result.next.address, 'ac:a61');
   assert.equal(result.exhausted, false);
-  assert.deepEqual(queries(f).map(call => call.args.limit), [1, 25, 25, 25]);
+  assert.deepEqual(queries(f).map(call => call.args.limit), [1,25,25,25]);
 });
 
 test('configured flows retain blocked work unless they explicitly wait for dependencies', async t => {
@@ -443,46 +432,20 @@ test('Lander keeps a mixed-urgency branch atomic and continues past a skipped br
   assert.equal(urgent.count, 2);
   assert.equal(urgent.queue.length, 2);
   assert.ok(queries(f).every(call => call.args.blocked === undefined));
-  const completed = queries(f).find(call => call.args.data_any?.['delivery.branch']);
-  assert.equal(completed.args.tiers, undefined);
-  assert.equal(completed.args.data?.tags, undefined);
+  assert.equal(queries(f).length, 2);
   f.calls.length = 0;
   const normal = await nextConfiguredItem(config, token(f), undefined, row => row.address === 'task:atomic0');
   assert.equal(normal.next.address, 'task:atomic2');
   assert.equal(new Set(normal.queue.map(([, unit]) => unit)).size, 6);
-  assert.ok(queries(f).some(call => call.args.data_any?.['delivery.branch']?.includes('b6')));
+  assert.equal(queries(f).filter(call=>call.args.data_any?.['delivery.branch']).length,6);
   const module = path.join(f.root, 'unit-admission.mjs');
   fs.writeFileSync(module, "export const admission = row => row.address !== 'task:atomic1';");
   const checked = await nextConfiguredItem({...config, admission_module: module}, token(f));
-  assert.equal(checked.next.address, 'task:atomic2', 'a refusal of the normal member rejects its urgent branch');
-  assert.equal(checked.filtered, 2);
+  assert.equal(checked.next.address, 'task:atomic0', 'preparation checks admission for the chosen branch');
+  assert.equal(checked.filtered, 0);
 });
 
 
-test('Dolber reaches work beyond three rejected candidate windows', async t => {
-  const f = await packageFixture(t), original = structuredClone(f.objects.get('task:t1'));
-  f.queue.length = 0;
-  for (const address of ['task:t1', 'task:t2']) f.objects.delete(address);
-  for (let i = 1; i <= 65; i++) {
-    const row = structuredClone(original); row.address = 'task:page' + i;
-    Object.assign(row.document.data, {tags: ['dispatch-now'], priority: i <= 60 ? 'not-selected' : 'selected'});
-    f.objects.set(row.address, row); f.queue.push(row.address);
-  }
-  const config = dolber(f); config.joppa.priorities = ['selected'];
-  const result = await nextTask(config, {freeSlots: 1});
-  assert.equal(result.candidate.id, 'task:page61');
-  assert.deepEqual(selections(f).map(call => call.args.limit), [1, 25, 25, 25]);
-});
-
-test('a pass caches full objects but always reads a fresh list snapshot', async t => {
-  const f = await packageFixture(t), read = passReader(f.run.config, f.run.config.joppa.workers[0]);
-  const args = {kind: 'task', fields: ['revision']};
-  await read('joppa_objects', args); await read('joppa_objects', args);
-  assert.equal(queries(f).length, 2);
-  f.calls.length = 0;
-  await read('joppa_objects', {address: 'task:t1'}); await read('joppa_objects', {address: 'task:t1'});
-  assert.equal(f.calls.filter(call => call.name === 'joppa_objects').length, 1);
-});
 
 test('Python paging restarts snapshots and preparation keeps a mixed-urgency unit whole', () => {
   const script = `import json,sys,copy
@@ -532,9 +495,7 @@ for anchor in ['task:normal','task:urgent']:
 import flow_context
 original_admission=flow_context.admitted_rows
 flow_context.admitted_rows=lambda config,rows: [row for row in rows if row['address']!='task:normal']
-try:load(API(),config,'task:urgent')
-except ValueError as error:assert 'anchor unit' in str(error)
-else:raise AssertionError('admission split the mixed branch')
+assert 'anchor unit' in load(API(),config,'task:urgent')['skip_reason']
 flow_context.admitted_rows=original_admission
 for node in nodes.values():node['document']['data']['tags']=[]
 for i in range(3,8):

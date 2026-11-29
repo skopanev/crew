@@ -86,6 +86,7 @@ nodes:
       node "$common" prepare writer_critic "$files"
       echo '<signal:PREPARED>The claim and the complete Writer view are ready.</signal:PREPARED>'
     on_signal:
+      SKIPPED: __exit_ok__
       PREPARED: author
       BLOCKED: __exit_fail__
       # The failed node records the result when the shared stage did not.

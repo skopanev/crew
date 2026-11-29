@@ -2,25 +2,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {createHash} from 'node:crypto';
 import {createScreen, renderRunTable} from '../lane-launcher/dashboard.mjs';
 import {lock as dispatcherLock} from './run-files.mjs';
 import {plannerRows, titleCell} from './run-rows.mjs';
-import {readyRequirements} from './queue.mjs';
 import {HANDOFF_CHANGED, plannerConfig, plannerIdentity} from './planner-config.mjs';
 import {configReloader} from '../lane-launcher/config-reload.mjs';
 import {PlannerRuns} from './planner-runs.mjs';
 import {DetachedPlannerRuns, dispatcherId, stopDetachedRun} from './detached-runs.mjs';
 import {queueLabel} from './flow-batch.mjs';
 import {hasSlots} from './slots.mjs';
-import {admissionForItem} from './configured-admission.mjs';
 import {landingQueue} from './queue-display.mjs';
 import {availableCounts, availabilityLabel} from './availability.mjs';
 import {pendingFlush, consumeFlush} from './flush.mjs';
+import {admissionForItem} from './configured-admission.mjs';
 import {configuredSelection} from './configured-selection.mjs';
 import {avgPace} from '../lane-launcher/avg-pace.mjs';
 export {plannerRows, titleCell} from './run-rows.mjs';
-export {readyCriteria, groupRequirements, readyRequirements, nextConfiguredItem} from './queue.mjs';
+export {nextConfiguredItem} from './queue.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tones = {blue: '1;34', yellow: '1;33', orange: '38;5;208', gray: '90', red: '1;31', ready: '1;38;2;70;230;90', finished: '37'};
@@ -39,18 +37,17 @@ export async function main(argv) {
   };
   const file = option('--config') || positional;
   const ac = option('--ac-id');
-  const requirement = option('--req-id');
   const item = option('--item-id');
   const stopRun = option('--stop-run');
-  const fixed = ac || requirement || item;
+  const fixed = ac || item;
   const once = argv.includes('--once');
   const monitor = argv.includes('--monitor');
   const dryRun = argv.includes('--dry-run');
   if (!file || argv.some(value => !['--once', '--dry-run', '--monitor'].includes(value)) ||
-      Number(Boolean(ac)) + Number(Boolean(requirement)) + Number(Boolean(item)) + Number(monitor) > 1) {
-    throw new Error('Usage: sh lane-launcher/planner-joppa.sh CONFIG [--req-id REQ | --ac-id AC | --item-id ITEM | --monitor | --stop-run RUN_ID] [--once] [--dry-run]');
+      Number(Boolean(ac)) + Number(Boolean(item)) + Number(monitor) > 1) {
+    throw new Error('Usage: sh lane-launcher/planner-joppa.sh CONFIG [--ac-id AC | --item-id ITEM | --monitor | --stop-run RUN_ID] [--once] [--dry-run]');
   }
-  if (dryRun && !fixed) throw new Error('--dry-run needs --req-id, --ac-id or --item-id');
+  if (dryRun && !fixed) throw new Error('--dry-run needs --ac-id or --item-id');
   const configFile = path.resolve(file);
   const automatic = !fixed && !monitor;
   const bytes = fs.readFileSync(configFile);
@@ -66,15 +63,10 @@ export async function main(argv) {
   // launch.py compares the bytes it parses with this digest before it claims or starts Medulla.
   const handoff = () => ({...process.env, PLANNING_JOPPA_HANDOFF_DIGEST: digest});
   const args = [path.join(here, 'run.sh'), '--config', configFile, ...(ac ? ['--ac-id', ac] : []),
-    ...(requirement ? ['--req-id', requirement] : []), ...(item ? ['--item-id', item] : []), ...(dryRun ? ['--dry-run'] : [])];
+    ...(item ? ['--item-id', item] : []), ...(dryRun ? ['--dry-run'] : [])];
   if (dryRun) {
     const child = spawn('sh', args, {stdio: 'inherit', env: handoff()});
     process.exitCode = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve); });
-    return;
-  }
-  if (fixed && config.workflow && !await admissionForItem(config, tokenFile, ac || item,
-      Number(process.env.PLANNING_JOPPA_INPUT ?? 0))) {
-    console.log('Skipped by configured admission: ' + (ac || item));
     return;
   }
   const state = {message: fixed ? `Planning ${fixed}` :
@@ -106,7 +98,7 @@ export async function main(argv) {
     return [config.workflow ? path.basename(path.dirname(config.workflow)).toUpperCase() : 'PLANNING JOPPA',
       `workspace: ${config.workspace} · ${Math.max(pool.size, rows.filter(row => row.active).length)} running · concurrency ${concurrency}` +
         (config.workflow ? ` · ${availabilityLabel(state)}` : '') + ` · ${avgPace(rows)} · last 30 runs`,
-      ...(state.queue === undefined ? [] : [queueLabel(state.queue, state.occupied, landingQueue(rows, config, active)).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, width)]),
+      ...(state.queue === undefined ? [] : [queueLabel(state.queue, state.occupied, landingQueue(rows, config, active), state.queueComplete).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, width)]),
       ...(flushes.length ? [('flush requested: ' + [...new Set(flushes.map(request => request.slot))].join(' · ')).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, width)] : []),
       '─'.repeat(width), ...table,
       ...(state.error ? [String(state.error).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, width)] : []),
@@ -148,23 +140,19 @@ export async function main(argv) {
     draw();
     ticker = setInterval(() => { if (screen) draw(); }, 5000);
     do {
-      let selected = requirement, attemptKey = null, inputIndex, slot, flush = null, scope = '--req-id';
+      let selected, attemptKey = null, inputIndex, slot, flush = null, scope = '--item-id', candidates = [];
       if (automatic) {
-        // A configured inline pass runs on its own config copy (planner-runs.mjs), so only the planner flow waits.
-        const frozen = pool.size && !detached && !config.workflow;
-        if (frozen) {
-          try {
-            if (createHash('sha256').update(fs.readFileSync(configFile)).digest('hex') !== digest) {
-              state.error = 'Config changed; waiting for active passes to end';
-              await pause(); continue;
-            }
-          } catch (error) { state.error = `Config read failed: ${error.message}`; await pause(); continue; }
-        }
         state.error = null;
-        // Detached and configured inline passes keep their snapshots. Planner passes finish before config reload.
-        const loaded = frozen ? {config: {config, interval, concurrency, tokenFile, digest}} : reload();
+        const loaded = reload();
         ({config, interval, concurrency, tokenFile, digest} = loaded.config);
         const notice = loaded.reloaded ? 'config reloaded · ' : '';
+        if (loaded.error) {
+          state.error = loaded.error;
+          draw();
+          if (once) { process.exitCode = 2; break; }
+          await pause();
+          continue;
+        }
         if (config.workflow) state.available = undefined;
         try {
           const rows = plannerRows(root, pool.current, Infinity, {...config, dispatcherId: owner});
@@ -188,13 +176,15 @@ export async function main(argv) {
           } else if (config.workflow) {
             // Retry policy affects selection only. Busy and held runs remain excluded.
             selection = new AbortController();
-            const {count, next, filtered, queue, occupied, stats, flush: requested} = await configuredSelection({
+            const {count, next, candidates: window, filtered, queue, occupied, stats, flush: requested, queueComplete} = await configuredSelection({
               config, root, tokenFile, signal: selection.signal, rows, pool, detached, concurrency, attempted, cooldowns});
             state.occupied = occupied;
+            state.queueComplete = queueComplete;
             if (stats.checked) state.skipped = stats.skipped || 0;
             state.queue = config.batch?.by || hasSlots(config) ? queue : undefined;
             selection = null;
             if (next) {
+              candidates = window.slice(1);
               ({address: selected, attemptKey} = next);
               inputIndex = next.input;
               slot = next.slot;
@@ -203,17 +193,6 @@ export async function main(argv) {
               attempted.add(attemptKey);
               state.message = notice.trim();
             } else state.message = `${notice}Items: ${count} selected · ${filtered ? `${filtered} excluded by filters` : 'no unattempted items'} · next check in ${interval}s`;
-          } else {
-            selection = new AbortController();
-            const candidates = await readyRequirements(config, tokenFile, selection.signal);
-            selection = null;
-            const next = candidates.find(row => !busy(row.address) && !attempted.has(row.attemptKey));
-            if (next) {
-              selected = next.address;
-              attemptKey = next.attemptKey;
-              attempted.add(attemptKey);
-              state.message = `${notice}Planning ${next.address} · ${next.title}`;
-            } else state.message = `${notice}Requirements: ${candidates.length} ready · no unattempted Requirements · next check in ${interval}s`;
           }
         } catch (error) { state.error = `Selection failed: ${error.message}`; }
         if (state.error && once && !stopped) process.exitCode = 2;
@@ -221,6 +200,12 @@ export async function main(argv) {
       }
       if (stopped) break;
       if (ac || item || selected) {
+        if (fixed && config.workflow && !await admissionForItem(config, tokenFile, ac || item)) {
+          state.skipped = 1;
+          state.message = 'SKIPPED: configured admission refused ' + (ac || item);
+          draw();
+          break;
+        }
         const runArgs = fixed ? args : [...args, scope, selected];
         const env = {...handoff(), ...(inputIndex === undefined ? {} : {PLANNING_JOPPA_INPUT: String(inputIndex)})};
         const run = await pool.start(ac || item || selected, runArgs, env, attemptKey || JSON.stringify([ac || item || selected, 0]), Boolean(config.workflow), {slot, flush, owner, config});
@@ -231,7 +216,18 @@ export async function main(argv) {
           if (!stopped) process.exitCode = code;
         }
         draw();
-        if (automatic && !once && !stopped) continue;
+        if (automatic && !once && !stopped) {
+          for (const candidate of candidates) {
+            if (pool.size >= concurrency || stopped) break;
+            attempted.add(candidate.attemptKey);
+            const extra = await pool.start(candidate.address, [...args, '--item-id', candidate.address],
+              {...handoff(), ...(candidate.input === undefined ? {} : {PLANNING_JOPPA_INPUT: String(candidate.input)})},
+              candidate.attemptKey, true, {slot: candidate.slot, flush: candidate.flush, owner, config});
+            if (candidate.flush && extra.code !== HANDOFF_CHANGED) consumeFlush(candidate.flush);
+            draw();
+          }
+          continue;
+        }
       }
       if (once || stopped || fixed || monitor) break;
       await pause();

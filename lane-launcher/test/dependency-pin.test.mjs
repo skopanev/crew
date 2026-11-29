@@ -71,6 +71,7 @@ test('the CLI and dashboard leave unfinished dependencies unchanged', async t =>
   target.current_revision = 11;
   const task = f.joppa.objects.get('task:t1');
   task.document.links = [{relation: 'depends_on', blocking: true, target: target.address, revision: 1}];
+  task.blocked = true;
   const before = structuredClone(f.joppa.objects);
   const result = await f.run();
   assert.equal(result.code, 0, result.stderr);

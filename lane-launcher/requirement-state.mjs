@@ -1,7 +1,5 @@
-// Read live requirement delivery state for one run and parse publication evidence.
-import {createHash} from 'node:crypto';
+// Parse publication evidence and resolve the repository of a Task.
 import {taskRepositoryChoice} from './task-contract.mjs';
-import {nodeAssignee, nodeFailed} from './joppa-nodes.mjs';
 
 export const require = (condition, message) => {
   if (!condition) throw Object.assign(new Error(message), {code: 'CANDIDATE_INVALID'});
@@ -14,16 +12,6 @@ const validBranch = value => Boolean(text(value)) && value === value.trim() && v
   !value.endsWith('.') && !value.endsWith('.lock') && !value.includes('..') && !value.includes('//') &&
   !value.includes('@{') && !/[\0-\x20\x7f~^:?*[\\]/.test(value) &&
   !value.split('/').some(part => !part || part.startsWith('.') || part.endsWith('.lock'));
-
-export function requirementBranch(requirement, repository) {
-  require(validAddress(requirement), 'Requirement delivery needs a valid requirement address');
-  const repoId = typeof repository === 'string' ? repository : repository?.id;
-  require(Boolean(text(repoId)) && repoId === repoId.trim() && !/[\0-\x20\x7f]/.test(repoId),
-    'Requirement delivery needs a valid repository ID');
-  const branch = 'req/' + createHash('sha256').update(`${requirement}\n${repoId}`).digest('hex').slice(0, 32);
-  require(validBranch(branch), 'Generated requirement branch is invalid');
-  return branch;
-}
 
 export function parsePublication(evidence, commit) {
   require(typeof evidence === 'string' && evidence.trim(), 'Publication evidence is missing');
@@ -45,74 +33,6 @@ export function parsePublication(evidence, commit) {
   };
 }
 
-export function assertRequirementHead(plan, head) {
-  if (!head || plan.publications.some(item => item.sha === head && item.target === plan.branch)) return;
-  const error = new Error(`REQUIREMENT_HEAD_UNCONFIRMED: ${plan.branch} at ${head} has no current DONE Task publication`);
-  error.code = 'REQUIREMENT_HEAD_UNCONFIRMED';
-  throw error;
-}
-
-export async function collectRequirementCriteria(requirement, requirementKind, types, read, object, present) {
-  const criterionBranches = new Set(Object.keys(types).filter(kind => types[kind]?.role === 'ac'));
-  const canParentCriteria = new Set();
-  let before;
-  do {
-    before = criterionBranches.size;
-    for (const kind of [...criterionBranches]) {
-      for (const parent of types[kind]?.parents || []) {
-        if (parent === '*') {
-          for (const name of Object.keys(types)) {
-            criterionBranches.add(name);
-            canParentCriteria.add(name);
-          }
-        } else if (types[parent]) {
-          criterionBranches.add(parent);
-          canParentCriteria.add(parent);
-        }
-      }
-    }
-  } while (criterionBranches.size !== before);
-
-  const criteriaByAddress = new Map();
-  const visitedTree = new Set([requirement]);
-  async function collectCriteria(parentAddress, parentKind) {
-    if (!canParentCriteria.has(parentKind)) return;
-    let cursor;
-    const cursors = new Set();
-    do {
-      const page = await read('joppa_objects', {parent: parentAddress, depth: 1, limit: 25,
-        fields: ['kind', 'present'], ...(cursor ? {cursor} : {})});
-      require(page && Array.isArray(page.items), `Joppa child object page is invalid for ${parentAddress}`);
-      for (const item of page.items) {
-        require(item && validAddress(item.address) && Boolean(types[item.kind]), 'Joppa child object is invalid');
-        const itemPresent = typeof item.present === 'boolean' ? item.present : item.document?.present;
-        require(typeof itemPresent === 'boolean', `Joppa child presence is missing: ${item.address}`);
-        if (!itemPresent) continue;
-        if (!criterionBranches.has(item.kind)) continue;
-        const full = await object(item.address);
-        if (!present(full)) continue;
-        require(!visitedTree.has(item.address), `Criterion tree contains a cycle: ${item.address}`);
-        visitedTree.add(item.address);
-        if (types[item.kind]?.role === 'ac') {
-          criteriaByAddress.set(item.address, {
-            address: item.address,
-            revision: full.current_revision,
-            assignee: nodeAssignee(full),
-          });
-        }
-        await collectCriteria(item.address, item.kind);
-      }
-      cursor = page.next_cursor;
-      if (cursor) {
-        require(typeof cursor === 'string' && !cursors.has(cursor), 'Joppa child pagination cursor repeated');
-        cursors.add(cursor);
-      }
-    } while (cursor);
-  }
-  await collectCriteria(requirement, requirementKind);
-  return criteriaByAddress;
-}
-
 // The same repository resolver as selection and claim. Another repository gives null when expected is set.
 export function taskRepository(value, types, expected, config) {
   require(types[value.kind]?.role === 'task', `Object is not a Task: ${value.address}`);
@@ -123,21 +43,3 @@ export function taskRepository(value, types, expected, config) {
   require(repo, `Task needs an unambiguous repository: ${value.address}`);
   return repo.id;
 }
-export const taskStatus = (value, failedStage) => {
-  if (value.document.present === false) {
-    const commit = value.document.data.commit;
-    if (!commit) return 'retired';
-    require(typeof commit === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(commit),
-      `Archived Task has an invalid commit: ${value.address}`);
-    return 'done';
-  }
-  return nodeAssignee(value) ? 'in_progress' : nodeFailed(value, failedStage) ? 'blocked' : 'open';
-};
-export const taskRecord = (value, status, finishing) => ({
-  address: value.address,
-  revision: value.current_revision,
-  status,
-  assignee: nodeAssignee(value),
-  commit: value.document.data.commit ?? null,
-  finishing,
-});

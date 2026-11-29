@@ -12,51 +12,19 @@ before=$(git rev-parse HEAD)
   [ -z "$(git status --porcelain)" ] || fail LAND_FAILED 'Candidate changed while waiting for the target lock.'
 for attempt in 1 2; do
   rc=0
-  if [ -n "${REQUIREMENT_BRANCH:-}" ]; then
-    timeout 120 git fetch origin > "$artifacts/fetch.txt" 2>&1 || fail LAND_FAILED 'Target fetch failed before requirement integration.'
-    actual_req_head="$(git rev-parse --verify --quiet "origin/${REQUIREMENT_BRANCH}^{commit}" || true)"
-    [ "$actual_req_head" = "${REQUIREMENT_HEAD:-}" ] ||
-      fail REQUIREMENT_CHANGED 'Requirement branch moved before finalization.'
-    if [ "${FINALIZE_ONLY:-false}" = true ]; then
-      if git merge-base --is-ancestor "$REQUIREMENT_HEAD" "origin/$target"; then
-        git checkout --detach "origin/$target" || fail LAND_FAILED 'Cannot inspect the delivered target.'
-        touch .git/lane-verified
-        fail ALREADY_LANDED 'Requirement work is already on target; no checks or push repeated.'
-      fi
-    fi
-    if ! git merge --no-edit "origin/$target" > "$artifacts/rebase-log.txt" 2>&1; then
-      git status --short > "$artifacts/rebase-status.txt"
-      git merge --abort || fail LAND_FAILED 'Cannot restore the candidate after a target merge conflict.'
-      fail MERGE_CONFLICT 'Default branch merge conflicts; requirement branch is retained. See artifacts/rebase-log.txt.'
-    fi
-  else
-    bash "$TOOLING_ROOT/lane/bin/rebase.sh" "$target" || rc=$?
-  fi
+  bash "$TOOLING_ROOT/lane/bin/rebase.sh" "$target" || rc=$?
   case "$rc" in
     0) ;;
     3) fail CONFLICT 'Target rebase conflicts; see artifacts/rebase-log.txt and rebase-status.txt.' ;;
     *) fail LAND_FAILED 'Target refresh or rebase failed; see artifacts/fetch.txt and rebase-log.txt.' ;;
   esac
-  if { [ -n "${REQUIREMENT_BRANCH:-}" ] && [ "$attempt" -eq 1 ]; } \
-     || ! python3 "$TOOLING_ROOT/lane/bin/gates.py" verify >/dev/null 2>&1; then
+  if ! python3 "$TOOLING_ROOT/lane/bin/gates.py" verify >/dev/null 2>&1; then
     if ! python3 "$TOOLING_ROOT/lane/bin/gates.py" run; then
-      if [ -n "${REQUIREMENT_BRANCH:-}" ]; then
-        fail REQUIREMENT_GATE_FAIL 'Requirement checks failed; final Task checkout retained. See artifacts/gates.'
-      fi
       fail GATE_FAIL 'Post-rebase checks failed; see artifacts/gates for logs and receipts.'
     fi
   fi
   python3 "$TOOLING_ROOT/lane/bin/gates.py" verify || fail LAND_FAILED 'Post-rebase gate receipt is invalid.'
   printf '%s\n%s\n' "$(git write-tree)" "$(git rev-parse HEAD)" > "$snapshot"
-  if [ -n "${REQUIREMENT_BRANCH:-}" ]; then
-    rc=0
-    timeout --kill-after=5s 60s node "$TOOLING_ROOT/lane/bin/requirement-current.mjs" || rc=$?
-    case "$rc" in
-      0) ;;
-      75|124) fail JOPPA_UNAVAILABLE 'Requirement read failed after transport retries; candidate retained.' ;;
-      *) fail REQUIREMENT_CHANGED 'Requirement context changed; final Task checkout retained.' ;;
-    esac
-  fi
   rc=0
   bash "$TOOLING_ROOT/lane/bin/land.sh" "$target" > "$artifacts/landing-log.txt" 2>&1 || rc=$?
   cat "$artifacts/landing-log.txt"

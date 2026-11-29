@@ -8,8 +8,9 @@ import {PlannerRuns} from '../../planning-joppa/planner-runs.mjs';
 
 test('a rejected stop cleans the real dashboard and retains its unconfirmed lock', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'planner-finalizer-'));
+  const workflow = path.join(root, 'workflow.yaml'); fs.writeFileSync(workflow, 'nodes: {}\n');
   const config = path.join(root, 'config.json');
-  fs.writeFileSync(config, JSON.stringify({workspace: 'fixture', runs_folder: root,
+  fs.writeFileSync(config, JSON.stringify({workflow, selection: {kind: 'ac'}, workspace: 'fixture', runs_folder: root,
     mcp_command: ['unused-fixture'], concurrency: 1, interval_seconds: 60}));
   const failure = Object.assign(new Error('kill EPERM'), {code: 'EPERM'});
   const size = Object.getOwnPropertyDescriptor(PlannerRuns.prototype, 'size');

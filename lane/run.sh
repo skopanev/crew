@@ -78,15 +78,13 @@ if [[ -n "$coder_timeout" ]]; then
   coder_args=(--node-timeout "implement_code=$coder_timeout")
 fi
 
-# The host worker supplies a confirmed Task claim or an explicit finalization manifest.
+# The host worker supplies a confirmed Task claim.
 claim_file="${LANE_CLAIM_FILE:-}"
 [[ -f "$claim_file" ]] || {
   say "run.sh: confirmed host claim file required; start through the lane worker"; exit 2; }
-jq -e -s --arg id "$ticket" --arg ws "$project" --arg finalize "${LANE_FINALIZE_ONLY:-false}" '
+jq -e -s --arg id "$ticket" --arg ws "$project" '
   length == 1 and (.[0] | .workspace == $ws and (.id | ascii_downcase) == ($id | ascii_downcase) and
-    (if $finalize == "true" then .source == "joppa-finalization" and
-      .delivery.input.finalizeOnly == true and .delivery.plan.final == true
-     else .claimed == true and .status == "in_progress" end))
+    .claimed == true and .status == "in_progress")
 ' "$claim_file" >/dev/null 2>&1 || {
   say "run.sh: confirmed host claim required; start through the lane worker"; exit 2; }
 
@@ -212,11 +210,9 @@ if [[ -n "${LANE_JOPPA_MCP_COMMAND_JSON:-}" ]]; then
 fi
 unset LANE_JOPPA_MCP_COMMAND_JSON
 cbm_connector="" cbm_project=""
-if [[ "${LANE_FINALIZE_ONLY:-false}" != true ]]; then
-  source "$WORKFLOW_DIR/startup/cbm.sh"
-  source "$WORKFLOW_DIR/startup/context.sh"
-  source "$WORKFLOW_DIR/startup/hooks.sh"
-fi
+source "$WORKFLOW_DIR/startup/cbm.sh"
+source "$WORKFLOW_DIR/startup/context.sh"
+source "$WORKFLOW_DIR/startup/hooks.sh"
 
 # Code and Git writes use this ticket directory. Clone happens after claim.
 check_mountpoint "$worktree"
@@ -249,12 +245,8 @@ medulla_args=( \
   --var "SCOUT_ENABLED=${LANE_SCOUT:-true}" \
   --var "DELIVERY=${LANE_DELIVERY:-target}" \
   --var "DELIVERY_BRANCH=${LANE_DELIVERY_BRANCH:-}" \
-  --var "REQUIREMENT_BRANCH=${LANE_REQUIREMENT_BRANCH:-}" \
-  --var "REQUIREMENT_HEAD=${LANE_REQUIREMENT_HEAD:-}" \
-  --var "REQUIREMENT_FINAL=${LANE_REQUIREMENT_FINAL:-false}" \
   --var "REQUIREMENT_READER_FILE=$requirement_reader" \
   --var "JOPPA_READER_COMMAND_JSON=$joppa_reader_command" \
-  --var "FINALIZE_ONLY=${LANE_FINALIZE_ONLY:-false}" \
   --var "LANE_WORKTREE=$LANE_WORKTREE" \
   --var "ticket_title=$(jq -r '.title // empty' <<<"$ticket_json")" \
   --var "project_name=$project" \

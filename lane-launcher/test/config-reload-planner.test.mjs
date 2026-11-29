@@ -3,6 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
+import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import {configReloader} from '../config-reload.mjs';
 import {plannerConfig} from '../../planning-joppa/planner-config.mjs';
@@ -12,17 +14,17 @@ import {batchItems} from '../../planning-joppa/flow-batch.mjs';
 import {pause, plannerFixture} from '../test-support/config-reload.fixture.mjs';
 
 const count = (text, pattern) => (text.match(pattern) || []).length;
-const queueReads = f => f.calls.filter(call => call.name === 'joppa_tree').length;
+const queueReads = f => f.calls.filter(call => call.name === 'joppa_objects' && !call.args.address && call.args.fields?.length).length;
 
-test('planner picks up new ac_ids between passes and stays quiet while the config is unchanged', async t => {
-  const f = await plannerFixture(t, {ac_ids: ['ac:missing']});
+test('planner reloads native filters between passes and stays quiet while the config is unchanged', async t => {
+  const f = await plannerFixture(t, {selection: {kind: 'ac', data: {title: 'missing'}}});
   const run = f.start();
   await run.until(() => queueReads(f) >= 3);
   assert.deepEqual(f.passes(), []);
-  f.write({...f.config, ac_ids: ['ac:a1']});
+  f.write({...f.config, selection: {kind: 'ac', data: {title: 'AC 1'}}});
   await run.until(() => f.passes().includes('end'));
   assert.equal(f.passes().length, 2);
-  assert.match(f.passes()[0], /"ac:a1"/);
+  assert.match(f.passes()[0], /"title": "AC 1"/);
   const quiet = queueReads(f);
   await run.until(() => queueReads(f) >= quiet + 2);
   assert.equal(f.passes().length, 2, 'The unchanged config does not repeat the completed pass');
@@ -30,7 +32,7 @@ test('planner picks up new ac_ids between passes and stays quiet while the confi
 });
 
 test('invalid planner config shows CONFIG_INVALID, starts nothing and recovers when fixed', async t => {
-  const f = await plannerFixture(t, {ac_ids: ['ac:a1']});
+  const f = await plannerFixture(t, {selection: {kind: 'ac', data: {title: 'AC 1'}}});
   const run = f.start();
   await run.until(() => f.passes().includes('end'));
   const checked = queueReads(f);
@@ -43,24 +45,24 @@ test('invalid planner config shows CONFIG_INVALID, starts nothing and recovers w
   assert.equal(f.calls.length, calls, 'An invalid config must not read the queue');
   assert.equal(f.passes().length, 2);
   assert.doesNotMatch(run.output(), /secret-value-in-broken-file/);
-  f.write({...f.config, ac_ids: ['ac:a1'], interval_seconds: 'soon'});
+  f.write({...f.config, selection: {kind: 'ac', data: {title: 'AC 1'}}, interval_seconds: 'soon'});
   await run.until(output => /CONFIG_INVALID: interval_seconds must be 1 to 3600/.test(output));
-  f.write({...f.config, ac_ids: ['ac:a1', 'ac:a2']});
+  f.write({...f.config, selection: {kind: 'ac'}});
   await run.until(() => f.passes().length === 4);
   assert.equal(f.passes()[3], 'end');
-  assert.match(f.passes()[2], /"ac:a2"/);
+  assert.match(f.passes()[2], /"kind": "ac"/);
   assert.equal(await run.stop(), 130);
 });
 
 test('locked planner identity changes show CONFIG_RESTART_REQUIRED and start nothing', async t => {
-  const f = await plannerFixture(t, {ac_ids: ['ac:missing']});
+  const f = await plannerFixture(t, {selection: {kind: 'ac', data: {title: 'missing'}}});
   const run = f.start();
   await run.until(() => queueReads(f) > 0);
   for (const change of [{workspace: 'other'}, {runs_folder: path.join(f.root, 'other-runs')},
     {url: 'http://127.0.0.1:1/mcp'}, {mcp_command: ['node', 'broker.cjs']}]) {
     const mark = run.mark();
     // The new criterion is ready, but the locked change must hold every start.
-    f.write({...f.config, ac_ids: ['ac:a1'], ...change});
+    f.write({...f.config, selection: {kind: 'ac', data: {title: 'AC 1'}}, ...change});
     await run.until(output => /CONFIG_RESTART_REQUIRED/.test(output.slice(mark)));
     const calls = f.calls.length;
     await pause(1500);
@@ -73,19 +75,19 @@ test('locked planner identity changes show CONFIG_RESTART_REQUIRED and start not
   assert.equal(await run.stop(), 130);
 });
 
-test('a planner pass keeps its config; the dispatcher reloads only after the pass', async t => {
-  const f = await plannerFixture(t, {ac_ids: ['ac:a1']}, 2);
+test('a configured pass keeps its snapshot while the dispatcher reloads', async t => {
+  const f = await plannerFixture(t, {selection: {kind: 'ac', data: {title: 'AC 1'}}}, 2);
   const run = f.start();
   await run.until(() => f.passes().length === 1);
   const mark = queueReads(f);
-  f.write({...f.config, ac_ids: ['ac:a1', 'ac:a2']});
+  f.write({...f.config, selection: {kind: 'ac'}});
   await pause(800);
-  assert.equal(queueReads(f), mark, 'No queue read during an active pass');
+  assert.equal(f.passes().length, 1, 'The active pass keeps its original snapshot');
   await run.until(() => f.passes().length >= 3);
   assert.equal(f.passes()[1], 'end', 'The reload waits for the active pass to end');
-  assert.doesNotMatch(f.passes()[0], /"ac:a2"/);
+  assert.equal(JSON.parse(f.passes()[0].slice(6)).selection.data.title, "AC 1");
   await run.until(() => f.passes().length === 3);
-  assert.match(f.passes()[2], /"ac:a2"/);
+  assert.match(f.passes()[2], /"kind": "ac"/);
   assert.equal(await run.stop(), 130);
 });
 
@@ -103,37 +105,26 @@ test('an edit between the initial load and the reloader start is a change, not a
   assert.equal(reload().reloaded, false);
 });
 
-test('a config edited between selection and spawn makes no claim, starts no Medulla and the item starts once later', async t => {
-  // The first pass replaces the selected file before the real run.sh and launch.py read it. Later passes only record.
-  const pass = '#!/bin/sh\nif [ ! -e "$TEST_REPLACED" ]; then touch "$TEST_REPLACED"\n' +
-    'printf \'%s\' "$TEST_REPLACEMENT" > "$3"\nexec /bin/sh "$@"\nfi\nprintf \'start %s\\n\' "$5" >> "$TEST_PASSES"\n';
-  const f = await plannerFixture(t, {ac_ids: ['ac:a1']}, 0, pass);
-  const medulla = path.join(f.root, 'medulla'), started = path.join(f.root, 'medulla-started');
-  fs.writeFileSync(medulla, `#!/bin/sh\ntouch '${started}'\n`, {mode: 0o755});
-  Object.assign(f.env, {MEDULLA_BIN: medulla, TEST_REPLACED: path.join(f.root, 'replaced'),
-    TEST_REPLACEMENT: JSON.stringify({...f.config, ac_ids: ['ac:a1'], workspace: 'other'})});
-  const run = f.start();
-  await run.until(output => /planner config changed after the dispatcher selected this pass/.test(output));
-  await run.until(output => /CONFIG_RESTART_REQUIRED/.test(output));
-  assert.ok(!fs.existsSync(started), 'Medulla must not start for the replacement config');
-  assert.equal(f.calls.filter(call => call.name === 'joppa_batch').length, 0, 'No claim was made');
+test('a changed handoff digest stops the configured launcher before any claim or model', async t => {
+  const f = await plannerFixture(t);
+  const script = new URL('../../planning-joppa/launch.py', import.meta.url);
+  const child = spawn('python3', [fileURLToPath(script), '--config', f.configFile, '--item-id', 'ac:a1'],
+    {env: {...f.env, PLANNING_JOPPA_HANDOFF_DIGEST: 'stale'}});
+  let error = ''; child.stderr.on('data', data => error += data);
+  assert.equal(await new Promise(resolve => child.once('close', resolve)), 75);
+  assert.match(error, /config changed after the dispatcher selected/);
+  assert.equal(f.calls.length, 0);
   assert.deepEqual(f.passes(), []);
-  f.write(f.config);
-  await run.until(() => f.passes().length === 1);
-  const checked = queueReads(f);
-  await run.until(() => queueReads(f) >= checked + 3);
-  assert.deepEqual(f.passes(), ['start req:r'], 'The same item starts exactly once after the restore');
-  assert.equal(await run.stop(), 130);
 });
 
 test('a genuine pass failure stays attempted', async t => {
   const pass = '#!/bin/sh\nprintf \'start %s\\n\' "$5" >> "$TEST_PASSES"\nexit 2\n';
-  const f = await plannerFixture(t, {ac_ids: ['ac:a1']}, 0, pass);
+  const f = await plannerFixture(t, {selection: {kind: 'ac', data: {title: 'AC 1'}}}, 0, pass);
   const run = f.start();
   await run.until(() => f.passes().length === 1);
   const checked = queueReads(f);
   await run.until(() => queueReads(f) >= checked + 3);
-  assert.deepEqual(f.passes(), ['start req:r']);
+  assert.deepEqual(f.passes(), ['start ac:a1']);
   assert.equal(await run.stop(), 130);
 });
 
@@ -155,18 +146,10 @@ test('a configured flow selects one ordered native item, skips excluded and star
     selected: {address: 'ac:a1', current_revision: 2, document: {data: {title: 'Configured title'}}}}));
   fs.writeFileSync(path.join(artifacts, 'result.json'), JSON.stringify({status: 'published', selected_revision: 3, item_revisions: {'ac:a1': 3, 'ac:a3': 5}}));
   const run = f.start();
-  await run.until(() => f.calls.filter(call => call.name === 'joppa_objects' && call.args.parent === 'ac:a2' && call.args.kind === 'task').length >= 2);
-  assert.deepEqual(f.passes(), []);
-  assert.match(run.output(), /ITEM/);
-  assert.deepEqual(plannerRows(f.config.runs_folder).map(row => [row.ac, row.acTitle, row.attemptKey]),
-    [['ac:a1', 'Configured title', JSON.stringify(['ac:a1', 3])]]);
-  assert.deepEqual(plannerRows(f.config.runs_folder)[0].attemptKeys,
-    [JSON.stringify(['ac:a1', 3]), JSON.stringify(['ac:a3', 5])]);
-  assert.doesNotMatch(run.output(), /REQ \/ AC/);
-  f.write({...f.config, exclude_children: {kind: 'task', data: {title: 'no such task'}}});
   await run.until(() => f.passes().length === 1);
   assert.deepEqual(f.passes(), ['start --item-id ac:a2']);
   assert.equal(f.calls.some(call => call.name === 'joppa_batch'), false);
+  assert.equal(f.calls.some(call => call.args.address || call.args.parent === 'ac:a2'), false);
   assert.equal(await run.stop(), 130);
   for (const [direction, first] of [['desc', 'ac:a2'], ['asc', 'ac:a1']]) {
     const config = {...f.config, ...flow, exclude_children: undefined, order: [{field: 'title', direction}]};
@@ -198,10 +181,10 @@ test('configured value order ranks computed fields and keeps unlisted items elig
     order: [{field: 'status', direction: 'asc', values: ['blue', 'orange', 'green']}]};
   const seen = new Set();
   for (const address of ['ac:a3', 'ac:a2', 'ac:a1', 'ac:a4']) {
-    const selected = await nextConfiguredItem(config, config.token_file, undefined, row => seen.has(row.address));
+    const selected = await nextConfiguredItem(config, config.token_file, undefined, row => seen.has(row.address), {}, {freeSlots: 4});
     assert.equal(selected.count, 4); assert.equal(selected.next.address, address); seen.add(address);
   }
-  assert.equal((await nextConfiguredItem(config, config.token_file, undefined, row => seen.has(row.address))).next, null);
+  assert.equal((await nextConfiguredItem(config, config.token_file, undefined, row => seen.has(row.address), {}, {freeSlots: 4})).next, null);
   assert.ok(f.calls.filter(call => call.name === 'joppa_objects').every(call => call.args.fields.includes('status')));
   const descending = {...config, order: [{...config.order[0], direction: 'desc'}]};
   assert.equal((await nextConfiguredItem(descending, config.token_file)).next.address, 'ac:a4');

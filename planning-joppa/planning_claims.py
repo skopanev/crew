@@ -156,23 +156,6 @@ def current_assignees(api, workspace, addresses):
     return result
 
 
-def planning_idle(api, config, assignment, expected=None):
-    """Do not split one Requirement between concurrent planning runs."""
-    import json
-    from context import current_criteria
-    expected = expected or {}
-    revision = json.loads(assignment["decisions"][0])
-    addresses = ({item["address"] for item in current_criteria(api, config["workspace"], revision)}
-                 | {assignment["ac"]["id"]})
-    require(set(expected).issubset(addresses), "planning receipt contains another Requirement criterion")
-    for address in addresses:
-        assignee = assignee_of(context_reads.object_read(api, config["workspace"], address))
-        if address in expected:
-            require(assignee == expected[address], f"this run no longer holds planning claim {address}")
-        else:
-            require(not assignee, f"Requirement already has an active planning run on {address}")
-
-
 def release(api, target, workspace, ac, reason, code=None, notes=None):
     """Save each AC that this run still holds without data.assignee. Keep every other field.
     The receipt preserves the failure code. Leave an AC that changed after this run

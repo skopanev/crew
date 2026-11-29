@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
-import {criterionIds, flowSettings} from './queue.mjs';
+import {flowSettings} from './queue.mjs';
 import {normalizeSlots} from './slots.mjs';
 
 const expand = value => value.startsWith('~/') ? path.join(process.env.HOME, value.slice(2)) : value;
@@ -20,13 +20,11 @@ export function plannerConfig(configFile, {ac = null, automatic = false} = {}, b
         !['ready', 'red', 'yellow', 'blue', 'gray', 'orange', 'finished'].includes(value)))) {
     throw new Error('result_colors must map stage or reason codes to supported display colors');
   }
-  const ids = criterionIds(config);
   if (config.execution !== undefined && (!config.workflow || !['inline', 'detached'].includes(config.execution))) {
     throw new Error('execution must be inline or detached for a configured workflow');
   }
-  if (ac && ids && !ids.includes(ac)) throw new Error('Selected AC is outside config.ac_ids');
   if (typeof config.workspace !== 'string' || typeof config.runs_folder !== 'string') throw new Error('Config needs workspace and runs_folder');
-  // A configured flow names its Medulla workflow explicitly. Without workflow the bundled planner flow applies.
+  // Each planner names its configured Medulla workflow.
   if (flowSettings(config)) {
     const workflow = expand(config.workflow);
     if (!path.isAbsolute(workflow) || path.basename(workflow) !== 'workflow.yaml' ||
@@ -38,9 +36,7 @@ export function plannerConfig(configFile, {ac = null, automatic = false} = {}, b
   const concurrency = config.concurrency ?? 1;
   if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw new Error('concurrency must be a positive integer');
   const tokenFile = config.token_file ? path.resolve(path.dirname(configFile), expand(config.token_file)) : null;
-  if (automatic && !tokenFile && !config.mcp_command) {
-    throw new Error('Config needs mcp_command or token_file for automatic selection');
-  }
+  if (!config.mcp_command) throw new Error('Config needs mcp_command for Joppa OAuth');
   return {config, root, interval, concurrency, tokenFile, digest: createHash('sha256').update(bytes).digest('hex')};
 }
 

@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto';
 import {save} from './runtime.mjs';
 import {api} from './joppa-common.mjs';
 import {repositoryGit} from './publication-guard.mjs';
-import {parsePublication} from './requirement-delivery.mjs';
+import {parsePublication} from './requirement-state.mjs';
 import {resultRules, buildRequests} from './test-results.mjs';
 import {boundNodes, boundGaps} from './test-bindings-publish.mjs';
 const require = (condition, message) => { if (!condition) throw new Error(message); };
@@ -41,8 +41,7 @@ function ineligible(run, result, artifacts) {
   if (result.completed !== true) return 'the lane result is not completed';
   const landing = path.join(artifacts || '', 'landing.txt');
   if (!artifacts || !fs.existsSync(landing)) return 'no landing evidence (verification or no push)';
-  const final = run.config.delivery === 'target' ||
-    run.config.delivery === 'requirement' && run.requirementDelivery?.final === true;
+  const final = run.config.delivery === 'target';
   if (!final) return 'delivery is not the final target';
   const {sha, target} = parsePublication(fs.readFileSync(landing, 'utf8'));
   if (target !== run.repository.targetBranch) return `landing target ${target} is not ${run.repository.targetBranch}`;

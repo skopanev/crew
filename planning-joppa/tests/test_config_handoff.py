@@ -19,6 +19,12 @@ class ConfigHandoffTests(unittest.TestCase):
             "token_file": "token", "runs_folder": "runs", "cbm_store": "cbm", "cbm_root": "src",
             "context": {"token_file": "key", "session": {}, "query": {}, "roles": {"researcher": "r", "designer": "d", "critic": "c"}}, "repositories": [{"id": "app", "project": "project:app",
             "path": str(self.folder / "src" / "app"), "cbm_project": "app", "modules": [{"name": "core", "path": "src"}]}]}))
+        workflow = self.folder / 'workflow.yaml'
+        workflow.write_text('nodes: {}\n')
+        value = json.loads(self.config.read_text())
+        value.update(mcp_command=['connector'], workflow=str(workflow), selection={'kind': 'criterion'},
+                     runs_folder=str(self.folder / 'runs'), publication={'file': 'operations.json'})
+        self.config.write_text(json.dumps(value))
         self.started = self.folder / "medulla-started"
         medulla = self.folder / "medulla"
         medulla.write_text(f"#!/bin/sh\ntouch '{self.started}'\n")
@@ -28,7 +34,7 @@ class ConfigHandoffTests(unittest.TestCase):
     def launch(self, handoff, *extra):
         env = {**os.environ, "MEDULLA_BIN": str(self.medulla), "PLANNING_JOPPA_HANDOFF_DIGEST": handoff}
         return subprocess.run([sys.executable, str(ROOT / "planning-joppa/launch.py"), "--config", str(self.config),
-            "--req-id", "requirement:r", *extra], env=env, capture_output=True, text=True)
+            "--item-id", "criterion:a", *extra], env=env, capture_output=True, text=True)
 
     def test_changed_handoff_is_refused_before_medulla(self):
         selected = hashlib.sha256(self.config.read_bytes()).hexdigest()

@@ -48,7 +48,7 @@ test('headless starts the real worker without Herdr and writes each stream once'
 test('a mode reload preserves the existing tab and the headless worker survives dispatcher exit', async t => {
   const f = await setup(t);
   fakeLane(f, 3);
-  save(f.configFile, {...f.config, limit: 2, intervalSeconds: 1});
+  save(f.configFile, {...f.config, limit: 1, intervalSeconds: 1});
   const dispatcher = watch(t, launcher, ['--config', f.configFile], f.env);
   await dispatcher.until(output => /started task:t1 in test-pane/.test(output));
   const [oldDir] = runDirectories(f.stateDir), oldFile = path.join(oldDir, 'launch.json');

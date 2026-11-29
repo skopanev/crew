@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {plannerFixture, planner, watch} from '../test-support/config-reload.fixture.mjs';
+import {plannerFixture, planner, watch, pause} from '../test-support/config-reload.fixture.mjs';
 import {admissionAllowed, admissionForItem} from '../../planning-joppa/configured-admission.mjs';
+import {configuredSelection} from '../../planning-joppa/configured-selection.mjs';
 import {nextConfiguredItem, flowSettings} from '../../planning-joppa/queue.mjs';
 import {plannerRows} from '../../planning-joppa/run-rows.mjs';
 
@@ -42,27 +43,29 @@ test('the configured module uses only scoped reads and cannot mutate selection i
   assert.throws(() => flowSettings({...config, admission_module: path.join(f.root, 'missing.mjs')}), /absolute module/);
 });
 
-test('effective profiles apply admission before selection and retain their input identity', async t => {
+test('effective profiles retain their identity and defer admission until preparation', async t => {
   const f = await fixture(t);
   f.queue.push('task:t1', 'task:t2');
   const config = {...f.config, admission_module: f.module(`export const admission=(row,profile)=>
     profile.selection.kind==='ac' && row.address==='ac:a2';`), inputs: [
     {selection: {kind: 'task'}}, {selection: {kind: 'ac'}}]};
   const stats = {}, result = await nextConfiguredItem(config, config.token_file, undefined, undefined, stats);
-  assert.equal(result.next.address, 'ac:a2'); assert.equal(result.next.input, 1);
-  assert.equal(result.filtered, 3);
-  assert.deepEqual(stats, {checked: 4, skipped: 3});
+  assert.equal(result.next.address, 'task:t1'); assert.equal(result.next.input, 0);
+  assert.equal(result.filtered, 0);
+  assert.deepEqual(stats, {});
+  assert.equal(f.calls.length, 1);
   assert.equal(f.calls.some(call => call.name === 'joppa_batch'), false);
   assert.equal(await admissionForItem(config, config.token_file, 'ac:a2', 1), true);
   assert.equal(await admissionForItem(config, config.token_file, 'task:t1', 0), false);
 });
 
-test('batch readiness counts only admitted rows', async t => {
+test('batch selection defers member admission to preparation', async t => {
   const f = await fixture(t);
   const config = {...f.config, batch: {size: 2, min_size: 2},
     admission_module: f.module('export const admission=row=>row.address==="ac:a2";')};
-  assert.equal((await nextConfiguredItem(config, config.token_file)).next, null);
-  assert.equal((await nextConfiguredItem({...config, batch: {size: 2, min_size: 1}}, config.token_file)).next.address, 'ac:a2');
+  assert.equal((await nextConfiguredItem(config, config.token_file)).next.address, 'ac:a1');
+  assert.equal(await admissionForItem(config, config.token_file, 'ac:a1'), false);
+  assert.equal(await admissionForItem(config, config.token_file, 'ac:a2'), true);
 });
 
 test('the reader identity is stable within a pass and fresh across passes or workspaces', async t => {
@@ -70,23 +73,18 @@ test('the reader identity is stable within a pass and fresh across passes or wor
   const module = f.module('export const seen=[]; export const admission=(row,profile,read)=>{seen.push(read);return row.address==="ac:a2";};');
   const config = {...f.config, admission_module: module};
   const {seen} = await import(pathToFileURL(module).href);
-  await nextConfiguredItem(config, config.token_file);
-  await nextConfiguredItem(config, config.token_file);
-  assert.equal(seen[0], seen[1]);
-  assert.equal(seen[2], seen[3]);
-  assert.notEqual(seen[0], seen[2]);
   const read = async () => ({}), row = {address: 'ac:a2'};
   await admissionAllowed(row, config, read);
   await admissionAllowed(row, config, read);
   await admissionAllowed(row, {...config, workspace: 'other'}, read);
-  assert.equal(seen[4], seen[5]);
-  assert.notEqual(seen[4], seen[6]);
+  assert.equal(seen[0], seen[1]);
+  assert.notEqual(seen[0], seen[2]);
   await admissionForItem(config, config.token_file, 'ac:a2');
   await admissionForItem(config, config.token_file, 'ac:a2');
-  assert.notEqual(seen[7], seen[8], 'Separate direct checks do not share a pass');
+  assert.notEqual(seen[3], seen[4], 'Separate direct checks do not share a pass');
 });
 
-test('automatic and explicit dashboard skips create no pass, claim or run row', async t => {
+test('automatic and explicit dispatchers refuse admission before any process starts', async t => {
   for (const explicit of [false, true]) {
     const f = await fixture(t);
     f.write({...f.config, admission_module: f.module('export const admission=()=>false;')});
@@ -98,15 +96,47 @@ test('automatic and explicit dashboard skips create no pass, claim or run row', 
   }
 });
 
-test('the direct flow launcher cannot bypass admission or start Medulla for a skipped item', async t => {
+test('the direct flow launcher refuses admission before Medulla and performs no candidate scan', async t => {
   const f = await fixture(t);
   f.write({...f.config, admission_module: f.module('export const admission=()=>false;')});
-  const env = {...f.env, MEDULLA_BIN: 'must-not-start'}; delete env.PLANNING_JOPPA_HANDOFF_DIGEST;
+  const medulla = path.join(f.root, 'medulla'); fs.writeFileSync(medulla, '#!/bin/sh\nexit 0\n', {mode: 0o755});
+  const env = {...f.env, MEDULLA_BIN: medulla}; delete env.PLANNING_JOPPA_HANDOFF_DIGEST;
   const script = fileURLToPath(new URL('../../planning-joppa/launch.py', import.meta.url));
   const child = spawn('python3', [script, '--config', f.configFile, '--item-id', 'ac:a1'], {env});
   let output = ''; child.stdout.on('data', value => output += value); child.stderr.on('data', value => output += value);
   assert.equal(await new Promise(resolve => child.once('close', resolve)), 0, output);
-  assert.match(output, /Skipped by configured admission/);
+  assert.match(output, /SKIPPED: configured admission refused/);
+  assert.ok(f.calls.some(call => call.args.address === 'ac:a1'));
+  assert.equal(f.calls.some(call => call.name === 'joppa_objects' && !call.args.address), false);
   assert.equal(fs.existsSync(f.config.runs_folder), false);
   assert.equal(f.calls.some(call => call.name === 'joppa_batch'), false);
+});
+
+test('retry always keeps repeated admission refusals inside the dashboard', async t => {
+  const f = await fixture(t);
+  f.write({...f.config, retry:'always', admission_module:f.module('export const admission=()=>false;')});
+  const run = f.start();
+  try {
+    await run.until(() => f.calls.filter(call => call.args.address === 'ac:a1').length >= 2);
+    await pause(1100);
+    assert.equal(f.passes().length,0);
+    assert.equal(fs.existsSync(f.config.runs_folder) ? fs.readdirSync(f.config.runs_folder).filter(name => fs.statSync(path.join(f.config.runs_folder,name)).isDirectory()).length : 0,0);
+    assert.equal(plannerRows(f.config.runs_folder).length,0);
+    assert.equal(f.calls.some(call => call.name === 'joppa_batch'),false);
+    assert.doesNotMatch(run.output(),/Planning exited|CLAIM_UNCERTAIN/);
+  } finally {await run.stop();}
+});
+
+test('a refused first profile does not starve a ready second profile', async t => {
+  const f = await fixture(t);
+  f.queue.push('task:t1');
+  const config={...f.config, admission_module:f.module("export const admission=row=>row.address==='ac:a1';"),
+    inputs:[{selection:{kind:'task'}},{selection:{kind:'ac'}}]};
+  const result=await configuredSelection({config,root:f.config.runs_folder,tokenFile:config.token_file,
+    rows:[],pool:{size:0,active:new Map(),owns:()=>false},detached:false,concurrency:1,
+    attempted:new Set(),cooldowns:new Map()});
+  assert.equal(result.next.address,'ac:a1');
+  assert.equal(result.next.input,1);
+  assert.equal(result.stats.skipped,1);
+  assert.equal(fs.existsSync(f.config.runs_folder),false);
 });

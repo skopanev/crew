@@ -86,6 +86,7 @@ nodes:
       for n in one two three; do printf '<signal:var key=finder_%s_path>%s</signal:var>\n' "$n" "$a/finder-$n.json"; done
       echo '<signal:READY_TO_AUDIT>The claim and the specification context are ready.</signal:READY_TO_AUDIT>'
     on_signal:
+      SKIPPED: __exit_ok__
       READY_TO_AUDIT: finders
       BLOCKED: __exit_fail__
       __failed__: failed

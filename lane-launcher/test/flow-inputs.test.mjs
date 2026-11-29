@@ -9,7 +9,7 @@ import {contextAdmission} from '../../planning-joppa/context-admission.mjs';
 import {repairPublication} from '../../tasker/repair-plan.mjs';
 import {retryFilter} from '../../planning-joppa/retry.mjs';
 
-test('ordered profiles retain scalar filters, skip excluded parents and select later inputs', async t => {
+test('ordered profiles retain scalar filters and defer parent checks until preparation', async t => {
   const f = await plannerFixture(t);
   f.queue.push('task:t1', 'task:t2');
   f.objects.get('ac:a1').document.data.stage = 'to_task';
@@ -26,12 +26,13 @@ test('ordered profiles retain scalar filters, skip excluded parents and select l
   assert.equal((await next([])).next.input, 0);
   assert.deepEqual([(await next(['ac:a1'])).next.address, (await next(['ac:a1'])).next.input], ['task:t1', 1]);
   f.objects.get('ac:a1').document.data.tags = ['hold'];
-  assert.equal((await next(['ac:a1'])).next.address, 'task:t2');
+  assert.equal((await next(['ac:a1'])).next.address, 'task:t1');
   f.objects.get('ac:a2').document.data.assignee = 'another-run';
-  assert.equal((await next(['ac:a1'])).next, null);
+  assert.equal((await next(['ac:a1'])).next.address, 'task:t1');
   const queries = f.calls.filter(call => call.name === 'joppa_objects' && !call.args.address);
   assert.ok(queries.every(call => !Array.isArray(call.args.data?.stage)));
-  assert.ok(queries.some(call => call.args.data?.stage === 'to_decide'));
+  assert.ok(queries.some(call => call.args.data?.stage === 'to_review'));
+  assert.equal(queries.some(call => call.args.address), false);
   for (const input of [{selection: {kind: 'task'}, workspace: 'foreign'}, {}, null]) {
     assert.throws(() => flowSettings({...config, inputs: [input]}), /native selection profiles/);
   }
@@ -90,7 +91,7 @@ test('the real configured queue skips conflicting contexts and selects a disjoin
     {selection: {kind: 'ac', data: {stage: 'to_task'}}, exclude_children: null},
     {selection: {kind: 'task', data: {stage: 'ready'}}, related, exclude_children: null}]};
   const skip = contextAdmission([{address: 'task:t1', config: {...config, inputs: undefined, related}}]);
-  const result = await nextConfiguredItem(config, config.token_file, undefined, skip);
+  const result = await nextConfiguredItem(config, config.token_file, undefined, skip, {}, {freeSlots: 2});
   assert.equal(result.next.address, 'task:t2');
   assert.equal(result.next.input, 1);
   assert.equal(f.calls.some(call => call.name === 'joppa_batch'), false);
@@ -134,7 +135,7 @@ test('either active child stage excludes an AC before a claim while done Tasks a
   for(const stage of ['to_implement','to_review','done']){
     task.document.data.stage=stage;
     const result=await nextConfiguredItem(config,config.token_file);
-    assert.equal(result.next?.address??null,stage==='done'?'ac:a1':null);
+    assert.equal(result.next.address,'ac:a1');
   }
   assert.equal(f.calls.some(call=>call.name==='joppa_batch'),false);
   assert.ok(f.calls.filter(call=>call.args.parent==='ac:a1').every(call=>!Array.isArray(call.args.data?.stage)));

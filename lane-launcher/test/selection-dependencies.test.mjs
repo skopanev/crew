@@ -15,13 +15,13 @@ test('pending prerequisites create no run and become selectable when the prerequ
   for (const inherited of [false, true]) {
     task.document.links = inherited ? [] : [link];
     f.objects.get('ac:a1').document.links = inherited ? [link] : [];
-    prerequisite.document.data.stage = 'ready';
+    prerequisite.document.data.stage = 'ready'; task.blocked = true;
     for (let pass = 0; pass < 3; pass++) {
       const result = await nextConfiguredItem(config, config.token_file);
-      assert.equal(result.next, null); assert.equal(result.filtered, 1);
+      assert.equal(result.next, null); assert.equal(result.filtered, 0);
     }
     const originalRevision = task.current_revision;
-    prerequisite.document.data.stage = 'done'; prerequisite.current_revision++;
+    prerequisite.document.data.stage = 'done'; prerequisite.current_revision++; task.blocked = false;
     assert.equal((await nextConfiguredItem(config, config.token_file)).next.address, task.address);
     assert.equal(task.current_revision, originalRevision);
   }
@@ -41,9 +41,9 @@ test('archived prerequisites enter repair while the optional guard preserves oth
   f.objects.set(task.address, task); f.objects.set(prerequisite.address, prerequisite);
   const config = {...f.config, workflow: '/tmp/workflow.yaml', selection: {kind: 'work', data: {stage: 'ready'}}};
   assert.equal((await nextConfiguredItem(config, config.token_file)).next.address, task.address);
-  config.wait_for_dependencies = true;
+  config.wait_for_dependencies = true; task.blocked = true;
   assert.equal((await nextConfiguredItem(config, config.token_file)).next, null);
-  prerequisite.document.present = false;
+  prerequisite.document.present = false; task.blocked = false;
   assert.equal((await nextConfiguredItem(config, config.token_file)).next.address, task.address);
   const pending = structuredClone(prerequisite);
   pending.address = 'work:pending'; pending.document.present = true;
@@ -51,14 +51,14 @@ test('archived prerequisites enter repair while the optional guard preserves oth
   const original = task.document.links[0];
   const waiting = {relation: 'depends_on', blocking: true, target: pending.address};
   for (const links of [[original, waiting], [waiting, original]]) {
-    task.document.links = links;
+    task.document.links = links; task.blocked = true;
     assert.equal((await nextConfiguredItem(config, config.token_file)).next, null);
   }
-  pending.document.data.stage = 'done'; pending.current_revision++;
+  pending.document.data.stage = 'done'; pending.current_revision++; task.blocked = false;
   assert.equal((await nextConfiguredItem(config, config.token_file)).next.address, task.address);
   task.document.links = [original];
   task.document.data.commit = 'b'.repeat(40);
-  assert.equal((await nextConfiguredItem(config, config.token_file)).next, null);
+  assert.equal((await nextConfiguredItem(config, config.token_file)).next.address, task.address);
   delete task.document.data.commit;
   prerequisite.document.data.commit = 'a'.repeat(40);
   assert.equal((await nextConfiguredItem(config, config.token_file)).next.address, task.address);

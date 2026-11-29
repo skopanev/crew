@@ -1,11 +1,8 @@
 // Lane worker outcome steps after the lane process ends.
 import fs from 'node:fs';
 import path from 'node:path';
-import {randomUUID} from 'node:crypto';
-import {save, read, runDirectories} from './runtime.mjs';
-import {api, finishTask, noteHeldTask} from './joppa.mjs';
-import {parsePublication, requirementPlan, assertRequirementHead} from './requirement-delivery.mjs';
-import {repositoryGit} from './publication-guard.mjs';
+import {save, read} from './runtime.mjs';
+import {finishTask, noteHeldTask} from './joppa.mjs';
 import {removeEmptyDiscardCheckout} from './failed-checkout.mjs';
 import {stopRunContainers} from './container-cleanup.mjs';
 import {branchOutcome} from './branch-outcome.mjs';
@@ -28,7 +25,7 @@ export function cleanupWorkerResources({run, result, child, secrets, folders, an
 
 // A host hook refusal precedes a new claim, so it is not a claim transport failure.
 export function startupFailure(run, error, signal, claimRefused) {
-  const message = run.claim || signal || run.finalizeOnly || String(error.code || '').startsWith('PRE_LAUNCH_') ||
+  const message = run.claim || signal || String(error.code || '').startsWith('PRE_LAUNCH_') ||
     !run.claimRequest && String(error.code || '').startsWith('DISPATCH_GATE_') ? error.message :
     claimRefused || error.rejected ? `CLAIM_REFUSED: ${error.message}` :
       `CLAIM_UNCERTAIN: ${error.message}; check ${run.ticket} in Joppa before retrying`;
@@ -83,63 +80,6 @@ export function failureDetails(run, announce) {
   return artifacts;
 }
 
-// Confirm a Requirement finalization or record its failure note. Returns the artifacts folder.
-export async function finishFinalization({run, dir, stateFile, result, artifacts, announce}) {
-  result.held = false;
-  result.blocked = false;
-  if (result.code === 0) {
-    try {
-      artifacts ||= fs.readdirSync(run.runFolder).map(name => path.join(run.runFolder, name, 'artifacts'))
-        .find(folder => fs.existsSync(path.join(folder, 'landing.txt')) || fs.existsSync(path.join(folder, 'verification.txt')));
-      const receipt = ['landing.txt', 'verification.txt'].map(name => path.join(artifacts || '', name)).find(fs.existsSync);
-      if (!receipt) throw new Error('Finalization publication evidence is missing');
-      const {sha, target} = parsePublication(fs.readFileSync(receipt, 'utf8'));
-      if (target !== run.repository.targetBranch) throw new Error('Finalization target differs from configuration');
-      const git = args => repositoryGit(run.config, run.repository, args);
-      const head = (await git(['ls-remote', 'origin', `refs/heads/${target}`])).split(/\s/)[0];
-      if (!head) throw new Error('Finalization target is absent');
-      await git(['fetch', '--no-write-fetch-head', 'origin', head]);
-      await git(['merge-base', '--is-ancestor', sha, head]);
-      result.completed = true;
-      announce(`[lane] FINALIZED ${run.requirement} · ${sha} on ${target}`);
-    } catch (error) {
-      result.status = 'failed'; result.code = 2;
-      result.error = `REQUIREMENT_FINALIZE_UNCONFIRMED: ${error.message}`;
-    }
-  }
-  if (!result.completed && run.requirementDelivery) {
-    const {head, targetHead, fingerprint} = run.requirementDelivery;
-    let reasonCode;
-    try { reasonCode = JSON.parse(fs.readFileSync(path.join(artifacts, 'origin.json'), 'utf8')).signal; } catch {}
-    if (['MERGE_CONFLICT', 'REQUIREMENT_GATE_FAIL'].includes(reasonCode)) {
-      result.finalizeFailed = {head, targetHead, fingerprint, reasonCode};
-    }
-    try {
-      const noted = runDirectories(run.config.stateDir).some(priorDir => {
-        if (path.resolve(priorDir) === path.resolve(dir)) return false;
-        let prior;
-        try { prior = read(path.join(priorDir, 'launch.json')); }
-        catch (error) { if (error.code === 'ENOENT') return false; throw error; }
-        const previous = prior.requirementDelivery;
-        return prior.finalizeOnly && prior.finalizationFailureRequest && prior.requirement === run.requirement &&
-          (prior.repositoryId || prior.repository?.id) === run.repository.id && previous?.head === head &&
-          previous.targetHead === targetHead && previous.fingerprint === fingerprint;
-      });
-      if (!noted) {
-        const failure = artifacts && path.join(artifacts, 'failure.txt');
-        const details = failure && fs.existsSync(failure) ? fs.readFileSync(failure, 'utf8') : result.error || 'Finalization failed';
-        run.finalizationFailureRequest = {workspace: run.workspace, request_id: randomUUID(), command: {op: 'note',
-          target: run.requirement, id: randomUUID(), reply_to: null,
-          text: `Requirement finalization failed.\nBranch: ${run.deliveryBranch}\nHead: ${head}\nTarget head: ${targetHead}\nRun: ${path.basename(dir)}\n${details.slice(0, 1500)}`}};
-        save(stateFile, run);
-        await api(run.config, run.joppaWorker, 'joppa_command', run.finalizationFailureRequest);
-      }
-    } catch (error) { result.noteError = error.message; }
-  }
-  return artifacts;
-}
-
-// Record the Joppa outcome of claimed Tasks. Returns the final result and artifacts folder.
 export async function recordTaskOutcome({run, stateFile, result, artifacts, announce}) {
   removeEmptyDiscardCheckout(run, announce);
   if (artifacts) {
@@ -185,32 +125,4 @@ export async function recordTaskOutcome({run, stateFile, result, artifacts, anno
 
   }
   return {result, artifacts};
-}
-
-// After a failed intermediate Task, note a Requirement head that moved anyway.
-export async function checkRequirementHead({run, stateFile, result, announce}) {
-  try {
-    const {branch, head: before} = run.requirementDelivery;
-    const head = (await repositoryGit(run.config, run.repository,
-      ['ls-remote', 'origin', `refs/heads/${branch}`])).split(/\s/)[0] || '';
-    if (head && head !== before) {
-      try {
-        const plan = await requirementPlan({...run, claim: undefined, tasks: [], finalizeOnly: true},
-          (tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}));
-        assertRequirementHead(plan, head);
-        return;
-      } catch (error) {
-        if (error.code !== 'REQUIREMENT_HEAD_UNCONFIRMED') throw error;
-      }
-      const diagnosis = `REQUIREMENT_HEAD_UNCONFIRMED: ${branch} moved from ${before || '<absent>'} to ${head} during failed Task ${run.task}. Completion was not confirmed. Inspect the saved completion request. Retry it only if the Task contract is unchanged. Otherwise, the operator must restore the prior Requirement head.`;
-      announce(`[lane] ${diagnosis}`);
-      run.publicationFailureRequest ||= {workspace: run.workspace, request_id: randomUUID(),
-        command: {op: 'note', target: run.requirement, id: randomUUID(), reply_to: null, text: diagnosis}};
-      save(stateFile, run);
-      await api(run.config, run.joppaWorker, 'joppa_command', run.publicationFailureRequest);
-    }
-  } catch (error) {
-    result.noteError = error.message;
-    announce(`[lane] Requirement publication check failed: ${error.message}`);
-  }
 }

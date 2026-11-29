@@ -8,12 +8,11 @@ import {save, read, herdr, laneArgs} from './runtime.mjs';
 import {laneRunFolder} from './scope.mjs';
 import {api, claimTask, guardTaskClaims, releaseTaskClaims} from './joppa.mjs';
 import {writeLaunchClaim, prepareClaimReader} from './joppa-claims.mjs';
-import {requirementPlan, assertRequirementHead} from './requirement-delivery.mjs';
 import {publicationReader, repositoryGit} from './publication-guard.mjs';
 import {formatLaneLine} from './lane-log.mjs';
 import {notifyCompletion} from '../notify.mjs';
 import {branchOutcome} from './branch-outcome.mjs';
-import {failureDetails, finishFinalization, recordTaskOutcome, checkRequirementHead, startupFailure, postLandWarning, cleanupWorkerResources} from './worker-outcome.mjs';
+import {failureDetails, recordTaskOutcome, startupFailure, postLandWarning, cleanupWorkerResources} from './worker-outcome.mjs';
 import {publishLandedResults} from './test-results-publish.mjs';
 import {prepareContext} from './context-config.mjs';
 import {prepareHooks} from './hooks-config.mjs';
@@ -65,7 +64,7 @@ process.on('SIGTERM', () => stop('SIGTERM'));
 process.on('SIGINT', () => stop('SIGINT'));
 process.on('SIGHUP', () => stop('SIGTERM'));
 let result, artifacts = null, claimRefused = false;
-let readerDir, contextDir, hooksDir, finalizationTicket, secrets;
+let readerDir, contextDir, hooksDir, secrets;
 try {
   announce(`[lane] START ${run.ticket || '(ticket)'} · ${run.pane ? `pane ${run.pane}` : 'headless'}`);
   announce(`[lane] logs: ${path.join(dir, 'output.log')}`);
@@ -74,14 +73,6 @@ try {
   secrets = prepareRunSecrets(run, dir);
   await runPreLaunch(run, secrets?.dir || dir, {signal: claimAbort.signal, announce, logDir: dir});
   const secretArgs = secrets?.mountArgs() || [];
-  if (run.finalizeOnly) {
-    if (run.config.delivery !== 'requirement') throw new Error('Finalization requires requirement delivery');
-    run.repository = run.config.repositories.find(repo => repo.id === run.repositoryId);
-    if (!run.repository) throw new Error('Finalization repository is not configured');
-    finalizationTicket = {id: run.executionId, source: 'joppa', address: run.requirement,
-      repository: run.repository.id, title: `Finalize ${run.requirement}`};
-    announce(`[lane] FINALIZE ${run.requirement} · no Task claim`);
-  } else {
     announce(`[lane] CLAIM ${run.ticket}`);
     const adoptedJoppaClaim = Boolean(run.claim);
     const claimed = run.claim || await claimTask(run, () => save(stateFile, run), path.basename(dir), {signal: claimAbort.signal, announce});
@@ -95,32 +86,9 @@ try {
     save(stateFile, run);
     if (adoptedJoppaClaim) await guardTaskClaims(run, () => save(stateFile, run));
     announce(`[lane] CLAIMED ${run.ticket} · in_progress`);
-  }
   const readJoppa = (tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args});
-  if (run.config.delivery === 'requirement') {
-    run.requirementDelivery = await requirementPlan(run, readJoppa);
-    if (run.requirementDelivery.planningHeld) {
-      if (!run.finalizeOnly) await releaseTaskClaims(run, () => save(stateFile, run), 'Requirement planning is active; lane did not start.');
-      throw new Error('REQUIREMENT_PLANNING_ACTIVE: wait for the planner to release the Requirement');
-    }
-    if (run.finalizeOnly && !run.requirementDelivery.final) throw new Error('REQUIREMENT_CHANGED: unfinished work remains');
-    run.deliveryBranch = run.requirementDelivery.branch;
-    run.requirementDelivery.head = (await repositoryGit(run.config, run.repository,
-      ['ls-remote', 'origin', `refs/heads/${run.deliveryBranch}`])).split(/\s/)[0] || '';
-    try { assertRequirementHead(run.requirementDelivery, run.requirementDelivery.head); }
-    catch (error) {
-      if (!run.finalizeOnly) await releaseTaskClaims(run, () => save(stateFile, run), error.message + '; lane did not start.');
-      throw error;
-    }
-    if (run.finalizeOnly) {
-      if (!run.requirementDelivery.head) throw new Error('REQUIREMENT_CHANGED: requirement branch is absent');
-      run.requirementDelivery.targetHead = (await repositoryGit(run.config, run.repository,
-        ['ls-remote', 'origin', `refs/heads/${run.repository.targetBranch}`])).split(/\s/)[0];
-    }
-    save(stateFile, run);
-  }
   try {
-    if (!run.finalizeOnly) {
+    {
       const dependencies = await publicationReader(run.config, readJoppa)(run);
       if (dependencies.needsReader && !run.config.joppa.mcpCommand && !run.config.joppa.readerTokenFile) {
         throw new Error('Remote dependency rechecks need joppa.mcpCommand or joppa.readerTokenFile before lane startup');
@@ -143,17 +111,17 @@ try {
   save(stateFile, run);
   fs.mkdirSync(run.runFolder, {recursive: true});
   // A retained checkout of this Task runs only after validation. Otherwise run.sh refuses it with exit 73.
-  const reuseHead = run.finalizeOnly ? '' : await prepareReuse(run, dir, announce, () => save(stateFile, run));
-  if (run.config.discardFailedWorktree === true && !run.finalizeOnly) {
+  const reuseHead = await prepareReuse(run, dir, announce, () => save(stateFile, run));
+  if (run.config.discardFailedWorktree === true) {
     run.recoveryBase = await repositoryGit(run.config, run.repository,
       ['rev-parse', '--verify', `refs/remotes/origin/${run.repository.targetBranch}^{commit}`]);
     save(stateFile, run);
   }
   clearPreviousCheckout(run, dir, () => save(stateFile, run), announce);
   const ownedCheckout = prepareDiscardCheckout(run, () => save(stateFile, run));
-  const claimFile = writeLaunchClaim(run, dir, finalizationTicket);
+  const claimFile = writeLaunchClaim(run, dir);
   readerDir = prepareClaimReader(run);
-  if (!run.finalizeOnly) {
+  {
     const context = prepareContext(run.config.context, {ticket: run.ticket, project: run.workspace,
       worktree: `/workspace/${run.executionId}`});
     contextDir = context.dir;
@@ -167,12 +135,8 @@ try {
       LANE_CBM_REQUIRED: String(run.config.cbmRequired ?? true), LANE_CBM_INIT_TIMEOUT_S: String(run.config.cbmInitializeTimeoutSeconds ?? 90),
       LANE_REPOSITORIES_JSON: JSON.stringify(run.config.repositories), LANE_WORKTREE_ROOT: run.config.worktreeRoot,
       LANE_DELIVERY: run.config.delivery, LANE_DELIVERY_BRANCH: run.deliveryBranch || '',
-      LANE_REQUIREMENT_BRANCH: run.requirementDelivery?.branch || '',
-      LANE_REQUIREMENT_HEAD: run.requirementDelivery?.head || '',
-      LANE_REQUIREMENT_FINAL: String(run.requirementDelivery?.final ?? false),
       LANE_REQUIREMENT_READER_DIR: readerDir || '',
       ...(run.config.joppa.mcpCommand ? {LANE_JOPPA_MCP_COMMAND_JSON: JSON.stringify(run.config.joppa.mcpCommand)} : {}),
-      LANE_FINALIZE_ONLY: String(run.finalizeOnly === true),
       LANE_MEMORY_DIR: contextDir || '',
       LANE_HOOKS_DIR: hooksDir || '',
       LANE_WORKFLOW_FILE: laneWorkflow,
@@ -208,9 +172,7 @@ try {
   if (result.status !== 'exited') {
     artifacts = failureDetails(run, announce);
   }
-  if (run.finalizeOnly) {
-    artifacts = await finishFinalization({run, dir, stateFile, result, artifacts, announce});
-  } else if (run.releaseRequest) {
+  if (run.releaseRequest) {
     result.released = run.releaseConfirmed === true;
     result.held = !result.released;
     result.blocked = false;
@@ -218,10 +180,6 @@ try {
     announce(`[lane] ${result.released ? 'RELEASED' : 'HELD'} ${run.task} · startup failed; lane did not start`);
   } else {
     ({result, artifacts} = await recordTaskOutcome({run, stateFile, result, artifacts, announce}));
-  }
-  if (!run.finalizeOnly && !result.completed && result.status === 'failed' &&
-      run.requirementDelivery?.final === false && typeof run.requirementDelivery.head === 'string') {
-    await checkRequirementHead({run, stateFile, result, announce});
   }
   // Record completion first: closing this pane can terminate this process immediately.
   run.result = {...result, finishedAt: new Date().toISOString()};

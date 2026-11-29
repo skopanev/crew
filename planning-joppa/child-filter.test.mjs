@@ -11,7 +11,7 @@ import {completionPolicy} from '../tasker/completion-policy.mjs';
 import {inspect} from '../tasker/completion.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-test('only free red pending review evidence passes queue, fresh completion and the prepare guard', async t => {
+test('selection defers child checks while fresh completion and prepare retain the red pending exception', async t => {
   const f = await packageFixture(t), task = f.objects.get('task:t2');
   for (const id of ['ac:a1', 'ac:a2']) f.objects.get(id).document.data.stage = 'ready';
   const vars = {TASKER_READY_STAGE: 'ready', TASKER_IMPLEMENT_STAGE: 'build', TASKER_DONE_STAGE: 'done',
@@ -29,7 +29,7 @@ test('only free red pending review evidence passes queue, fresh completion and t
     [{delivery: {state: 'other'}}, false], [{stage: 'ready'}, false]]) {
     task.document.data = {...normal, stage: 'review', tags: ['red'], delivery: {state: 'pending'}, ...change};
     const selected = await nextConfiguredItem(config, f.run.joppaWorker.tokenFile);
-    assert.equal(selected.next?.address === 'ac:a2', expected);
+    assert.equal(selected.next.address, 'ac:a1');
     assert.equal(await inspect(input, read, [], stages, () => false, () => []), expected ? 'CONTINUE' : 'WAIT');
     fs.writeFileSync(inputFile, JSON.stringify(input));
     const result = spawnSync(process.execPath, [path.join(root, 'planning-joppa/child-filter.mjs'), 'active', inputFile, configFile], {encoding: 'utf8'});

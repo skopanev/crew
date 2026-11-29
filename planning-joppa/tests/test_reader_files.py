@@ -27,7 +27,7 @@ class ReaderFilesTest(unittest.TestCase):
             content = 'α🙂' * 15000
             file.write_text(content)
             with patch.dict(os.environ, CREW_READER_FILES=json.dumps([str(file), str(optional)]), CREW_READER_ROOTS='[]'):
-                reader = Reader(API(), 'example', None)
+                reader = Reader(API(), 'example')
             first = reader.call('read_file', {'path': str(file), 'length': 17000})
             second = reader.call('read_file', {'path': str(file), 'offset': first['next_offset']})
             self.assertEqual(first['text'] + second['text'], content)
@@ -58,7 +58,7 @@ class ReaderFilesTest(unittest.TestCase):
             file.write_text('const value = 1;'); other.write_text('private')
             (root / 'escape').symlink_to(other)
             with patch.dict(os.environ, CREW_READER_FILES='[]', CREW_READER_ROOTS=json.dumps([str(root)])):
-                reader = Reader(API(), 'example', None)
+                reader = Reader(API(), 'example')
             self.assertEqual(reader.call('read_file', {'path': str(file)})['text'], file.read_text())
             for denied in (other, root / 'escape', Path(folder) / 'ungranted-missing.txt'):
                 with self.assertRaisesRegex(ValueError, 'outside'):
@@ -74,7 +74,7 @@ class ReaderFilesTest(unittest.TestCase):
             file, other = Path(folder) / 'allowed.txt', Path(folder) / 'outside.txt'
             file.write_text('allowed'); other.write_text('outside-grant-marker')
             with patch.dict(os.environ, CREW_READER_FILES=json.dumps([str(file)]), CREW_READER_ROOTS='[]'):
-                reader = Reader(API(), 'example', None)
+                reader = Reader(API(), 'example')
             original = Path.resolve
             def swap(item, *args, **kwargs):
                 result = original(item, *args, **kwargs)
@@ -101,7 +101,7 @@ class ReaderAttachmentTest(unittest.TestCase):
         self.environment = patch.dict(os.environ, CREW_READER_FILES='[]', CREW_READER_ROOTS='[]')
         self.environment.start()
         self.addCleanup(self.environment.stop)
-        self.reader = Reader(Backend(), 'fixed-workspace', None)
+        self.reader = Reader(Backend(), 'fixed-workspace')
         helper = reader_files.attachment_reader()
         self.download = patch.dict(helper.__globals__, urlopen=lambda url, timeout: io.BytesIO(self.raw))
         self.download.start()

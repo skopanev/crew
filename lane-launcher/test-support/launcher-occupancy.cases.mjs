@@ -11,7 +11,6 @@ import {scopeDirectory, laneRunFolder, validateId} from '../scope.mjs';
 import {save, read, laneArgs, runDirectories} from '../runtime.mjs';
 import {claimTask, finishTask, nextTask, executionId, runHoldsTasks, contractDigest, guardTaskClaims} from '../joppa.mjs';
 import {cleanupBlockedTasks} from '../../planning-joppa/cleanup.mjs';
-import {readyCriteria, groupRequirements} from '../../planning-joppa/dashboard.mjs';
 
 import {launcher, worker, queueReads, execute, notificationEnv, setup, workerFixture} from './launcher.fixture.mjs';
 import {packageFixture, blockedPackage, packageLanding} from './launcher-joppa.fixture.mjs';
@@ -61,5 +60,5 @@ test('Joppa package ignores held Tasks without a repository contract', async t =
   const selected = await nextTask(f.run.config);
   assert.deepEqual(selected.candidate.tasks.map(task => task.address), ['task:t1']);
   assert(!f.calls.some(call => call.name === 'joppa_tasks'));
-  assert.equal(f.calls.some(call => call.name === 'joppa_objects' && call.args.address?.split(',').includes('task:t2')), true);
+  assert.equal(f.calls.some(call => call.name === 'joppa_objects' && call.args.address?.split(',').includes('task:t2')), false);
 });

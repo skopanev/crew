@@ -1,5 +1,5 @@
 import {batchField} from './flow-batch.mjs';
-import {nodePages} from '../lane-launcher/joppa-nodes.mjs';
+import {nodePages, NODE_TONES} from '../lane-launcher/joppa-nodes.mjs';
 // The server tiers put the configured tag before the normal selection scope.
 export function urgentTag(config) {
   const tag = config.urgent_tag;
@@ -28,9 +28,14 @@ export function selectionQuery(config, selection, {fields, excludeTags = [], ord
   const scope = parent !== undefined || depth !== undefined ? {parent: parent ?? '*', ...(depth === undefined ? {} : {depth})} : {};
   const stages = (config.urgent_stages || [undefined]).map(stage => stage ? {data: {stage}} : {});
   const statusOrder = config.order?.find(item => item.field === 'status' && item.values);
-  const statuses = statusOrder ? [...(statusOrder.direction === 'desc' ? [...statusOrder.values].reverse() : statusOrder.values).map(status => ({status})), {}] : [{}];
+  const ranked = statusOrder?.values.map(status => ({status})) ?? [];
+  const other = statusOrder ? {status: NODE_TONES.filter(status => !statusOrder.values.includes(status))} : {};
+  const statuses = statusOrder ? statusOrder.direction === 'desc' ? [other, ...ranked.reverse(), {}] : [...ranked, {}] : [{}];
   const profiles = stages.flatMap(stage => statuses.map(status => ({...stage, ...status})));
   const excluded = {...dataNone, ...(excludeTags.length ? {tags: excludeTags} : {})};
+  if (tag === undefined) return {...selection, parent: selection.parent ?? '*', assignee: '', fields, limit,
+    ...(Object.keys(excluded).length ? {data_none: excluded} : {}),
+    ...(candidate ? {blocked: false} : {}), order: order?.length ? order : ['age asc']};
   return {...filter, parent: '*', assignee: '', fields, limit,
     ...(Object.keys(excluded).length ? {data_none: excluded} : {}),
     ...(candidate ? {blocked: false} : {}),

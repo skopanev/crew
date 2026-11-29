@@ -1,12 +1,11 @@
 #!/usr/bin/env node
-// Recheck the live unit before requirement publication or under the target lock. A read failure must prevent a push.
+// Recheck the claimed Tasks under the target lock. A read failure must prevent a push.
 import fs from 'node:fs';
 import path from 'node:path';
 import {readJoppa} from '../../lane-launcher/joppa-api.mjs';
 import {sameContract, sameContext} from '../../lane-launcher/joppa-common.mjs';
 import {nodeAssignee, excludedNodeTag} from '../../lane-launcher/joppa-nodes.mjs';
 import {dependencyCheck, remoteDependencyBlocker} from '../../lane-launcher/dependencies.mjs';
-import {assertRequirementHead, requirementPlan} from '../../lane-launcher/requirement-delivery.mjs';
 
 const require = (condition, message) => {
   if (!condition) throw new Error(message);
@@ -17,23 +16,13 @@ const live = object => !nodeAssignee(object);
 
 try {
   const args = process.argv.slice(2);
-  require(args.length === 0 || (args.length === 1 && ['--publish', '--tasks'].includes(args[0])),
-    `Invalid requirement-current arguments: ${args.join(' ')}`);
-  const publishMode = args[0] === '--publish';
-  const tasksMode = args[0] === '--tasks';
-
+  require(args.length === 1 && args[0] === '--tasks', 'Use requirement-current.mjs --tasks');
   const claim = JSON.parse(fs.readFileSync(path.join(process.env.MEDULLA_RUN_DIR, 'artifacts/claim.json'), 'utf8'));
-  const {plan} = claim.delivery || {};
-  const input = claim.delivery?.input || {workspace: claim.workspace,
-    config: {joppa: {url: claim.joppa_url}}};
+  const input = {workspace: claim.workspace, config: {joppa: {url: claim.joppa_url}}};
   const mcpCommand = process.env.JOPPA_READER_COMMAND_JSON ? JSON.parse(process.env.JOPPA_READER_COMMAND_JSON) : undefined;
-  require(input?.workspace && input.config?.joppa?.url &&
-    (mcpCommand || process.env.REQUIREMENT_READER_FILE) &&
-    (tasksMode ? claim.source === 'joppa' : plan?.fingerprint && (publishMode || plan.final)),
-    'Publication needs the captured Joppa claim and a live reader');
+  require(input.workspace && input.config.joppa.url && claim.source === 'joppa' &&
+    (mcpCommand || process.env.REQUIREMENT_READER_FILE), 'Publication needs the captured Joppa claim and a live reader');
   input.config.joppa.excludeTags = claim.excluded_tags ?? [];
-  const finalizeOnly = input.finalizeOnly === true || claim.source === 'joppa-finalization';
-  require(!(publishMode && finalizeOnly), 'Finalize-only lane cannot run in --publish mode');
 
   const objectCache = new Map();
   const read = (tool, toolArgs) => {
@@ -49,7 +38,7 @@ try {
       process.env.REQUIREMENT_READER_FILE, tool, {workspace: input.workspace, ...toolArgs}, {mcpCommand});
   };
 
-  if (!finalizeOnly) {
+  {
     const assignee = text(claim.assignee) ? claim.assignee : '';
     require(Boolean(assignee), 'Captured Task claim is missing its run assignee');
     const tasks = Array.isArray(claim.tasks) && claim.tasks.length
@@ -100,20 +89,7 @@ try {
     }
   }
 
-  if (!tasksMode) {
-    const fresh = await requirementPlan(input, read);
-    require(!fresh.planningHeld && fresh.branch === plan.branch &&
-      fresh.requirement === plan.requirement && fresh.repository === plan.repository,
-      'Requirement planning is active or unit identity changed');
-    assertRequirementHead(fresh, process.env.REQUIREMENT_HEAD || plan.head || '');
-    if (!publishMode) {
-      require(fresh.final && fresh.fingerprint === plan.fingerprint,
-        'Requirement composition or planning ownership changed after claim');
-    }
-    console.log('Requirement composition is current; no planner holds the unit.');
-  } else {
-    console.log('Task contracts and dependencies are current.');
-  }
+  console.log('Task contracts and dependencies are current.');
 } catch (error) {
   const unavailable = error.code === 'JOPPA_UNAVAILABLE';
   console.error(`${unavailable ? 'JOPPA_UNAVAILABLE' : 'REQUIREMENT_CHANGED'}: ${error.message}`);

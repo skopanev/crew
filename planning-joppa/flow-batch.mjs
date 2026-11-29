@@ -73,7 +73,7 @@ export function batchQueue(batch, rows, excludeTags = [], slot) {
     String(batch?.unit_field ? batchField(row, batch.unit_field) : row.address)]);
 }
 
-export function queueLabel(queue, occupied, landing = []) {
+export function queueLabel(queue, occupied, landing = [], complete = true) {
   const groups = new Map();
   const group = label => {
     if (!groups.has(label)) groups.set(label, {waiting: new Set(), landing: new Set(), unknown: false});
@@ -88,11 +88,11 @@ export function queueLabel(queue, occupied, landing = []) {
   if (occupied) for (const [label, count] of occupied) {
     if (count > 0 && !landing.some(([name]) => name === label)) group(label).unknown = true;
   }
-  const total = [...groups.values()].some(value => value.unknown) ? 'unknown' :
+  const total = !complete || [...groups.values()].some(value => value.unknown) ? 'unknown' :
     [...groups.values()].reduce((sum, value) => sum + value.waiting.size, 0);
   const ungrouped = groups.get(null)?.unknown;
   return `queue: ${total} queued` + (groups.size ? ` (${[...groups].map(([label, value]) =>
-    `${label ?? '(unknown)'} ${value.unknown || ungrouped ? 'unknown' : value.landing.size} landing / ${value.unknown || ungrouped ? 'unknown' : value.waiting.size} queued`).join(' · ')})` : '');
+    `${label ?? '(unknown)'} ${value.unknown || ungrouped ? 'unknown' : value.landing.size} landing / ${!complete || value.unknown || ungrouped ? 'unknown' : value.waiting.size} queued`).join(' · ')})` : '');
 }
 
 export function batchItems(batch, rows, urgentTag) {

@@ -101,7 +101,7 @@ async function packageFixture(t, mode = 'success') {
       let selected = [...objects.values()].filter(object => matches(object, args) && tier(object) >= 0 &&
         (!kinds || kinds.includes(object.kind)) && (object.kind !== 'task' || queue.includes(object.address)) &&
         (args.blocked === undefined || object.blocked !== true));
-      if (args.tiers) selected.sort((left, right) => {
+      if (args.tiers || args.order) selected.sort((left, right) => {
         const rank = tier(left) - tier(right);
         if (rank) return rank;
         for (const order of [args.order || []].flat()) {
@@ -119,6 +119,7 @@ async function packageFixture(t, mode = 'success') {
           kind: object.kind, parent: object.document.parent, present: object.document.present,
           status: object.document.present ? object.status?.tone || 'blue' : 'purple',
           title: object.document.data.title,
+          data: object.document.data,
           'data.assignee': object.document.data.assignee ?? null, 'data.commit': object.document.data.commit ?? null,
           'data.projects': object.document.data.projects ?? null, 'data.priority': object.document.data.priority ?? null,
           'data.stage': object.document.data.stage ?? null,
@@ -128,11 +129,15 @@ async function packageFixture(t, mode = 'success') {
             !['data.assignee', 'data.commit', 'data.projects', 'data.priority'].includes(field))
             .map(field => [field, object.document.data[field.slice(5)] ?? null]))}))
         .filter(row => tones ? tones.includes(row.status) : row.present);
-      const start = Number(args.cursor || 0), end = start + Math.min(args.limit || 25, 25);
-      value = {items: rows.slice(start, end).map(row => Object.fromEntries(Object.entries(row)
+      const start = Number(args.cursor || 0), end = start + Math.min(args.limit || 25, args.fields ? 100 : 25);
+      value = {total: rows.length, items: rows.slice(start, end).map(row => Object.fromEntries(Object.entries(row)
         .filter(([key]) => key === 'address' || args.fields?.includes(key)))),
         ...(end < rows.length ? {next_cursor: String(end)} : {})};
       if (args.count) value = {total: rows.length};
+      if (args.cursor && batch.rejectCursorOnce) {
+        delete batch.rejectCursorOnce;
+        rejected = true; value = {error: 'object list changed, start again without cursor'};
+      }
     }
     else if (name === 'joppa_tasks') throw new Error('The removed Task tool was called');
     else if (name === 'joppa_batch') {
@@ -207,6 +212,17 @@ async function packageFixture(t, mode = 'success') {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const proxy = path.join(root, 'oauth-fixture.mjs');
+  fs.writeFileSync(proxy, `import {callJoppa} from ${JSON.stringify(new URL('../joppa-api.mjs', import.meta.url).href)};
+import {createInterface} from 'node:readline';
+for await(const line of createInterface({input:process.stdin})) {
+ const request=JSON.parse(line);if(!('id' in request))continue;
+ const result=request.method==='initialize'?{protocolVersion:'2025-03-26',capabilities:{tools:{}}}:
+  {structuredContent:await callJoppa(${JSON.stringify(baseUrl)},${JSON.stringify(tokenFile)},request.params.name,request.params.arguments)};
+ console.log(JSON.stringify({jsonrpc:'2.0',id:request.id,result}));
+}
+`);
+  const mcpCommand = [process.execPath, proxy];
   const context = {url: `${baseUrl}/api/data`, workspace: 'fixture', root: 'req:r', token_file: contextTokenFile,
     roles: {scout: 'fixture-scout', coder: 'fixture-coder', qa: 'fixture-qa', reviewer: 'fixture-reviewer', gitfix: 'fixture-gitfix'},
     filter_env: {role: 'LANE_MEMORY_ROLE', name: 'LANE_MEMORY_PROCESS', project: 'LANE_MEMORY_PROJECT'},
@@ -222,7 +238,7 @@ async function packageFixture(t, mode = 'success') {
     executionId: executionId('req:r\napp'), runFolder: path.join(root, 'lane')};
   const stateFile = path.join(root, 'launch.json');
   fs.writeFileSync(path.join(root, 'output.log'), '');
-  return {root, runId, run, stateFile, calls, objects, queue, schema, batch, persist: () => save(stateFile, run)};
+  return {root, runId, run, stateFile, calls, objects, queue, schema, batch, mcpCommand, persist: () => save(stateFile, run)};
 }
 
 // Update a document in place so test getters on unchanged fields keep working.

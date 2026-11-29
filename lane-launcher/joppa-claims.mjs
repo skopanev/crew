@@ -12,20 +12,15 @@ import {criterionSources} from './source-context.mjs';
 import {filteredTasks, validateTaskFilter} from './task-filter.mjs';
 import {sendClaim} from './claim-retry.mjs';
 import {repairCandidate, validateRepairTask, attachDeliveryRepair} from './repair-delivery.mjs';
-const require = (condition, message) => { if (!condition) throw new Error(message); };
+const require = (condition, message) => { if (!condition) throw Object.assign(new Error(message), {claimValidation:true}); };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // A resumed Medulla run keeps its original claim file as evidence.
-export function writeLaunchClaim(run, dir, finalizationTicket) {
+export function writeLaunchClaim(run, dir) {
   const file = path.join(fs.realpathSync(run.runFolder), run.resume ? `launch-claim-${path.basename(dir)}.json` : 'launch-claim.json');
-  const delivery = run.requirementDelivery && {plan: run.requirementDelivery,
-    input: {requirement: run.requirement, repository: run.repository.id, tasks: run.tasks, finalizeOnly: run.finalizeOnly === true,
-      task: run.task, config: {repositories: run.config.repositories.map(repo => ({id: repo.id})), taskFields: run.config.taskFields,
-        joppa: {url: run.config.joppa.url}}, workspace: run.workspace}};
-  const claim = run.finalizeOnly ? {id: run.executionId, workspace: run.workspace,
-    source: 'joppa-finalization', anchor: run.task, ticket: finalizationTicket} : run.claim;
+  const claim = run.claim;
   fs.writeFileSync(file, JSON.stringify({...claim, joppa_url: run.config.joppa.url, excluded_tags: run.config.joppa.excludeTags ?? [],
-    ...(delivery ? {delivery} : {})}) + '\n', {mode: 0o600});
+    }) + '\n', {mode: 0o600});
   return file;
 }
 
@@ -77,49 +72,83 @@ export async function claimTask(run, persist, runId, options = {}) {
     'Repository package exceeds the Joppa 100-operation atomic batch limit; no Tasks claimed');
   require(new Set(tasks.map(task => task.address)).size === tasks.length, 'Repository package contains duplicate Tasks');
   const assignee = laneAssignee(runId);
-  validateTaskFilter(run.config);
-  const types = (await api(run.config, run.joppaWorker, 'joppa_tree', {workspace: run.workspace}))?.schema?.types;
-  validateFailedTaskStage(run.config, types);
-  let request = run.claimRequest;
-  if (!request) {
-    const selected = [];
-    for (const task of tasks) {
-      const object = await read(run, task.address);
-      require(object?.address === task.address && current(object) &&
-        (task.revision === undefined || object.current_revision === task.revision), 'Task changed after selection; no Tasks claimed');
-      doneTaskStage(run.config, {types}, object);
-      require(!excludedNodeTag(object, run.config.joppa.excludeTags), `QUESTION_TAG: ${task.address}; no Tasks claimed`);
-      require(!nodeAssignee(object), `TASK_ASSIGNED: ${task.address} already has an assignee; no Tasks claimed`);
-      require(!nodeStageDone(object), `TASK_COMPLETED: ${task.address} is done; no Tasks claimed`);
-      require(!nodePendingDelivery(object) || repairCandidate(run.config, object), `TASK_PENDING_DELIVERY: ${task.address} awaits target integration; no Tasks claimed`);
-      await validateRepairTask(run.config, object, (tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}));
-      selected.push(object);
-    }
-    const check = dependencyCheck((tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}), {beforeClaim: true});
-    for (const task of tasks) {
-      const dependency = await check(task.address);
-      require(dependency.ready, `DEPENDENCY_NOT_READY: ${dependency.blocker}`);
-    }
-    // A covering Task also needs each covered criterion live, unheld and ready before any claim.
-    for (const object of selected) {
-      const covered = taskCovers(coversSpec(run.config, types, kindOf(object)), object);
-      const requirement = covered.length ? (await read(run, object.document.parent))?.document?.parent : undefined;
-      for (const address of covered) {
-        const problem = coveredProblem(await read(run, address), address, await check(address), requirement);
-        require(!problem, `COVERED_CONTEXT_NOT_READY: ${problem}; no Tasks claimed`);
+  let request = run.claimRequest, preparedRepository;
+  try {
+    validateTaskFilter(run.config);
+    const types = (await api(run.config, run.joppaWorker, 'joppa_tree', {workspace: run.workspace}))?.schema?.types;
+    validateFailedTaskStage(run.config, types);
+    if (!request) {
+      const selected = [];
+      for (const task of tasks) {
+        const object = await read(run, task.address);
+        require(object?.address === task.address && current(object) &&
+          (task.revision === undefined || object.current_revision === task.revision), 'Task changed after selection; no Tasks claimed');
+        doneTaskStage(run.config, {types}, object);
+        require(!excludedNodeTag(object, run.config.joppa.excludeTags), `QUESTION_TAG: ${task.address}; no Tasks claimed`);
+        require(!nodeAssignee(object), `TASK_ASSIGNED: ${task.address} already has an assignee; no Tasks claimed`);
+        require(!nodeStageDone(object), `TASK_COMPLETED: ${task.address} is done; no Tasks claimed`);
+        require(!nodePendingDelivery(object) || repairCandidate(run.config, object), `TASK_PENDING_DELIVERY: ${task.address} awaits target integration; no Tasks claimed`);
+        await validateRepairTask(run.config, object, (tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}));
+        selected.push(object);
       }
+      const check = dependencyCheck((tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}), {beforeClaim: true});
+      for (const object of selected) {
+        let parent = object.document.parent;
+        const seen = new Set();
+        while (parent) {
+          require(!seen.has(parent), 'Task parent context contains a cycle');
+          seen.add(parent);
+          const context = await read(run, parent);
+          if (context?.address !== parent || !contextLive(context) || excludedNodeTag(context, run.config.joppa.excludeTags)) {
+            throw Object.assign(new Error(`Task parent context is unavailable or held: ${parent}`),
+              {code: 'CONTEXT_NOT_READY', rejected: true});
+          }
+          parent = context.document.parent;
+        }
+        try {
+          const input = taskInput(run.config, object, undefined, taskCovers(coversSpec(run.config, types, kindOf(object)), object));
+          preparedRepository ||= input.repo;
+        } catch (error) { error.rejected = true; throw error; }
+      }
+      for (const task of tasks) {
+        const dependency = await check(task.address);
+        if (dependency.code === 'DEPENDENCY_REPLAN') {
+          if (options.preflight) return {repository: preparedRepository, replan: {task: task.address, blocker: dependency.blocker}};
+          const object = selected.find(node => node.address === task.address);
+          const reason = `DEPENDENCY_REPLAN: ${dependency.blocker} is archived without a delivered commit`;
+          await mutateTasks(run, batchRequest(run, [saveNode(object, {stage: run.config.FAILED_TASK_STAGE}, reason),
+            {op: 'note', target: task.address, id: `dependency-replan-${object.current_revision}`, text: reason}]));
+          throw Object.assign(new Error(reason), {code: dependency.code, rejected: true});
+        }
+        require(dependency.ready, `DEPENDENCY_NOT_READY: ${dependency.blocker}`);
+      }
+      // A covering Task also needs each covered criterion live, unheld and ready before any claim.
+      for (const object of selected) {
+        const covered = taskCovers(coversSpec(run.config, types, kindOf(object)), object);
+        const requirement = covered.length ? (await read(run, object.document.parent))?.document?.parent : undefined;
+        for (const address of covered) {
+          const problem = coveredProblem(await read(run, address), address, await check(address), requirement);
+          require(!problem, `COVERED_CONTEXT_NOT_READY: ${problem}; no Tasks claimed`);
+        }
+      }
+      // Each acceptance row must name the parent or a covered criterion and a Task check. Bound both outcome
+      // batches before the claim. The gate receipt proves the report; Crew does not guess it from command text.
+      const coversOf = coveredBy(run.config, types);
+      try {
+        for (const object of selected) testAcceptance(object, coversOf(object));
+        packageBudget(selected.length, estimatedNodes(selected, coversOf));
+      } catch (error) { error.rejected = true; throw error; }
+      const matches = options.preflight ? null : await filteredTasks(run.config, (tool, args) =>
+        api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}), selected.map(object => object.address), selected);
+      for (const object of selected) require(!matches || matches.get(object.address) === object.current_revision,
+        `TASK_FILTER_MISMATCH: ${object.address} no longer matches joppa.filter at its claim revision; no Tasks claimed`);
+      request = batchRequest(run, selected.map(object =>
+        saveNode(object, {assignee}, 'Take this Task for a Crew lane run.')));
     }
-    // Each acceptance row must name the parent or a covered criterion and a Task check. Bound both outcome
-    // batches before the claim. The gate receipt proves the report; Crew does not guess it from command text.
-    const coversOf = coveredBy(run.config, types);
-    for (const object of selected) testAcceptance(object, coversOf(object));
-    packageBudget(selected.length, estimatedNodes(selected, coversOf));
-    const matches = await filteredTasks(run.config, (tool, args) =>
-      api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}), selected.map(object => object.address), selected);
-    for (const object of selected) require(!matches || matches.get(object.address) === object.current_revision,
-      `TASK_FILTER_MISMATCH: ${object.address} no longer matches joppa.filter at its claim revision; no Tasks claimed`);
-    request = batchRequest(run, selected.map(object =>
-      saveNode(object, {assignee}, 'Take this Task for a Crew lane run.')));
+    if (options.preflight) return {repository: preparedRepository};
+  } catch (error) {
+    if (!run.claimRequest && !run.claim && (error.claimValidation || ['DEPENDENCY_INVALID','CANDIDATE_INVALID'].includes(error.code))) error.rejected = true;
+    throw error;
   }
   await sendClaim(run, persist, {...options, request});
   const objects = [];
