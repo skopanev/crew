@@ -246,7 +246,7 @@ function checkedCandidate(state, repo, heads, root) {
   const interrupted = result => ({accepted: [], failed, pending: result.infrastructure, checked: result});
   if (checked.infrastructure) return interrupted(checked);
   if (checked.passed) return {accepted, failed, checked};
-  if (repo.branchGateCommands && checked.receipt) {
+  if (repo.branchGateCommands && checked.receipt && !checked.retryOf) {
     const receipt = read(checked.receipt);
     const cloudFile = path.join(path.dirname(checked.receipt), 'test-report', 'cloud-failure.json');
     const cloud = fs.existsSync(cloudFile) ? read(cloudFile) : null;
