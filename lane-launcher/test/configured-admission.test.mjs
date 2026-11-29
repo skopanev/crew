@@ -117,12 +117,13 @@ test('retry always keeps repeated admission refusals inside the dashboard', asyn
   f.write({...f.config, retry:'always', admission_module:f.module('export const admission=()=>false;')});
   const run = f.start();
   try {
-    await run.until(() => f.calls.filter(call => call.args.address === 'ac:a1').length >= 2);
+    await run.until(() => f.calls.filter(call => call.name === 'joppa_objects' && !call.args.address && call.args.kind === 'ac').length >= 2);
     await pause(1100);
     assert.equal(f.passes().length,0);
     assert.equal(fs.existsSync(f.config.runs_folder) ? fs.readdirSync(f.config.runs_folder).filter(name => fs.statSync(path.join(f.config.runs_folder,name)).isDirectory()).length : 0,0);
     assert.equal(plannerRows(f.config.runs_folder).length,0);
     assert.equal(f.calls.some(call => call.name === 'joppa_batch'),false);
+    assert.equal(f.calls.some(call=>call.args.address),false,'Admission refusal does not fetch full candidate details');
     assert.doesNotMatch(run.output(),/Planning exited|CLAIM_UNCERTAIN/);
   } finally {await run.stop();}
 });
@@ -139,4 +140,23 @@ test('a refused first profile does not starve a ready second profile', async t =
   assert.equal(result.next.input,1);
   assert.equal(result.stats.skipped,1);
   assert.equal(fs.existsSync(f.config.runs_folder),false);
+});
+
+test('configured selection uses one reader per pass without implicit candidate details',async t=>{
+  const f=await fixture(t),module=f.module('export const seen=[];export const admission=(row,profile,read)=>{seen.push(read);return true;};');
+  const config={...f.config,admission_module:module,inputs:[
+    {slot:'first',selection:{kind:'ac',data:{stage:'first'}}},
+    {slot:'second',selection:{kind:'ac',data:{stage:'second'}}}]};
+  // The fixture uses explicit stages to give each slot one candidate.
+  f.objects.get('ac:a1').document.data.stage='first';f.objects.get('ac:a2').document.data.stage='second';
+  const {seen}=await import(pathToFileURL(module).href);
+  const select=()=>configuredSelection({config,root:f.root,tokenFile:config.token_file,rows:[],
+    pool:{size:0,active:new Map(),owns:()=>false},detached:false,concurrency:2,
+    attempted:new Set(),cooldowns:new Map()});
+  assert.equal((await select()).candidates.length,2);
+  assert.equal(seen.length,2);assert.equal(seen[0],seen[1]);
+  assert.equal(f.calls.length,2);assert.ok(f.calls.every(call=>call.name==='joppa_objects'&&!call.args.address));
+  assert.equal((await select()).candidates.length,2);
+  assert.equal(seen.length,4);assert.equal(seen[2],seen[3]);assert.notEqual(seen[0],seen[2]);
+  assert.equal(f.calls.length,4);
 });

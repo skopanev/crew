@@ -11,7 +11,7 @@ from mcp import Joppa, Reader, MCPError, serve
 
 class Sources(Reader):
     def __init__(self, api, workspace, target, config=None):
-        super().__init__(api, workspace, target)
+        super().__init__(api, workspace)
         self.config = config or {}
 
     def tools(self):

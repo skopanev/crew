@@ -188,6 +188,9 @@ class ContextTest(unittest.TestCase):
             def call(self, tool, args):
                 if args.get('fields') == ['parent']:
                     return {'address': args['address'], 'parent': parents[args['address']]}
+                if ',' in args.get('address', ''):
+                    return {'items': [{'tool': tool, 'args': {**args, 'address': address.strip()}}
+                                      for address in args['address'].split(',')]}
                 return {'tool': tool, 'args': args}
         config = {'vars': {'READER_KINDS': 'source requirement capability'}, 'selection': {'parent': 'domain:d', 'depth': 4}}
         value = reader.Sources(Backend(), 'fixture', None, config)

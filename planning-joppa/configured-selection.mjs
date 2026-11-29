@@ -5,7 +5,7 @@ import {retryFilter} from './retry.mjs';
 import {occupiedSlots} from './slots.mjs';
 import {contextAdmission} from './context-admission.mjs';
 import {api} from '../lane-launcher/joppa-common.mjs';
-import {admissionForItem} from './configured-admission.mjs';
+import {admissionAllowed} from './configured-admission.mjs';
 import {batchField} from './flow-batch.mjs';
 
 export async function configuredSelection({config, root, tokenFile, signal, rows, pool, detached, concurrency, attempted, cooldowns}) {
@@ -27,13 +27,13 @@ export async function configuredSelection({config, root, tokenFile, signal, rows
     exclude_tags:profile.exclude_tags,wait_for_dependencies:profile.wait_for_dependencies}));
   const slotted=profiles.every(({profile},index)=>profile.slot&&typeof repositories[index]==='string'&&scopes[index]===scopes[0]);
   const snapshots=new Map();
+  const service={joppa:{url:config.url,mcpCommand:config.mcp_command}};
+  const selectedRead=(tool,args)=>api(service,{tokenFile},tool,{...args,workspace:config.workspace},{signal});
   let count=0,filtered=0,next=null,flush=null,queueComplete=true;
   if(pool.size>=concurrency)return {count,filtered,next,candidates,queue,occupied,stats,flush,queueComplete:false};
   for(const entry of profiles){
     const {input,request}=entry,profile=request?forcedConfig(entry.profile):entry.profile;
     if(occupied?.get(profile.slot)>0){queueComplete=false;continue;}
-    const service={joppa:{url:profile.url,mcpCommand:profile.mcp_command}};
-    const selectedRead=(tool,args)=>api(service,{tokenFile},tool,{workspace:profile.workspace,...args},{signal});
     const read=async(tool,args)=>{
       if(tool!=='joppa_objects'||args.address)throw new Error('Queue discovery uses native lists only');
       const {repository,...data}=args.data ?? {};
@@ -53,7 +53,7 @@ export async function configuredSelection({config, root, tokenFile, signal, rows
       if(await conflicts(row,profile,selectedRead))return true;
       if(profile.admission_module){
         stats.checked=(stats.checked || 0)+1;
-        if(!await admissionForItem(profile,tokenFile,row.address,0,signal,row.revision)){
+        if(!await admissionAllowed(row,profile,selectedRead)){
           stats.skipped=(stats.skipped || 0)+1;return true;
         }
       }
