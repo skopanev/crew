@@ -36,6 +36,8 @@ test('tag groups exclude any configured tag and duplicate native queries share o
       {tags: ['human'], count: 4}, {tags: ['paused', 'human'], count: 3}]};
   });
   assert.equal(result.text, ': alpha 5 · beta 5');
+  assert.equal(result.repositorySlots, false);
+  assert.equal(result.total, undefined, 'Non-repository slots retain the legacy unit queue');
   assert.equal(result.reads, 1);
   assert.deepEqual(calls, [{workspace: 'fixture', kind: 'work', data: {stage: 'pending', area: 'one'},
     assignee: '', group_by: ['tags']}]);
@@ -54,6 +56,7 @@ test('repository slots share one aggregate read and keep their native selection 
   assert.equal(result.reads, 1);
   assert.equal(calls.length, 1);
   assert.equal(result.total, 12);
+  assert.equal(result.repositorySlots, true);
   assert.deepEqual(calls[0].group_by, ['repository']);
   assert.deepEqual(calls[0].data, {delivery: {state: 'pending'}});
   assert.deepEqual(calls[0].data_any, {repository: ['backend', 'app', 'infra']});
@@ -68,6 +71,20 @@ test('repository slots share one aggregate read and keep their native selection 
   const repeated = await availableCounts(overlap, null, null, true,
     async () => ({total: 12, groups: [{repository: 'backend', count: 10}, {repository: 'app', count: 2}]}));
   assert.equal(repeated.total, 12, 'Two labels for one repository do not inflate the total queue');
+});
+
+test('a single repository slot has a native item total without repository grouping', async () => {
+  const config = normalizeSlots({workspace:'fixture', workflow:'/path/workflow.yaml',
+    selection:{kind:'task', data:{stage:'pending'}}, slots:[{label:'back', data:{repository:'backend'}}]});
+  const result = await availableCounts(config, null, null, true, async args => {
+    assert.equal(args.data.repository, 'backend');
+    assert.equal(args.count, true);
+    return {total:7};
+  });
+  assert.equal(result.repositorySlots, true);
+  assert.equal(result.total, 7);
+  assert.equal(result.reads, 1);
+  assert.deepEqual(result.values, [{label:'back', value:7}]);
 });
 
 test('repository tag groups preserve exclusions and reject incomplete aggregates', async () => {

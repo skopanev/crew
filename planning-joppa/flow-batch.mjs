@@ -73,7 +73,7 @@ export function batchQueue(batch, rows, excludeTags = [], slot) {
     String(batch?.unit_field ? batchField(row, batch.unit_field) : row.address)]);
 }
 
-export function queueLabel(queue, occupied, landing = [], complete = true, nativeCounts) {
+export function queueLabel(queue = [], occupied, landing = [], complete = true, nativeCounts) {
   const groups = new Map();
   const group = label => {
     if (!groups.has(label)) groups.set(label, {waiting: new Set(), landing: new Set(), unknown: false});
@@ -93,9 +93,11 @@ export function queueLabel(queue, occupied, landing = [], complete = true, nativ
   const ungrouped = groups.get(null)?.unknown;
   if (nativeCounts) {
     const total = nativeCounts.total ?? 'unknown';
+    const unknownLanding = ungrouped || [...groups].some(([label, value]) => value.unknown &&
+      !nativeCounts.values.some(value => value.label === label));
     return `queue: ${total} queued items` + ` (${nativeCounts.values.map(({label, value}) => {
       const current = groups.get(label);
-      const running = current?.unknown ? 'unknown' : current?.landing.size ?? 0;
+      const running = unknownLanding || current?.unknown ? 'unknown' : current?.landing.size ?? 0;
       return `${label} ${running} landing / ${value === '?' ? 'unknown' : value} queued`;
     }).join(' · ')})`;
   }

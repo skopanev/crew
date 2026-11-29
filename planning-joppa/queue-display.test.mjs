@@ -57,6 +57,58 @@ test('legacy grouped flows count captured units without slots or an occupied bat
     'queue: 1 queued (group 1 landing / 1 queued)');
 });
 
+test('native item counts preserve unknown landing evidence for missing or obsolete slot labels', () => {
+  const counts = {total:3, values:[{label:'A', value:2}, {label:'B', value:1}]};
+  for (const landing of [[[null, null]], [['obsolete', null]]]) {
+    assert.equal(queueLabel(undefined, undefined, landing, false, counts),
+      'queue: 3 queued items (A unknown landing / 2 queued · B unknown landing / 1 queued)');
+  }
+  assert.equal(queueLabel([], new Map([['A', 1]]), [], false, counts),
+    'queue: 3 queued items (A unknown landing / 2 queued · B 0 landing / 1 queued)');
+});
+
+test('a held run on dashboard startup still displays native queued items', async t => {
+  const f = await slotsFixture(t);
+  const folder = path.join(f.config.runs_folder, '2026-11-29_09-00-00-held');
+  fs.mkdirSync(path.join(folder, 'artifacts'), {recursive:true});
+  fs.writeFileSync(path.join(folder, 'artifacts/input.json'), JSON.stringify({workspace:'fixture', slot:'A', selected:f.objects.get('ac:a1')}));
+  fs.writeFileSync(path.join(folder, 'artifacts/result.json'), JSON.stringify({status:'blocked', needs_recovery:true}));
+  const run = f.start();
+  try {
+    await run.until(output => output.includes('queue: 3 queued items (A 0 landing / 2 queued · B 0 landing / 1 queued)') &&
+      output.includes('RECOVERY_REQUIRED'));
+    assert.equal(f.starts().length, 0, 'A display count never bypasses HELD admission');
+    assert.equal(f.calls.filter(call => call.name === 'joppa_objects' && call.args.limit).length, 0);
+  } finally { await run.stop(); }
+});
+
+test('a transition to HELD refreshes occupied slots instead of retaining an old running count', async t => {
+  const f = await slotsFixture(t);
+  const run = f.start();
+  try {
+    await run.until(() => f.starts().length === 2);
+    const pass = f.starts().find(pass => pass.slot === 'A');
+    fs.writeFileSync(path.join(pass.folder, 'artifacts/result.json'), JSON.stringify({status:'blocked', needs_recovery:true}));
+    process.kill(pass.pid, 'SIGKILL');
+    await run.until(output => output.includes('queue: 3 queued items (A 0 landing / 2 queued · B 1 landing / 1 queued)') &&
+      output.includes('RECOVERY_REQUIRED'));
+    assert.equal(f.starts().length, 2, 'HELD recovery still blocks another claim');
+  } finally { await run.stop(); }
+});
+
+test('non-repository slots retain the legacy unit queue instead of using native item totals', async t => {
+  const f = await slotsFixture(t);
+  for (const object of f.objects.values()) object.document.data.area = object.document.data.repository === 'alpha' ? 'one' : 'two';
+  f.write({...f.config, slots:[{label:'A', data:{area:'one'}}, {label:'B', data:{area:'two'}}],
+    batch:{size:3, min_size:3, by:'data.area', unit_field:'data.delivery.branch'}});
+  const run = f.start();
+  try {
+    await run.until(output => output.includes('queue: 3 queued (A 0 landing / 2 queued · B 0 landing / 1 queued)'));
+    assert.equal(run.output().includes('queued items'), false);
+    assert.equal(f.starts().length, 0, 'Each slot still waits for the configured branch batch');
+  } finally { await run.stop(); }
+});
+
 test('the live dashboard refreshes aggregate pending counts at full capacity without candidate reads', async t => {
   const f = await slotsFixture(t);
   f.write({...f.config, batch: {size: 3, by: 'data.repository', unit_field: 'data.delivery.branch'}});

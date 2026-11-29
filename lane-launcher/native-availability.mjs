@@ -21,6 +21,8 @@ export async function availableCounts(config, tokenFile, signal, _claimsKnown = 
     urgent: profile.urgent_tag, stages: profile.urgent_stages, order: profile.order, dependencies: profile.wait_for_dependencies}));
   const groupedRepositories = profiles.length > 1 && repositories.every(repo => typeof repo === 'string') &&
     profiles.every(profile => scope(profile) === scope(profiles[0]));
+  const repositorySlots = profiles.every(profile => typeof profile.slot === 'string' &&
+    typeof profile.selection?.data?.repository === 'string' && scope(profile) === scope(profiles[0]));
   const values = await Promise.all(profiles.map(async (profile, index) => {
     let value = '?';
     try {
@@ -71,10 +73,10 @@ export async function availableCounts(config, tokenFile, signal, _claimsKnown = 
     const label = profile.slot || (typeof profile.selection?.data?.stage === 'string' && profile.selection.data.stage) || `input ${index + 1}`;
     return {label, value};
   }));
-  const unique = groupedRepositories ? [...new Map(values.map(({value}, index) => [repositories[index], value])).values()] : [];
-  const total = groupedRepositories && unique.every(Number.isSafeInteger) ? unique.reduce((sum, value) => sum + value, 0) : undefined;
+  const unique = repositorySlots ? [...new Map(values.map(({value}, index) => [repositories[index], value])).values()] : [];
+  const total = repositorySlots && unique.every(Number.isSafeInteger) ? unique.reduce((sum, value) => sum + value, 0) : undefined;
   return {text: values.length === 1 ? String(values[0].value) : ': ' + values.map(({label, value}) =>
-    `${label.replace(/[\x00-\x1f\x7f]/g, ' ')} ${value}`).join(' · '), values, total, reads: calls.size, ms: performance.now() - started};
+    `${label.replace(/[\x00-\x1f\x7f]/g, ' ')} ${value}`).join(' · '), values, total, repositorySlots, reads: calls.size, ms: performance.now() - started};
 }
 
 export const availabilityLabel = state => `available${state.available?.startsWith(':') ? '' : ' '}${state.available ?? '?'}` +

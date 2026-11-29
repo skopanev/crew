@@ -10,7 +10,7 @@ import {configReloader} from '../lane-launcher/config-reload.mjs';
 import {PlannerRuns} from './planner-runs.mjs';
 import {DetachedPlannerRuns, dispatcherId, stopDetachedRun} from './detached-runs.mjs';
 import {queueLabel} from './flow-batch.mjs';
-import {hasSlots} from './slots.mjs';
+import {hasSlots, occupiedSlots} from './slots.mjs';
 import {landingQueue} from './queue-display.mjs';
 import {availableCounts, availabilityLabel} from './availability.mjs';
 import {pendingFlush, consumeFlush} from './flush.mjs';
@@ -91,14 +91,15 @@ export async function main(argv) {
     const rows = plannerRows(root, pool.current, Infinity, {...config, dispatcherId: owner});
     const active = detached ? pool.runs.filter(run => run.active) : [...pool.active.values()];
     const flushes = config.workflow ? pendingFlush(config, root) : [];
+    const showQueue = state.queue !== undefined || state.queueCounts !== undefined;
     const table = renderRunTable(rows.map(row => ({...row, status: row.displayStatus, title: titleCell(row, 60),
       ticket: row.batchLabel || (row.slot ? `[${row.slot}] ${row.ac}` : row.ac)})),
-      paint, (state.queue === undefined ? 7 : 8) + Number(flushes.length > 0),
+      paint, (showQueue ? 8 : 7) + Number(flushes.length > 0),
       {identityLabel: config.workflow ? 'ITEM' : 'REQ / AC', titleLabel: 'TEXT', statusWidth: Infinity});
     return [config.workflow ? path.basename(path.dirname(config.workflow)).toUpperCase() : 'PLANNING JOPPA',
       `workspace: ${config.workspace} · ${Math.max(pool.size, rows.filter(row => row.active).length)} running · concurrency ${concurrency}` +
         (config.workflow ? ` · ${availabilityLabel(state)}` : '') + ` · ${avgPace(rows)} · last 30 runs`,
-      ...(state.queue === undefined ? [] : [queueLabel(state.queue, state.occupied, landingQueue(rows, config, active), state.queueComplete, state.queueCounts).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, width)]),
+      ...(showQueue ? [queueLabel(state.queue, state.occupied, landingQueue(rows, config, active), state.queueComplete, state.queueCounts).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, width)] : []),
       ...(flushes.length ? [('flush requested: ' + [...new Set(flushes.map(request => request.slot))].join(' · ')).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, width)] : []),
       '─'.repeat(width), ...table,
       ...(state.error ? [String(state.error).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, width)] : []),
@@ -160,7 +161,7 @@ export async function main(argv) {
             selection = new AbortController();
             const availability = await availableCounts(config, tokenFile, selection.signal);
             state.available = availability.text;
-            if (hasSlots(config)) state.queueCounts = availability;
+            if (availability.repositorySlots) state.queueCounts = availability;
             selection = null;
             if (loaded.reloaded) state.skipped = undefined;
           }
@@ -172,6 +173,11 @@ export async function main(argv) {
           const busy = address => !detached && pool.owns(address) || rows.some(row => row.active && row.ac === address);
           if (loaded.error) state.error = loaded.error;
           else if (rows.some(row => row.status === 'HELD')) {
+            state.occupied = undefined;
+            try {
+              const active = detached ? pool.runs.filter(run => run.active) : [...pool.active.values()];
+              state.occupied = occupiedSlots(config, rows, active);
+            } catch { /* Unknown run ownership cannot retain an old occupied count. */ }
             state.error = 'RECOVERY_REQUIRED: resolve the held planning run before another claim';
           } else if (config.workflow) {
             // Retry policy affects selection only. Busy and held runs remain excluded.
