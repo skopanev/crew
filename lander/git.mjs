@@ -123,7 +123,8 @@ export function check(state, repo, heads, root, premerged = false, fresh = false
   let result;
   try {
     const setup = prepare(state, repo, attempt, log);
-    result = setup.passed ? runGate(state, repo, attempt, log, repo.gateCommands) : setup;
+    result = setup.passed ? runGate(state, repo, attempt, log, repo.gateCommands,
+      fresh ? {LANDER_CLOUD_RERUN:'1'} : {}) : setup;
   } finally { fs.closeSync(log); }
   result = {...result, commit, attempt, ...(fresh ? {retryOf:cached?.receipt} : {})};
   state.cache[key] = result;
@@ -247,7 +248,13 @@ function checkedCandidate(state, repo, heads, root) {
   if (checked.passed) return {accepted, failed, checked};
   if (repo.branchGateCommands && checked.receipt) {
     const receipt = read(checked.receipt);
-    if (receipt.unchanged && receipt.test_report?.results?.some(row => row.outcome === 'fail')) {
+    const cloudFile = path.join(path.dirname(checked.receipt), 'test-report', 'cloud-failure.json');
+    const cloud = fs.existsSync(cloudFile) ? read(cloudFile) : null;
+    const cancelledPeer = cloud?.candidate === checked.commit && cloud.tree === receipt.tree &&
+      cloud.reason === 'Cloud peer cancellation failed; retain the build IDs for repair' &&
+      Array.isArray(cloud.failedBuilds) && cloud.failedBuilds.length > 0 &&
+      cloud.failedBuilds.every(id => typeof id === 'string' && /^[a-zA-Z0-9-]+$/.test(id));
+    if (receipt.unchanged && (cancelledPeer || receipt.test_report?.results?.some(row => row.outcome === 'fail'))) {
       // Retry the same accepted commit once. Keep its red receipt and require a fresh full receipt.
       git(state.checkout, 'reset', '--hard', checked.commit);
       git(state.checkout, 'clean', '-fdx');
