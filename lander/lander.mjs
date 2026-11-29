@@ -1,7 +1,7 @@
 // Deterministic batch integration. Shared flow stages own every native claim and mutation.
 import fs from 'node:fs';
 import path from 'node:path';
-import {spawnSync} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {createHash, randomUUID} from 'node:crypto';
 import {doneTaskStage} from '../lane-launcher/joppa-nodes.mjs';
@@ -34,6 +34,9 @@ function settings() {
   require(repo.preflight == null || typeof repo.preflight === 'string', 'Repository preflight must be a shell command');
   require(repo.cleanupCommand == null || typeof repo.cleanupCommand === 'string' && repo.cleanupCommand.trim(),
     'Repository cleanupCommand must be a nonempty shell command');
+  require(repo.afterLanded == null || Array.isArray(repo.afterLanded) && repo.afterLanded.length > 0
+    && repo.afterLanded.every(arg => typeof arg === 'string' && arg && !arg.includes('\0')),
+    'Repository afterLanded must be command argv');
   require(repo.gateTimeoutSeconds == null || Number.isSafeInteger(repo.gateTimeoutSeconds) && repo.gateTimeoutSeconds > 0,
     'Repository gateTimeoutSeconds must be positive');
   require(repo.noNewRed == null || repo.noNewRed?.testCommand === repo.gateCommands.at(-1) &&
@@ -254,7 +257,23 @@ function main(command) {
   else if (command === 'push') push();
   else if (command === 'cleanup') {
     const state = fs.existsSync(stateFile) ? read(stateFile) : null;
-    cleanup(state, process.env.WORKTREE_ROOT, state ? repository(state)?.cleanupCommand : undefined);
+    const repo = state ? repository(state) : null;
+    cleanup(state, process.env.WORKTREE_ROOT, repo?.cleanupCommand);
+    // This host callback runs after publication and cleanup. Its failure cannot change the landing result.
+    try {
+      const result = read(path.join(root, 'result.json'));
+      if (repo?.afterLanded && result.reason_code === 'LANDED' && result.status === 'published'
+          && state.checked?.passed === true && state.landed) {
+        const digest = createHash('sha256').update(fs.readFileSync(state.checked.receipt)).digest('hex');
+        const log = fs.openSync(path.join(root, 'after-landed.log'), 'a', 0o600);
+        try {
+          const child = spawn(repo.afterLanded[0], [...repo.afterLanded.slice(1), repo.path, state.landed,
+            state.checked.receipt, digest], {cwd: root, detached: true, stdio: ['ignore', log, log]});
+          child.on('error', error => console.error('afterLanded: ' + error.message));
+          child.unref();
+        } finally { fs.closeSync(log); }
+      }
+    } catch (error) { console.error('afterLanded: ' + error.message); }
   }
   else throw new Error('Unknown Lander stage: ' + command);
 }
