@@ -1,6 +1,7 @@
 // Small file helpers for the Joppa planner dashboard.
 import fs from 'node:fs';
 import path from 'node:path';
+import {spawn} from 'node:child_process';
 
 // Read only the end of an existing log. Do not create a history store.
 export function tail(file) {
@@ -17,20 +18,30 @@ export function tail(file) {
   } finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 
-// Exclusive create, fail closed. A lock left by a dead dispatcher is never
-// removed automatically: between reading its owner and removing it, another
-// dispatcher may have replaced it. An operator checks the pid and removes it.
-export function lock(stateDir, pid = process.pid) {
+// The helper releases its OS lock when this process closes the input pipe or dies.
+export async function lock(stateDir, name = 'dispatch.lock') {
   fs.mkdirSync(stateDir, {recursive: true});
-  const file = path.join(stateDir, 'dispatch.lock');
-  try {
-    fs.writeFileSync(file, String(pid), {flag: 'wx'});
-    return file;
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-  }
-  let owner = '';
-  try { owner = fs.readFileSync(file, 'utf8').trim(); } catch {}
-  throw new Error(`Another dispatcher holds ${file}${owner ? ` (pid ${owner})` : ''}. ` +
-    'If no dispatcher runs for this workspace, remove the file and start again.');
+  const file = path.join(stateDir, name);
+  const program = `import fcntl,os,signal,sys
+signal.signal(signal.SIGINT,signal.SIG_IGN)
+signal.signal(signal.SIGTERM,signal.SIG_IGN)
+fd=os.open(sys.argv[1],os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+try: fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+except BlockingIOError: sys.exit(75)
+print('LOCKED',flush=True)
+sys.stdin.buffer.read()
+`;
+  const child = spawn(process.env.PLANNING_PYTHON || 'python3', ['-u', '-c', program, file],
+    {stdio:['pipe','pipe','inherit']});
+  let held = false, released = false;
+  child.stdin.on('error', () => {});
+  await new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.stdout.once('data', () => { held = true; resolve(); });
+    child.once('exit', code => {
+      if (!held) reject(new Error(`Dispatcher OS lock unavailable: ${file} (exit ${code})`));
+      else if (!released) process.kill(process.pid, 'SIGTERM');
+    });
+  });
+  return () => { released = true; child.stdin.end(); };
 }

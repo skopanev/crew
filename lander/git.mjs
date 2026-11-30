@@ -46,7 +46,7 @@ export function create(repo, root, run) {
   require([0, 1].includes(hooks.status), 'Cannot read repository hook configuration');
   if (hooks.status === 0) git(checkout, 'config', 'core.hooksPath', hooks.stdout.trim());
   const stat = fs.lstatSync(checkout);
-  return {checkout, dev: stat.dev, ino: stat.ino, target: branch(checkout, repo.targetBranch), cache: {}};
+  return {checkout, dev: stat.dev, ino: stat.ino, target: branch(checkout, repo.targetBranch)};
 }
 export function pin(state, item, index) {
   const data = item.document.data, delivery = data.delivery;
@@ -99,36 +99,22 @@ function prepare(state, repo, attempt, log) {
   if (!repo.preflight) return {passed: true};
   return runGate(state, repo, fs.mkdtempSync(path.join(attempt, 'setup-')), log, [repo.preflight]);
 }
-export function check(state, repo, heads, root, premerged = false, fresh = false) {
-  const key = JSON.stringify([state.base, heads.map(item => item.head)]);
-  const cached = state.cache[key];
-  if (cached && !fresh) {
-    git(state.checkout, 'reset', '--hard', cached.commit);
-    git(state.checkout, 'clean', '-fdx');
-    if ((cached.passed || cached.tolerated) && repo.preflight) {
-      const log = fs.openSync(path.join(cached.attempt, 'output.log'), 'a');
-      try { const setup = prepare(state, repo, cached.attempt, log); if (!setup.passed) return {...cached, ...setup, tolerated: undefined, baseline: undefined}; }
-      finally { fs.closeSync(log); }
-    }
-    return cached;
-  }
+export function check(state, repo, heads, root, premerged = false) {
   const merged = premerged ? {} : merge(state, heads, repo);
   if (merged.conflict) return {passed: false, ...merged};
   if (merged.infrastructure) return {passed:false, ...merged};
   const commit = git(state.checkout, 'rev-parse', 'HEAD');
-  const attempt = fresh ? fs.mkdtempSync(path.join(root, 'checks', 'retry-')) :
-    path.join(root, 'checks', String(Object.keys(state.cache).length + 1));
+  const checks = path.join(root, 'checks');
+  fs.mkdirSync(checks, {recursive:true});
+  const attempt = fs.mkdtempSync(path.join(checks, 'check-'));
   fs.mkdirSync(path.join(attempt, 'artifacts'), {recursive: true});
   const log = fs.openSync(path.join(attempt, 'output.log'), 'a');
   let result;
   try {
     const setup = prepare(state, repo, attempt, log);
-    result = setup.passed ? runGate(state, repo, attempt, log, repo.gateCommands,
-      fresh ? {LANDER_CLOUD_RERUN:'1'} : {}) : setup;
+    result = setup.passed ? runGate(state, repo, attempt, log, repo.gateCommands) : setup;
   } finally { fs.closeSync(log); }
-  result = {...result, commit, attempt, ...(fresh ? {retryOf:cached?.receipt} : {})};
-  state.cache[key] = result;
-  return result;
+  return {...result, commit, attempt};
 }
 function branchUnits(heads) {
   const units = new Map();
@@ -229,7 +215,7 @@ function checkedCandidate(state, repo, heads, root) {
         const evidence = {...result, base:before, commit, attempt, tasks:unit.map(item => item.address)};
         attempts.push(evidence);
         write(path.join(attempt, 'artifacts/branch-check.json'), evidence);
-        // A branch receipt never enters the full-gate cache or authorizes the target push.
+        // A branch receipt does not authorize the target push.
         if (result.infrastructure) return {accepted:[], failed, pending:result.infrastructure, checked:evidence};
         if (!result.passed) {
           git(state.checkout, 'reset', '--hard', before);
@@ -258,7 +244,7 @@ function checkedCandidate(state, repo, heads, root) {
       // Retry the same accepted commit once. Keep its red receipt and require a fresh full receipt.
       git(state.checkout, 'reset', '--hard', checked.commit);
       git(state.checkout, 'clean', '-fdx');
-      checked = check(state, repo, accepted, root, true, true);
+      checked = {...check(state, repo, accepted, root, true), retryOf:checked.receipt};
       if (checked.infrastructure) return interrupted(checked);
       if (checked.passed) return {accepted, failed, checked};
     }

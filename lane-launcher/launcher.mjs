@@ -193,21 +193,16 @@ export async function main(argv) {
     return;
   }
   fs.mkdirSync(config.stateDir, {recursive: true, mode: 0o700});
-  const lock = path.join(config.stateDir, 'dispatcher.lock');
-  try { fs.mkdirSync(lock); }
-  catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    throw new Error(`Dispatcher lock exists: ${lock}. Check owner.json; remove only after its process has stopped.`);
-  }
-  save(path.join(lock, 'owner.json'), {pid: process.pid, startedAt: new Date().toISOString()});
   // Running lanes keep the config saved in their launch.json; only new selections use a reload.
   const reload = configReloader(file, raw => { const next = configFrom(file, process.env, {bytes: raw}); preflight(next); return next; },
     dolberIdentity, config, bytes);
   let stopped = false, wake, maintenance;
   const stop = () => { stopped = true; admissionAbort.abort(new Error('Dispatcher interrupted')); maintenance?.stop(); wake?.(); };
   process.on('SIGINT', stop); process.on('SIGTERM', stop);
-  let dashboard, ticker;
+  let dashboard, ticker, unlock;
   try {
+    const {lock} = await import('../planning-joppa/run-files.mjs');
+    unlock = await lock(path.join(config.stateDir, 'dispatcher.lock'), 'mutex');
     dashboard = process.stdout.isTTY && mode === 'loop' ? createDashboard(config, paint) : null;
     if (mode === 'loop') maintenance = startHostMaintenance(config,
       message => { if (dashboard) dashboard.state.fail(message); else console.error(message); });
@@ -254,7 +249,7 @@ export async function main(argv) {
     try { dashboard?.close(); }
     finally {
       process.off('SIGINT', stop); process.off('SIGTERM', stop);
-      fs.rmSync(lock, {recursive: true});
+      unlock?.();
     }
     if (stopped && !dashboard) console.log('stopped');
   }

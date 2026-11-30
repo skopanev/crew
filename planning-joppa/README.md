@@ -31,7 +31,7 @@ Other configured context checks still run during preparation.
 `configured-selection.configuredSelection` shares native pages across compatible Lander repository slots during one pass.
 Each slot starts at most one run.
 Overlapping slots cannot start the same selected object twice.
-A batch counts complete branch units and retains its configured minimum, age, and producer checks.
+A batch counts complete branch units and retains its configured minimum and age checks.
 Selection reads complete branch membership before admission.
 Preparation reads the selected branch members again before its atomic claim.
 The queue display shows `unknown` when discovery does not cover the complete queue.
@@ -69,3 +69,6 @@ The configured workflow controls its agents and business decisions.
 The dispatcher preserves active snapshots across config reloads and refuses identity changes.
 An uncertain claim or publication keeps its receipt as evidence. The current Joppa claim determines whether another run can start.
 Dry-run validates configuration without MCP calls, claims, agents, or writes.
+
+`run-files.lock` holds a process OS mutex through a pipe. The OS releases it when the dispatcher exits or dies.
+Lock files can remain after a crash. Keep them in place so all processes lock the same inode.
