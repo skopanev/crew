@@ -186,7 +186,8 @@ export function candidate(state, repo, heads, root) {
   'branchGateCommands must contain nonempty shell commands');
   return {...checkedCandidate(state, repo, heads, root), deferred:[]};
 }
-function checkedCandidate(state, repo, heads, root) {
+// Owner: the full gate runs first on all heads. Branch gates run one head at a time only after a red full gate.
+function checkedCandidate(state, repo, heads, root, branchGates = false) {
   let accepted = [], failed = {};
   merge(state, [], repo);
   for (const unit of branchUnits(heads)) {
@@ -199,7 +200,7 @@ function checkedCandidate(state, repo, heads, root) {
       for (const item of unit) failed[item.address] = 'MERGE_CONFLICT';
     }
     else {
-      if (repo.branchGateCommands) {
+      if (branchGates && repo.branchGateCommands) {
         const commit = git(state.checkout, 'rev-parse', 'HEAD');
         const attempts = state.branchChecks ??= [];
         const attempt = path.join(root, 'checks', 'branch-' + (attempts.length + 1));
@@ -232,6 +233,7 @@ function checkedCandidate(state, repo, heads, root) {
   const interrupted = result => ({accepted: [], failed, pending: result.infrastructure, checked: result});
   if (checked.infrastructure) return interrupted(checked);
   if (checked.passed) return {accepted, failed, checked};
+  if (!branchGates && repo.branchGateCommands) return checkedCandidate(state, repo, heads, root, true);
   if (repo.branchGateCommands && checked.receipt && !checked.retryOf) {
     const receipt = read(checked.receipt);
     const cloudFile = path.join(path.dirname(checked.receipt), 'test-report', 'cloud-failure.json');
