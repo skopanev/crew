@@ -12,20 +12,6 @@ from mcp import Joppa
 import planning_claims as claims
 
 
-def resolved_release(result, claim, address):
-    proof = result.get("claim_resolution") or {}
-    if result.get("claim_released") is not True or result.get("needs_recovery") or \
-            proof.get("method") != "observed_external_release":
-        return False
-    owners = claims.claimed(claim)
-    rows = proof.get("items") or {}
-    revisions = claims.claimed_revisions(claim)
-    return proof.get("request_id") == claim["arguments"]["request_id"] and address in owners and \
-        set(rows) == set(owners) and all(type(rows[key].get("revision")) is int and
-            rows[key]["revision"] >= revisions[key] and rows[key].get("assignee") != owner
-            for key, (owner, _) in owners.items())
-
-
 def observe_release(api, config, target, apply=True):
     claim_file = target / "claim.json"
     if not claim_file.exists():
