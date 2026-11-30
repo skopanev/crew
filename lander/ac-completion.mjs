@@ -63,14 +63,16 @@ async function inspect(config, policy, address, landed, read, many) {
   return {ac, children, ready, reason: ready ? 'Current Tasks and Tests satisfy completion' : 'A Task or Test is not complete'};
 }
 
-export async function completeACs(config, input, state, result, {read, many, write, persist = () => {}}) {
-  if (!config.ac_completion || !/^[a-f0-9]{40}$/.test(state.landed || '') ||
+export async function completeACs(config, input, state, result, {read, many, write, persist = () => {}, unassigned = []}) {
+  const recovery = state.ac_completion?.some(attempt => attempt.outcomes?.some(outcome => outcome.request &&
+    ['unresolved', 'deferred'].includes(outcome.status)));
+  if (!config.ac_completion || !unassigned.length && !recovery && (!/^[a-f0-9]{40}$/.test(state.landed || '') ||
       !/^[a-f0-9]{40}$/.test(state.checked?.commit || '') ||
-      result.claim_released !== true || result.needs_recovery) return [];
+      result.claim_released !== true || result.needs_recovery)) return [];
   const schema = (await read('joppa_tree', {})).schema, policy = completionPolicy(config, schema);
   config = {...config, _completionTypes: schema.types};
-  const accepted = new Set(state.accepted.map(item => item.address));
-  const items = (input.items ?? [input.selected]).filter(item => accepted.has(item.address));
+  const accepted = new Set((state.accepted ?? []).map(item => item.address));
+  const items = (input.items ?? [input.selected]).filter(item => item && accepted.has(item.address));
   const current = await many(items.map(item => item.address)), groups = new Map();
   for (const item of current) {
     const original = items.find(node => node.address === item.address);
@@ -87,6 +89,8 @@ export async function completeACs(config, input, state, result, {read, many, wri
     .filter(item => item.address).map(item => [item.address, item]));
   for (const [address, previous] of priorOutcomes) if (previous.request &&
     ['unresolved', 'deferred'].includes(previous.status)) groups.set(address, previous.landed ?? groups.get(address) ?? []);
+  const revisions = new Map(unassigned.map(ac => [ac.address, ac.revision]));
+  for (const address of revisions.keys()) if (!groups.has(address)) groups.set(address, []);
   const outcomes = [];
   for (const [address, landed] of groups) {
     const latest = priorOutcomes.get(address);
@@ -110,10 +114,14 @@ export async function completeACs(config, input, state, result, {read, many, wri
         Object.assign(outcome, {status: 'reopened', needs_recovery: false}); continue;
       }
       const before = outcome.request ? null : await inspect(config, policy, address, landed, read, many);
+      if (before && revisions.has(address) && (!Number.isSafeInteger(revisions.get(address)) ||
+          before.ac.current_revision !== revisions.get(address))) {
+        Object.assign(outcome, {status:'waiting', reason:'AC changed after the completion scan'}); continue;
+      }
       if (before && (!before.ready || data(before.ac).stage === policy.done_stage)) {
         Object.assign(outcome, {status: before.ready ? 'already_done' : 'waiting', reason: before.reason}); continue;
       }
-      const reason = 'Lander confirmed landing. Every current Task is done and every current Test passes.';
+      const reason = 'Every current Task is done and every current Test has a recorded passing result.';
       const guards = before?.children.map(node => ({op: 'save_object', kind: node.kind,
         id: node.address.slice(node.address.indexOf(':') + 1), revision: node.current_revision, reason}));
       if (!outcome.request) outcome.request = batchRequest({workspace: config.workspace},
