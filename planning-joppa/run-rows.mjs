@@ -100,7 +100,8 @@ export function plannerRows(root, current = null, limit = 30, scope = null) {
           reasonCode || (released?.status === 'confirmed' && !result ? 'INTERRUPTED' : status);
       }
       if (!active && (publication?.status === 'confirmed' || reasonCode)) {
-        stage = [writtenStage ? `→ ${writtenStage}` : '', reasonCode].filter(Boolean).join(' · ') || 'NO_STAGE_WRITE';
+        // Owner: STATUS already shows the reason code. The stage column shows only the written stage.
+        stage = writtenStage ? `→ ${writtenStage}` : reasonCode || 'NO_STAGE_WRITE';
       }
       const displayStatus = !active && typeof reasonCode === 'string' && reasonCode ? reasonCode : status;
       const negative = ['FAIL', 'DISPUTED', 'REJECTED'].includes(reasonCode) || writtenStage === 'to_decide';
