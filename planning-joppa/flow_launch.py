@@ -10,6 +10,7 @@ import tempfile
 
 from common import digest, require, text
 from flow_batch import settings as batch_settings
+from contextlib import ExitStack
 
 
 def configuration(path, raw=None, input_index=None):
@@ -121,6 +122,9 @@ def launch(path, raw, item, dry_run):
         "CREW_FLOW_WORKFLOW_DIR": str(Path(config["workflow"]).parent),
         "CREW_FLOW_STAGES": str(Path(__file__).with_name("flow_stages.py").resolve()),
         "FLOW_PUBLICATION": config["publication"]}
+    claim = os.environ.get("PLANNING_JOPPA_CLAIM")
+    if claim:
+        variables["PLANNING_JOPPA_CLAIM"] = claim
     if "urgent_tag" in config:
         variables["URGENT_TAG"] = config["urgent_tag"]
     command = [executable, "-w", config["workflow"], "--runs-folder", config["runs_folder"], "--print-run-dir"]
@@ -131,12 +135,16 @@ def launch(path, raw, item, dry_run):
         print("Dry run: no MCP calls, claims, agents, or writes")
         return 0
     from flow_admission import admitted_rows
-    if not admitted_rows(config, [{"address": item}], full=True):
+    if not claim and not admitted_rows(config, [{"address": item}], full=True):
         print("SKIPPED: configured admission refused " + item)
         return 0
-    require(shutil.which(executable), "required executable missing: " + executable)
-    with tempfile.TemporaryDirectory(prefix="crew-planner-memory-") as memory, \
+    startup = ExitStack()
+    if claim:
+        from flow_runtime import release
+        startup.callback(release, config, Path(claim).parent.parent, "Selected worker stopped before Medulla startup", True)
+    with startup, tempfile.TemporaryDirectory(prefix="crew-planner-memory-") as memory, \
             tempfile.TemporaryDirectory(prefix="crew-planner-agy-") as agy:
+        require(shutil.which(executable), "required executable missing: " + executable)
         if config.get("workflow_timeout_seconds") is not None:
             source = Path(config["workflow"]).read_text()
             require(re.search(r"(?m)^  CONFIGURED_TIMEOUT_PROTOCOL: ['\"]?1['\"]?[ \t]*$", source),
@@ -165,5 +173,6 @@ def launch(path, raw, item, dry_run):
             target.chmod(0o600)
             env["LANE_MEMORY_CONFIG"] = str(target)
         from flow_runtime import execute
+        startup.pop_all()
         code = execute(command, env, working, config)
         return 1 if code == 75 else code

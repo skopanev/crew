@@ -3,7 +3,30 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
 import {alive} from '../lane-launcher/runtime.mjs';
+
+// The dispatcher waits for the native claim before it starts a worker.
+export async function selectionClaim(mode, root, args, env, address = '', revision = 0) {
+  if (mode === 'release' && !env.PLANNING_JOPPA_CLAIM) return env;
+  if (!Number.isSafeInteger(revision) || revision < 0) throw new Error('Invalid selection revision');
+  const name = new Date().toLocaleString('sv-SE').replace(' ', '_').replaceAll(':', '-') + '-' + randomUUID().slice(0, 8);
+  const folder = mode === 'release' ? path.dirname(path.dirname(env.PLANNING_JOPPA_CLAIM)) :
+    path.join(root, '.config-snapshots', name);
+  const file = path.join(folder, 'artifacts', 'claim.json');
+  const config = args[args.indexOf('--config') + 1];
+  const script = fileURLToPath(new URL('./planning_claims.py', import.meta.url));
+  let errors = '';
+  const code = await new Promise((resolve, reject) => {
+    const child = spawn(env.PLANNING_PYTHON || 'python3', [script, mode, config, folder, address, String(revision)],
+      {env: {...env, PLANNING_JOPPA_CLAIM: ''}, stdio: ['ignore', 'ignore', 'pipe']});
+    child.stderr.on('data', data => { errors = (errors + data).slice(-4096); });
+    child.once('error', reject);
+    child.once('close', resolve);
+  });
+  if (code !== 0) throw new Error(errors.trim() || `Selection claim ${mode} exited ${code}`);
+  return mode === 'release' ? env : {...env, MEDULLA_RUN_DIR_NAME: name, PLANNING_JOPPA_CLAIM: file};
+}
 
 // A configured inline pass reads a private copy of the config bytes that the dispatcher selected with. The dispatcher
 // can then reload the config for later selections while this pass runs (crew m_de7f065d). A changed file refuses the
@@ -34,7 +57,7 @@ export class PlannerRuns {
   get size() { return [...this.active.values()].filter(run => alive(run.child?.pid)).length; }
   get current() { return [...this.completed, ...this.active.values()]
     .filter(run => run.current).map(run => ({...run.current, pid: run.child?.pid})); }
-  start(address, args, env, attemptKey = null, configured = false, metadata = {}) {
+  async start(address, args, env, attemptKey = null, configured = false, metadata = {}) {
     if (this.stopping) throw new Error('Planner is stopping');
     const input = Number(env.PLANNING_JOPPA_INPUT ?? 0);
     if (!Number.isSafeInteger(input) || input < 0) throw new Error('Invalid worker input index');
@@ -80,13 +103,30 @@ export class PlannerRuns {
         const copy = inlineConfigSnapshot(this.root, args, env);
         if (copy.refused) { finish(75); return run; }
         run.configSnapshot = copy.file; args = copy.args;
+        env = await selectionClaim('acquire', this.root, args, env, address, metadata.revision ?? 0);
+        if (this.stopping) throw new Error('Planner stopped before worker startup');
       }
       run.child = spawn('sh', args, {stdio: ['ignore', 'pipe', 'pipe'], detached: true, env});
       run.child.stdout.on('data', output);
       run.child.stderr.on('data', output);
-      run.child.once('error', error => { run.error = error.message; finish(2); });
-      run.child.once('close', finish);
-    } catch (error) { run.error = error.message; finish(2); }
+      run.child.once('error', error => {
+        run.error = error.message;
+        run.release = selectionClaim('release', this.root, args, env).catch(release => { run.error += ': ' + release.message; });
+      });
+      run.child.once('close', async code => {
+        await run.release;
+        if (!run.current && env.PLANNING_JOPPA_CLAIM && !run.release) {
+          try { await selectionClaim('release', this.root, args, env); }
+          catch (error) { run.error = error.message; code = 2; }
+        }
+        finish(code);
+      });
+    } catch (error) {
+      run.error = error.message;
+      try { await selectionClaim('release', this.root, args, env); }
+      catch (release) { run.error += ': ' + release.message; }
+      finish(2);
+    }
     return run;
   }
 

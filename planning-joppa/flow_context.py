@@ -165,9 +165,9 @@ def matches_data(data, selection):
     return True
 
 
-def selected_matches(api, config, selected):
+def selected_matches(api, config, selected, assignee=None):
     selection, data = config['selection'], selected['document']['data']
-    if not matches_data(data, selection) or data.get('assignee'):
+    if not matches_data(data, selection) or data.get('assignee') != assignee:
         return False
     kinds = selection['kind'] if isinstance(selection['kind'], list) else [selection['kind']]
     if selected['kind'] not in kinds or selection.get('owner', data.get('owner')) != data.get('owner'):
@@ -195,6 +195,8 @@ def selected_matches(api, config, selected):
 
 def load(api, config, address):
     workspace = config["workspace"]
+    import planning_claims as claims
+    claim = claims.selection_receipt(api, config)
     schema = api.call("joppa_tree", {"workspace": workspace})["schema"]
     selected = object_read(api, workspace, address)
     require(matches_data(selected["document"]["data"], config["selection"]),
@@ -205,13 +207,25 @@ def load(api, config, address):
         return {"workspace": workspace, "selected": selected, "skip_reason": "selected object has excluded children"}
     batch = flow_batch.settings(config)
     anchor = {**selected, "revision": selected["current_revision"], "parent": selected["document"].get("parent")}
-    if not admitted_rows(config, [anchor]):
+    if not claim and not admitted_rows(config, [anchor]):
         return {"workspace": workspace, "selected": selected, "skip_reason": "configured admission rejected the selected object"}
     fields = ["revision", *(["data.tags"] if config.get("exclude_tags") or "urgent_tag" in config else []), *([flow_batch.projection(batch[key]) for key in ("by", "unit_field", "age_field") if batch.get(key)] if batch else []),
               *[item["field"] for item in config.get("order", [])]]
     if config.get("admission_module"):
         fields.extend(["title", "kind", "parent"])
-    if 'urgent_tag' in config:
+    if claim:
+        require(address in claims.claimed(claim), "Selected object is outside the dispatcher claim")
+        owner = claims.claimed(claim)[address][0]
+        require(selected_matches(api, config, selected, owner), "Claimed object no longer matches the configured filter")
+        row = anchor
+        candidates = []
+        for member, revision in claims.claimed_revisions(claim).items():
+            node = selected if member == address else object_read(api, workspace, member)
+            require(node['current_revision'] == revision and selected_matches(api, config, node, owner),
+                    "Claimed member changed after selection")
+            candidates.append({**node, 'revision': revision, 'parent': node['document'].get('parent')})
+        require(batch or len(candidates) == 1, "A single flow received a batch claim")
+    elif 'urgent_tag' in config:
         require(selected_matches(api, config, selected), "selected object no longer matches the configured filter")
         row = {**selected, 'revision': selected['current_revision'], 'parent': selected['document'].get('parent')}
         if batch and batch.get('unit_field'):

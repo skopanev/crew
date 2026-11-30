@@ -73,13 +73,9 @@ def prepare():
     write(target / "joppa-snapshot.json", {"schema": assignment["schema"],
           "objects": flow_context.objects(assignment)})
     items = members(assignment)
-    operations = claims.claim_operations({"joppa": {"objects": {item["address"]: item for item in items}}},
-        [{"id": item["address"], "revision": item["current_revision"]} for item in items], claims.marker(target))
     batch = flow_batch.settings(config)
     require(not batch or flow_batch.ready(batch, items, config.get("urgent_tag")), "batch waits for its configured minimum, age or idle producer")
-    publication.mutate(api, target / "claim.json", "joppa_batch",
-                       {"workspace": config["workspace"], "operations": operations})
-    claim = read(target / "claim.json")
+    claim = claims.acquire(api, config, target, items)
     if config.get("related"):
         assignment["context"] = flow_context.related_context(api, config, selected, assignment["schema"])
         write(target / "joppa-snapshot.json", {"schema": assignment["schema"], "objects": flow_context.objects(assignment)})

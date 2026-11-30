@@ -6,6 +6,7 @@ import {createHash, randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {startDetached} from '../lane-launcher/detached-process.mjs';
 import {save, read, alive} from '../lane-launcher/runtime.mjs';
+import {selectionClaim} from './planner-runs.mjs';
 
 const worker = fileURLToPath(new URL('./detached-worker.mjs', import.meta.url));
 export const dispatcherId = ({workspace, url, root}) =>
@@ -61,10 +62,15 @@ export class DetachedPlannerRuns {
     const log = fs.openSync(path.join(folder, 'output.log'), 'a', 0o600);
     let pid;
     try {
+      env = await selectionClaim('acquire', this.root, command, env, address, metadata.revision ?? 0);
       pid = await startDetached(process.execPath, [worker, file], {env, stdio: ['ignore', log, log]});
     } catch (error) {
+      try { await selectionClaim('release', this.root, command, env); }
+      catch (release) { error.message += ': ' + release.message; }
       save(file, {...run, result: {code: 2, error: error.message, finishedAt: new Date().toISOString()}});
-      throw error;
+      const failed = {address, attemptKey, current: {folder}, code: 2, error: error.message, completion: Promise.resolve(2)};
+      this.finished(failed);
+      return failed;
     } finally { fs.closeSync(log); }
     fs.writeFileSync(path.join(folder, '.worker.pid'), String(pid), {mode: 0o600});
     const completion = (async () => {

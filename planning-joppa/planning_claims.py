@@ -1,9 +1,12 @@
 """Hold criteria for planning with the generic data.assignee field of each AC."""
 from pathlib import Path
 import hashlib
+import os
 import re
 import socket
+import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "planning"))
 from common import read, require
 import context_reads
 
@@ -89,6 +92,45 @@ def claim_operations(assignment, criteria, assignee):
             raise ClaimRefused(item["id"])
         operations.append({"command": save_command(object, assignee, "Take this criterion for Crew planning.")})
     return operations
+
+
+def selection_receipt(api, config):
+    """Adopt a dispatcher receipt only after Joppa confirms this run's holder and revisions."""
+    source = os.environ.get("PLANNING_JOPPA_CLAIM")
+    if not source:
+        return None
+    target = Path(os.environ["MEDULLA_RUN_DIR"]) / "artifacts"
+    receipt = read(Path(source))
+    require(receipt.get("server") == config["url"] and receipt["arguments"]["workspace"] == config["workspace"],
+            "Selection claim workspace or server differs")
+    owners = {owner for owner, _ in claimed(receipt).values()}
+    require(len(owners) == 1 and next(iter(owners)).endswith(":" + run_id(target)), "Selection claim run differs")
+    from common import write
+    target.mkdir(parents=True, exist_ok=True)
+    if (target / "claim.json").exists():
+        require(read(target / "claim.json") == receipt, "Selection claim receipt differs")
+    else:
+        write(target / "claim.json", receipt)
+    owned(api, config["workspace"], receipt)
+    return receipt
+
+
+def acquire(api, config, target, items):
+    """Use the selected native claim, or claim a directly launched flow."""
+    file = target / "claim.json"
+    if os.environ.get("PLANNING_JOPPA_CLAIM"):
+        receipt = read(file)
+        require(claimed_revisions(receipt) == {item["address"]: item["current_revision"] for item in items},
+                "Selected claim members or revisions differ")
+        owned(api, config["workspace"], receipt)
+        return receipt
+    import publication
+    rows = claim_operations({"joppa": {"objects": {item["address"]: item for item in items}}},
+        [{"id": item["address"], "revision": item["current_revision"]} for item in items], marker(target))
+    publication.mutate(api, file, "joppa_batch", {"workspace": config["workspace"], "operations": rows})
+    receipt = read(file)
+    owned(api, config["workspace"], receipt)
+    return receipt
 
 
 def require_fenced(operations):
@@ -181,3 +223,38 @@ def current_owned(api, workspace, target):
                 require(type(value.get("current_revision")) is int, "Current claim revision is unavailable")
                 result[value["address"]] = value
     return result
+
+
+if __name__ == "__main__":
+    from flow_launch import configuration
+    from flow_runtime import release
+    from mcp import Joppa
+    from stdio import install_sigterm_exit
+    from flow_batch import members
+    import flow_context
+    install_sigterm_exit()
+    api, config, folder = None, None, Path(sys.argv[3]).resolve()
+    try:
+        config = configuration(Path(sys.argv[2]), input_index=int(os.environ.get("PLANNING_JOPPA_INPUT", "0")))
+        if sys.argv[1] == "release":
+            release(config, folder, "Selected worker did not start", True)
+            require(not read(folder / "artifacts/result.json").get("needs_recovery"), "Selection claim needs recovery")
+        else:
+            require(sys.argv[1] == "acquire", "Use acquire or release")
+            api = Joppa(config["url"], config.get("token_file"), config.get("mcp_command"))
+            lean = {key: value for key, value in config.items() if key not in ("context", "references", "children", "related")}
+            assignment = flow_context.load(api, lean, sys.argv[4])
+            require(not assignment.get("skip_reason"), assignment.get("skip_reason", "Selection refused"))
+            revision = int(sys.argv[5])
+            require(not revision or assignment["selected"]["current_revision"] == revision, "Selected revision changed before claim")
+            target = folder / "artifacts"
+            target.mkdir(parents=True, exist_ok=True)
+            acquire(api, config, target, members(assignment))
+    except Exception as error:
+        if config and (folder / "artifacts/claim.json").exists():
+            release(config, folder, "Selection claim failed: " + str(error), True)
+        print("planning-joppa: " + str(error), file=sys.stderr)
+        sys.exit(2)
+    finally:
+        if api and api.stdio:
+            api.stdio.close()

@@ -138,7 +138,7 @@ export async function main(argv) {
     draw();
     ticker = setInterval(() => { if (screen) draw(); }, 5000);
     do {
-      let selected, attemptKey = null, inputIndex, slot, scope = '--item-id', candidates = [];
+      let selected, selectedRevision, attemptKey = null, inputIndex, slot, scope = '--item-id', candidates = [];
       if (automatic) {
         state.error = null;
         const loaded = reload();
@@ -181,6 +181,7 @@ export async function main(argv) {
             if (next) {
               candidates = window.slice(1);
               ({address: selected, attemptKey} = next);
+              selectedRevision = next.revision;
               inputIndex = next.input;
               slot = next.slot;
               scope = '--item-id';
@@ -202,7 +203,7 @@ export async function main(argv) {
         }
         const runArgs = fixed ? args : [...args, scope, selected];
         const env = {...handoff(), ...(inputIndex === undefined ? {} : {PLANNING_JOPPA_INPUT: String(inputIndex)})};
-        const run = await pool.start(ac || item || selected, runArgs, env, attemptKey || JSON.stringify([ac || item || selected, 0]), Boolean(config.workflow), {slot, owner, config});
+        const run = await pool.start(ac || item || selected, runArgs, env, attemptKey || JSON.stringify([ac || item || selected, 0]), Boolean(config.workflow), {slot, owner, config, revision: selectedRevision});
         if (once || fixed) {
           const code = await (detached ? Promise.race([run.completion, dashboardStopped]) : run.completion);
           await termination;
@@ -215,7 +216,7 @@ export async function main(argv) {
             attempted.add(candidate.attemptKey);
             const extra = await pool.start(candidate.address, [...args, '--item-id', candidate.address],
               {...handoff(), ...(candidate.input === undefined ? {} : {PLANNING_JOPPA_INPUT: String(candidate.input)})},
-              candidate.attemptKey, true, {slot: candidate.slot, owner, config});
+              candidate.attemptKey, true, {slot: candidate.slot, owner, config, revision: candidate.revision});
             draw();
           }
           continue;

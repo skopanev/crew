@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {read, save} from '../lane-launcher/runtime.mjs';
+import {selectionClaim} from './planner-runs.mjs';
 
 const file = path.resolve(process.argv[2]), folder = path.dirname(file), run = read(file);
 run.worker = {pid: process.pid, startedAt: new Date().toISOString()};
@@ -44,5 +45,9 @@ try {
   console.error(`planning-joppa: ${error.message}`);
 } finally {
   clearTimeout(stopTimer);
+  if (!run.medullaRun && process.env.PLANNING_JOPPA_CLAIM) {
+    try { await selectionClaim('release', path.dirname(folder), run.args, process.env); }
+    catch (error) { run.result = {...run.result, code: 2, error: error.message}; }
+  }
   save(file, run);
 }

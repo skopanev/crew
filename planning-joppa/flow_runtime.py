@@ -77,6 +77,7 @@ def execute(command, env, cwd, config):
     child, folder, timer = None, None, None
     stopped, forced, finished = 0, False, False
     root = Path(config["runs_folder"]).resolve()
+    selected_claim = env.get("PLANNING_JOPPA_CLAIM")
 
     def send(number):
         if child is not None:
@@ -120,13 +121,15 @@ def execute(command, env, cwd, config):
         if timer:
             timer.cancel()
             timer.join()
-        if folder:
-            reason = "Configured workflow interrupted" if stopped or code in (130, 143, -2, -15) else \
-                     f"Configured workflow exited {code} before it confirmed claim release"
-            release(config, folder, reason, not forced and not group_alive(child.pid))
         return (128 + stopped) if stopped else code
     finally:
         if timer:
             timer.cancel()
         for number, handler in previous.items():
             signal.signal(number, handler)
+        folder = folder or (Path(selected_claim).parent.parent if selected_claim else None)
+        if folder:
+            if selected_claim and not (folder / "artifacts/claim.json").exists():
+                write(folder / "artifacts/claim.json", read(Path(selected_claim)))
+            reason = "Configured workflow interrupted" if stopped else "Configured workflow stopped before it confirmed claim release"
+            release(config, folder, reason, child is None or child.poll() is not None and not forced and not group_alive(child.pid))
