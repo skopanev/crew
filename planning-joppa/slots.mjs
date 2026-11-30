@@ -42,7 +42,6 @@ export function occupiedSlots(config, rows, active) {
   const labels = new Set(config.inputs.map(profile => profile.slot));
   const runs = new Map();
   for (const row of rows) {
-    if (row.slotUncertain) throw new Error('Slot admission: prior run state is unknown');
     if (row.active) runs.set(row.runFolder, row.slot);
   }
   for (const run of active) runs.set(run.folder || run.current?.folder || run.address, run.slot);

@@ -10,7 +10,7 @@ import {configReloader} from '../lane-launcher/config-reload.mjs';
 import {PlannerRuns} from './planner-runs.mjs';
 import {DetachedPlannerRuns, dispatcherId, stopDetachedRun} from './detached-runs.mjs';
 import {queueLabel} from './flow-batch.mjs';
-import {hasSlots, occupiedSlots} from './slots.mjs';
+import {hasSlots} from './slots.mjs';
 import {landingQueue} from './queue-display.mjs';
 import {availableCounts, availabilityLabel} from './availability.mjs';
 import {pendingFlush, consumeFlush} from './flush.mjs';
@@ -170,17 +170,9 @@ export async function main(argv) {
             if (once) { draw(); break; }
             await pause(); continue;
           }
-          const busy = address => !detached && pool.owns(address) || rows.some(row => row.active && row.ac === address);
           if (loaded.error) state.error = loaded.error;
-          else if (rows.some(row => row.status === 'HELD')) {
-            state.occupied = undefined;
-            try {
-              const active = detached ? pool.runs.filter(run => run.active) : [...pool.active.values()];
-              state.occupied = occupiedSlots(config, rows, active);
-            } catch { /* Unknown run ownership cannot retain an old occupied count. */ }
-            state.error = 'RECOVERY_REQUIRED: resolve the held planning run before another claim';
-          } else if (config.workflow) {
-            // Retry policy affects selection only. Busy and held runs remain excluded.
+          else if (config.workflow) {
+            // Retry policy affects selection only. Active runs remain excluded.
             selection = new AbortController();
             const {count, next, candidates: window, filtered, queue, occupied, stats, flush: requested, queueComplete} = await configuredSelection({
               config, root, tokenFile, signal: selection.signal, rows, pool, detached, concurrency, attempted, cooldowns});
