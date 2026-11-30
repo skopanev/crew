@@ -89,12 +89,6 @@ def prepare():
     assignment["claim_revision"] = claims.claimed_revisions(claim)[selected["address"]]
     assignment["claim_revisions"] = claims.claimed_revisions(claim)
     write(target / "input.json", assignment)
-    policy = flow_publication.failure_policy(config)
-    if policy:
-        # Counts include this attempt. A prior limit stops prepare before PREPARED can start an agent.
-        counts = flow_publication.failure_counts(config, target, [item["address"] for item in items])
-        require(all(count <= policy["after"] for count in counts.values()),
-                "Failure limit reached before agent execution after prior failures or refused claims. Review the recorded failure reasons.")
     for role, contract in contracts.items():
         emit(role + "_contract", contract["content"])
     write(target / "contracts.json", contracts)

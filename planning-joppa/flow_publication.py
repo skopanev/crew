@@ -3,68 +3,13 @@ from copy import deepcopy
 import json
 from pathlib import Path
 
-from common import digest, read, require, run, write
+from common import read, require, run, write
 from context_reads import object_read
 import planning_claims as claims
 import publication
 import flow_context
 from flow_context import validate_parent_update
 from flow_batch import members
-
-
-def failure_scope(config):
-    return digest([config["url"], config["workspace"], config.get("workflow"), config["selection"]["kind"]])
-
-
-def failure_policy(config):
-    return config.get("failure_escalation") if config.get("failure_notes", True) and \
-        str(config.get("vars", {}).get("DRY_RUN", "false")).lower() != "true" else None
-
-
-def failure_counts(config, target, addresses):
-    # The tag form counts only released technical failures. A claim refusal neither counts nor ends the series.
-    tagged = "tag" in (config.get("failure_escalation") or {})
-    counts = {address: 1 for address in addresses}
-    pending = set(addresses)
-    scope = failure_scope(config)
-    paths = []
-    for path in Path(config["runs_folder"]).glob("*/artifacts/result.json"):
-        try:
-            paths.append((path.stat().st_mtime_ns, str(path), path))
-        except OSError:
-            continue
-    for _, _, path in sorted(paths, reverse=True):
-        if path.parent.resolve() == target.resolve():
-            continue
-        try:
-            result = read(path)
-        except (OSError, ValueError):
-            continue
-        if not isinstance(result, dict):
-            continue
-        if result.get("failure_scope") != scope or result.get("reason_code") in ("DRY_RUN", "ACTIVE_TASK"):
-            continue
-        refused = result.get("claim_refused")
-        refusal = isinstance(refused, str) and result.get("reason_code") in ("CLAIM_REFUSED", "FAILURE_LIMIT")
-        if refusal and tagged:
-            continue
-        if (result.get("claim_released") is not True and not refusal) or result.get("needs_recovery"):
-            continue
-        revisions = result.get("item_revisions")
-        if not isinstance(revisions, dict):
-            continue
-        if refusal:
-            revisions = {refused: revisions[refused]} if refused in revisions else {}
-        previous = result.get("retry_failures") or {}
-        for address in pending.intersection(revisions):
-            count = previous.get(address, 0) if isinstance(previous, dict) else 0
-            if type(count) is int and count > 0 and result.get("reason_code") in ("FLOW_FAILED", "CLAIM_REFUSED", "FAILURE_LIMIT") and \
-                    address not in result.get("failure_escalated", []):
-                counts[address] += count
-            pending.remove(address)
-        if not pending:
-            break
-    return counts
 
 
 def operations(config, assignment, claim, value):
@@ -188,8 +133,6 @@ def publish(api, config, target):
                  for index, item in enumerate(members(assignment))}
     value = {**outcome, "selected_revision": revisions[assignment["selected"]["address"]],
              "item_revisions": revisions, "claim_released": True, "acceptance_verified": False}
-    if config.get("failure_escalation"):
-        value["failure_scope"] = failure_scope(config)
     write(target / "result.json", value)
     if assignment.get("items") or any(row["command"]["op"] == "archive_object" for row in batch):
         # The confirmed transaction is durable before optional reads of final node revisions.
@@ -241,19 +184,12 @@ def fail(api, config, target, reason, refused=None):
             return
     claim_path = target / "claim.json"
     released = False
-    policy, counts, escalated = failure_policy(config), {}, []
     if resumed is not None:
-        # The claim is already released by the recorded batch: the live holder check would refuse it. The receipt
-        # holds the operations that the first attempt built, so the escalation decision is replayed from them.
+        # The recorded batch already released the claim. Reuse its result without another write.
         claim = read(claim_path)
         addresses = list(claims.claimed(claim))
-        owned_revisions = {**claims.claimed_revisions(claim), **claim.get("revisions", {})}
         operations = read(release_path)["arguments"]["operations"]
         step = 2 if config.get("failure_notes", True) else 1
-        counts = failure_counts(config, target, addresses) if policy else {}
-        escalated = [address for index, address in enumerate(addresses)
-                     if policy and operations[index * step]["command"].get("revision") == owned_revisions[address]
-                     and counts[address] >= policy["after"]]
         released = True
         revisions = {address: saved_revision(resumed, operations[index * step]["command"], index * step)
                      for index, address in enumerate(addresses)}
@@ -266,22 +202,11 @@ def fail(api, config, target, reason, refused=None):
         owners = {address: owner for address, (owner, _) in claims.claimed(claim).items()}
         owned_revisions = {**claims.claimed_revisions(claim), **claim.get("revisions", {})}
         batch, addresses = [], list(claims.claimed(claim))
-        counts = failure_counts(config, target, addresses) if policy else {}
         for address in addresses:
             selected = object_read(api, config["workspace"], address)
             require(selected["current_revision"] >= owned_revisions[address] and
                     claims.assignee_of(selected) == owners[address], "flow claim changed before failed release: " + address)
             command = claims.save_command(selected, None, "Release the failed configured workflow claim.")
-            if policy and selected["current_revision"] == owned_revisions[address] and counts[address] >= policy["after"]:
-                require(selected["kind"] in config["publication"]["update_kinds"], "failure escalation kind is outside the publication policy")
-                command["data"].update(policy.get("data", {}))
-                if "tag" in policy:
-                    # Keep every other tag. The configured stuck tag excludes the item from the next selection.
-                    tags = selected["document"]["data"].get("tags") or []
-                    require(isinstance(tags, list), "failure escalation needs a tag list on " + address)
-                    command["data"]["tags"] = tags if policy["tag"] in tags else [*tags, policy["tag"]]
-                command["reason"] = reason[:1000]
-                escalated.append(address)
             batch.append({"command": command})
             if config.get("failure_notes", True):
                 batch.append({"command": claims.note(address, {"id": "flow-" + claims.run_id(target)[:40], "text": reason})})
@@ -301,15 +226,10 @@ def fail(api, config, target, reason, refused=None):
             require(item and claims.assignee_of(item) is not None, "claim refusal lacks its captured holder")
             revision = assignment["selected"]["current_revision"]
             revisions = {refused: item["current_revision"]}
-            counts = failure_counts(config, target, [refused]) if policy else {}
     value = {"status": "blocked", "reason": reason, "claim_released": released,
              "selected_revision": revision, "item_revisions": revisions, "acceptance_verified": False}
-    if released and policy:
-        value.update(failure_scope=failure_scope(config), retry_failures=counts, failure_escalated=escalated,
-                     reason_code="FAILURE_LIMIT" if escalated else "FLOW_FAILED")
+    if released:
+        value["reason_code"] = "FLOW_FAILED"
     elif refused:
         value.update(claim_refused=refused, reason_code="CLAIM_REFUSED")
-        if policy and "tag" not in policy:
-            value.update(failure_scope=failure_scope(config), retry_failures=counts, failure_escalated=[],
-                         reason_code="FAILURE_LIMIT" if counts[refused] >= policy["after"] else "CLAIM_REFUSED")
     write(target / "result.json", value)

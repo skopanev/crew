@@ -63,6 +63,7 @@ Git ancestry and remote dependency checks remain client checks.
 Joppa owns the current claim state. Old run folders never block a new claim after Joppa releases the item.
 `planning_claims.claim_operations` refuses an assigned item and claims it at its current revision.
 `planning_claims.owned` verifies the exact holder and revision before publication.
+Technical failures release the claim and keep the item stage. They add no counter or stuck tag.
 `publication.mutate` records durable requests before mutations.
 The configured workflow controls its agents and business decisions.
 The dispatcher preserves active snapshots across config reloads and refuses identity changes.
