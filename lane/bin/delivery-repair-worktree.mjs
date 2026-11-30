@@ -5,8 +5,9 @@ import {fileURLToPath} from 'node:url';
 
 export function prepareDeliveryRepair(env = process.env) {
   const artifacts = path.join(env.MEDULLA_RUN_DIR, 'artifacts');
-  const ticket = JSON.parse(fs.readFileSync(path.join(artifacts, 'ticket.json'), 'utf8'));
-  const repair = ticket.integrationRepair;
+  const ticket = JSON.parse(fs.readFileSync(path.join(artifacts, fs.existsSync(path.join(artifacts, 'claim.json')) ? 'claim.json' : 'ticket.json'), 'utf8'));
+  const input = ticket.ticket ?? ticket;
+  const repair = input.integrationRepair;
   const need = (ok, message) => { if (!ok) throw new Error(message); };
   need(repair && typeof repair === 'object', 'The host did not supply an integration repair');
   need(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(repair.head ?? ''), 'Invalid repair head');

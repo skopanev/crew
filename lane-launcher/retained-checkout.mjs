@@ -136,6 +136,13 @@ export const retainedLine = retained => `Checkout: ${retained.head} ${retained.t
 
 // This selects the next step, not acceptance. Current hooks, gates, bindings and reviews always run again.
 function route({node, signal, artifacts}) {
+  const exchange = path.join(artifacts, 'exchange.json');
+  if (exists(exchange)) {
+    if (node === 'implement_code' && signal === 'GATE_FAIL') return 'coder';
+    require(node === 'expert_review_synthesis' && signal === 'REVIEW_INCOMPLETE', `failure ${node}/${signal} cannot resume`);
+    const state = read(exchange), reviews = Object.values(state.reviews || {});
+    return reviews.length && reviews.every(row => row.verdict === 'CLEAR') ? 'review' : 'coder';
+  }
   if (node === 'implement_code' && signal === 'GATE_FAIL' || node === 'reject_gate' && signal === 'TOO_MANY_ROUNDS') return 'coder';
   require(node === 'expert_review_synthesis' && signal === 'REVIEW_INCOMPLETE', `failure ${node}/${signal} cannot resume`);
   const rounds = (readText(path.join(artifacts, 'panel-findings.txt')) || '').split(/^---$/m).filter(part => part.trim());
@@ -220,6 +227,14 @@ export async function retainedCheckout(run, dir) {
 // Copy the prior reports for prepare. Gate receipts, reviewed snapshots and bindings receipts are never copied.
 export function copyResumeInputs(artifacts, runFolder) {
   const target = path.join(runFolder, 'resume-inputs'), prior = path.join(target, 'prior');
+  if (exists(path.join(artifacts, 'exchange.json'))) {
+    fs.mkdirSync(prior, {recursive: true, mode: 0o700});
+    for (const [name, folder] of [['exchange.json', prior], ['failure.txt', prior], ['test-bindings.json', target]]) {
+      const source = path.join(artifacts, name);
+      if (exists(source) && fs.lstatSync(source).isFile()) fs.copyFileSync(source, path.join(folder, name), fs.constants.COPYFILE_EXCL);
+    }
+    return;
+  }
   // The coder always reads the scout report. No report, no resume.
   const scout = path.join(artifacts, 'scout.txt');
   require(exists(scout) && fs.lstatSync(scout).isFile() && fs.statSync(scout).size > 0, 'prior scout.txt is missing or empty');

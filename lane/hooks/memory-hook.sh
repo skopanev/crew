@@ -62,6 +62,8 @@ block_fields() { "$jq_bin" -c --arg m "$1" '.[$m].fields // []' "$LANE_MEMORY_CO
 # without the tag, and the node went to __default__ with all of that work.
 # stop_hook_active guards the loop: the refusal is given exactly once.
 if [[ "$event" == Stop ]]; then
+  # The configured Dolber post stage validates the final JSON result.
+  [[ -z "${DOLBER_PROMPT_RULES:-}" ]] || quiet
   active="$("$jq_bin" -r '.stop_hook_active // false' <<<"$input" 2>/dev/null || echo false)"
 
   # Check only the latest assistant message. Contracts and older turns are not results.

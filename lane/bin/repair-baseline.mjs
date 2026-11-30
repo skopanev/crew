@@ -10,8 +10,9 @@ try {
   const artifacts = path.join(process.env.MEDULLA_RUN_DIR, 'artifacts');
   report = path.join(artifacts, 'repair-baseline.txt');
   fs.writeFileSync(report, 'Repair baseline started.\n', {mode: 0o600});
-  const ticket = JSON.parse(fs.readFileSync(path.join(artifacts, 'ticket.json'), 'utf8'));
-  const tests = ticket.repair?.tests;
+  const ticket = JSON.parse(fs.readFileSync(path.join(artifacts, fs.existsSync(path.join(artifacts, 'claim.json')) ? 'claim.json' : 'ticket.json'), 'utf8'));
+  const input = ticket.ticket ?? ticket;
+  const tests = input.repair?.tests;
   const runner = JSON.parse(process.env.ticket_test_command || '[]');
   const seconds = process.env.gate_timeout_seconds || '900';
   const budget = process.env.REPAIR_BASELINE_TIMEOUT_S || seconds;

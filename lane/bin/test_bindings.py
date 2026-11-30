@@ -96,9 +96,11 @@ def bind(gates, receipt_path=None):
     record = artifacts / RECORD
     # Invalidate an earlier record before any check.
     invalidate(gates)
-    ticket_file = artifacts / "ticket.json"
-    # The host recomputes the required rows from its claim. A missing ticket file only skips this early check.
-    ticket = json.loads(ticket_file.read_text()) if ticket_file.is_file() else {}
+    ticket_file = artifacts / 'claim.json'
+    if not ticket_file.is_file():
+        ticket_file = artifacts / 'ticket.json'
+    value = json.loads(ticket_file.read_text()) if ticket_file.is_file() else {}
+    ticket = value.get('ticket', value)
     expected = required(ticket) if ticket else []
     if not expected:
         print("bindings: no Task data.acceptance_checks; nothing to bind")

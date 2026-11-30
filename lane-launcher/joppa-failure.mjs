@@ -54,10 +54,12 @@ export async function failTask(run, stateFile, result, artifacts, {claims, objec
   let failure = preexisting ? startup : failureFile && fs.existsSync(failureFile)
     ? fs.readFileSync(failureFile, 'utf8') : startup || result.error || 'Lane failed before a failure report was written.';
   if (!preexisting && artifacts && run.config.discardFailedWorktree === true) {
-    const panel = path.join(artifacts, 'panel-findings.txt');
+    const exchange = path.join(artifacts, 'exchange.json');
+    const panel = fs.existsSync(exchange) ? exchange : path.join(artifacts, 'panel-findings.txt');
     const review = fs.existsSync(panel) && fs.lstatSync(panel).isFile() &&
       fs.realpathSync(panel).startsWith(fs.realpathSync(run.runFolder) + path.sep) ? fs.readFileSync(panel, 'utf8') : '';
-    const lastRound = review.split(/^---[ \t]*\r?$/m).filter(part => part.trim()).at(-1) || '';
+    const lastRound = panel === exchange && review ? JSON.stringify(JSON.parse(review).reviews || {}) :
+      review.split(/^---[ \t]*\r?$/m).filter(part => part.trim()).at(-1) || '';
     failure = excerpt(failure) + `\nFull failure: ${failureFile}` +
       '\nFailed checkout cleanup is configured after Joppa confirms this outcome.' +
       (lastRound ? `\nReview findings (last round excerpt):\n${excerpt(lastRound)}\nFull review: ${panel}` : '');

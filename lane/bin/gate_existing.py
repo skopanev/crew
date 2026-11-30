@@ -52,7 +52,11 @@ def acceptance_check(check, root=None):
 def existing(root):
     """Select recorded Task tests only when their files and titles already exist at HEAD."""
     artifacts = root.parent
-    ticket = json.loads((artifacts / "ticket.json").read_text())
+    file = artifacts / 'claim.json'
+    if not file.is_file():
+        file = artifacts / 'ticket.json'
+    value = json.loads(file.read_text())
+    ticket = value.get('ticket', value)
     paths = []
     for task in ticket.get("tasks") or [ticket]:
         tests = task.get("acceptanceTests")

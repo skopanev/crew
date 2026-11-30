@@ -44,6 +44,7 @@ export function laneArgs(config, ticket) {
   return ['--ticket-id', ticket, '--project', config.workspace, '--source-root', config.sourceRoot,
     '--dispatcher-id', config.id,
     '--image', config.image,
+    ...(config.prompt_rules ? ['--var', 'DOLBER_PROMPT_RULES=' + JSON.stringify(config.prompt_rules)] : []),
     ...Object.entries(config.vars || {}).flatMap(([key, value]) => ['--var', key + '=' + value]),
     ...Object.entries(config.env || {}).flatMap(([key, value]) => ['--var', key + '=' + value]),
     ...(config.dockerEngine ? ['--docker-engine'] : []),
