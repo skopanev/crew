@@ -187,13 +187,16 @@ function build() {
   for (const [index, item] of items.entries()) {
     try { state.pins.push(pin(state, item, index)); }
     catch (error) {
-      if (!/^(BRANCH_MOVED|BRANCH_UNAVAILABLE):/.test(error.message)) throw error;
-      state.failed[item.address] = error.message.split(':')[0];
+      // A bad Task leaves the batch with a note. The other Tasks still land.
+      const code = /^(BRANCH_MOVED|BRANCH_UNAVAILABLE):/.test(error.message) ? error.message.split(':')[0] :
+        error.message.startsWith('Task has no matching checked branch head') ? 'NO_CHECKED_HEAD' : null;
+      if (!code) throw error;
+      state.failed[item.address] = code;
     }
   }
-  if (Object.keys(state.failed).length) {
+  if (!state.pins.length) {
     state.pending = Object.values(state.failed)[0];
-    write(stateFile,state); output(state); signal('REPORT','A claimed branch changed. No branch landed.'); return;
+    write(stateFile,state); output(state); signal('REPORT','No claimed branch can land.'); return;
   }
   select(state, repo);
   write(stateFile, state);
