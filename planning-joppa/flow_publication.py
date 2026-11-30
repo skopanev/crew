@@ -3,7 +3,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 
-from common import read, require, run, write
+from common import digest, read, require, run, write
 from context_reads import object_read
 import planning_claims as claims
 import publication
@@ -150,86 +150,50 @@ def saved_revision(result, command, index=0):
     return (first.get("object") or {}).get("revision", command["revision"] + 1)
 
 
-def resume_release(api, release_path):
-    """Send an uncertain release batch again. Its recorded request id keeps the mutation idempotent."""
-    record = read(release_path)
-    require(record.get("tool") == "joppa_batch" and isinstance(record.get("arguments"), dict) and
-            record["arguments"].get("request_id") and isinstance(record["arguments"].get("operations"), list),
-            "release receipt is not a recorded batch")
-    try:
-        result = api.call(record["tool"], record["arguments"])
-    except Rejected as error:
-        write(release_path, {**record, "status": "rejected", "error": str(error)})
-        raise
-    except Exception as error:
-        # The receipt keeps its uncertain status: the next attempt can send the same request again.
-        write(release_path, {**record, "error": str(error)})
-        raise
-    write(release_path, {**record, "status": "confirmed", "result": result})
-    return result
-
-
 def fail(api, config, target, reason, refused=None):
-    release_path = target / "release.json"
-    resumed = None
-    if release_path.exists() and read(release_path).get("status") == "uncertain" and not (target / "publication.json").exists():
-        # A release batch that lost its answer is sent again with its recorded request. A transient failure
-        # keeps the receipt uncertain and raises, so the caller waits and repeats. A rejected batch never repeats.
-        resumed = resume_release(api, release_path)
-    for name in ("claim.json", "publication.json", "release.json"):
-        receipt = target / name
-        if receipt.exists() and read(receipt).get("status") in ("pending", "uncertain"):
-            write(target / "result.json", {"status": "blocked", "reason": reason,
-                  "claim_released": False, "needs_recovery": True, "acceptance_verified": False})
-            return
-    claim_path = target / "claim.json"
-    released = False
-    if resumed is not None:
-        # The recorded batch already released the claim. Reuse its result without another write.
-        claim = read(claim_path)
-        addresses = list(claims.claimed(claim))
-        operations = read(release_path)["arguments"]["operations"]
-        step = 2 if config.get("failure_notes", True) else 1
-        released = True
-        revisions = {address: saved_revision(resumed, operations[index * step]["command"], index * step)
-                     for index, address in enumerate(addresses)}
-        revision = revisions[addresses[0]]
-    elif claim_path.exists() and read(claim_path).get("status") == "confirmed":
-        receipt = target / "publication.json"
-        if receipt.exists() and read(receipt).get("status") in ("pending", "uncertain", "confirmed"):
-            require(False, "publication needs receipt recovery; claim retained")
-        claim = read(claim_path)
-        owners = {address: owner for address, (owner, _) in claims.claimed(claim).items()}
-        owned_revisions = {**claims.claimed_revisions(claim), **claim.get("revisions", {})}
-        batch, addresses = [], list(claims.claimed(claim))
-        for address in addresses:
-            selected = object_read(api, config["workspace"], address)
-            require(selected["current_revision"] >= owned_revisions[address] and
-                    claims.assignee_of(selected) == owners[address], "flow claim changed before failed release: " + address)
-            command = claims.save_command(selected, None, "Release the failed configured workflow claim.")
-            batch.append({"command": command})
-            if config.get("failure_notes", True):
-                batch.append({"command": claims.note(address, {"id": "flow-" + claims.run_id(target)[:40], "text": reason})})
-        result = publication.mutate(api, release_path, "joppa_batch",
-                                    {"workspace": config["workspace"], "operations": batch})
-        operations = batch
-        released = True
-        step = 2 if config.get("failure_notes", True) else 1
-        revisions = {address: saved_revision(result, operations[index * step]["command"], index * step)
-                     for index, address in enumerate(addresses)}
-        revision = revisions[addresses[0]]
-    else:
-        revision, revisions = None, {}
+    held = claims.current_owned(api, config["workspace"], target)
+    result_file = target / "result.json"
+    if not held:
+        try:
+            prior = read(result_file)
+        except (OSError, ValueError):
+            prior = {}
+        if not isinstance(prior, dict):
+            prior = {}
+        value = {**prior, "status": prior.get("status", "blocked"), "reason": prior.get("reason", reason),
+                 "claim_released": True, "needs_recovery": False, "release_pending": False,
+                 "acceptance_verified": False}
         if refused:
             assignment = read(target / "input.json")
             item = next((item for item in members(assignment) if item["address"] == refused), None)
-            require(item and claims.assignee_of(item) is not None, "claim refusal lacks its captured holder")
-            revision = assignment["selected"]["current_revision"]
-            revisions = {refused: item["current_revision"]}
-    value = {"status": "blocked", "reason": reason, "claim_released": released,
-             "selected_revision": revision, "item_revisions": revisions, "acceptance_verified": False}
-    if released:
-        value["reason_code"] = "FLOW_FAILED"
-    elif refused:
-        value.update(claim_refused=refused, reason_code="CLAIM_REFUSED")
-    write(target / "result.json", value)
+            require(item, "claim refusal lacks its selected object")
+            value.update(reason_code="CLAIM_REFUSED", claim_refused=refused,
+                         selected_revision=item["current_revision"], item_revisions={refused: item["current_revision"]})
+        write(result_file, value)
+        return
+    batch = []
+    for address, selected in held.items():
+        command = claims.save_command(selected, None, "Release the failed configured workflow claim.")
+        batch.append({"command": command})
+        if config.get("failure_notes", True):
+            batch.append({"command": claims.note(address, {"id": "flow-" + claims.run_id(target)[:40], "text": reason[:1000]})})
+    require(len(batch) <= 100, "failed release exceeds the native operation limit")
+    arguments = {"workspace": config["workspace"], "operations": batch,
+                 "request_id": "crew-release-" + claims.run_id(target)[:40] + "-" + digest(batch)[:32]}
+    record = {"tool": "joppa_batch", "arguments": arguments, "server": config["url"]}
+    try:
+        result = api.call("joppa_batch", arguments)
+    except Exception as error:
+        write(target / "release.json", {**record, "status": "uncertain", "error": str(error)})
+        raise
+    write(target / "release.json", {**record, "status": "confirmed", "result": result})
+    require(len(result.get("results", [])) == len(batch), "release response is incomplete")
+    require(not claims.current_owned(api, config["workspace"], target), "Joppa still shows this run's claim after release")
+    step = 2 if config.get("failure_notes", True) else 1
+    revisions = {address: saved_revision(result, batch[index * step]["command"], index * step)
+                 for index, address in enumerate(held)}
+    value = {"status": "blocked", "reason": reason, "claim_released": True, "needs_recovery": False,
+             "selected_revision": next(iter(revisions.values())), "item_revisions": revisions,
+             "acceptance_verified": False}
+    value["reason_code"] = "FLOW_FAILED"
+    write(result_file, value)

@@ -4,7 +4,7 @@ import hashlib
 import re
 import socket
 
-from common import read, require, write
+from common import read, require
 import context_reads
 
 PREFIX = "crew-planning:"
@@ -156,85 +156,28 @@ def current_assignees(api, workspace, addresses):
     return result
 
 
-def release(api, target, workspace, ac, reason, code=None, notes=None):
-    """Save each AC that this run still holds without data.assignee. Keep every other field.
-    The receipt preserves the failure code. Leave an AC that changed after this run
-    wrote it untouched for recovery. Never split the batch.
-    notes is {"id", "text"} of a final critic rejection, or {"dropped": reason}. With a failure code, each released
-    AC also gets that note when the note is valid and the batch fits RELEASE_OPERATIONS per held AC. Otherwise the
-    release omits the notes and records critic_notes_dropped. A note never stops the save."""
-    from publication import mutate
-    claim_file = target / "claim.json"
-    if not claim_file.exists():
-        return False
-    receipt = read(claim_file)
-    if receipt["status"] != "confirmed":
-        return False
-    publication = target / "publication.json"
-    if publication.exists():
-        result = read(publication)
-        # A rejected batch applied nothing. A confirmed failure can release its claim after retain_claim.
-        if (result["status"] != "rejected" or (result.get("retain_claim") and not code)
-                or result.get("error") == "blocked Task needs a new contract or retirement"):
-            return False
-    prior = target / "release.json"
-    if prior.exists():
-        release = read(prior)
-        return release["status"] == "confirmed" and not any(item.get("unknown") for item in release.get("skipped_claims", []))
-    held = claimed(receipt)
-    # An older claim can hold more criteria than one failed release batch fits. Retain it for recovery.
-    require(not code or len(held) <= MAX_BATCH // 2,
-            f"failed release of {len(held)} criteria exceeds one batch of {MAX_BATCH} operations; "
-            f"claim retained for recovery")
-    expected = {**claimed_revisions(receipt), **receipt.get("revisions", {})} if code else {}
-    dropped = (note_problem(notes) or ("batch" if RELEASE_OPERATIONS * len(held) > MAX_BATCH else None)
-               if code and notes is not None else None)
-    with_notes = bool(code) and notes is not None and not dropped
-    operations, released, skipped, noted = [], [], [], []
-    for address, (assignee, command) in held.items():
-        try:
-            object = context_reads.object_read(api, workspace, address)
-        except Exception:
-            skipped.append({"ac": address, "reason": "planning claim could not be read", "unknown": True})
-            continue
-        if assignee_of(object) != assignee:
-            skipped.append({"ac": address, "reason": "planning claim is missing or replaced"})
-            continue
-        if code and object["current_revision"] != expected.get(address):
-            skipped.append({"ac": address, "unknown": True, "reason": f"criterion changed after this run claimed it: "
-                            f"revision {object['current_revision']}, expected {expected.get(address)}"})
-            continue
-        operations.append({"command": save_command(object, None, reason[:1024] or "Release the planning claim.")})
-        released.append(address)
-        if with_notes:
-            operations.append({"command": note(address, notes)})
-            noted.append(operations[-1]["command"]["id"])
-    require_fenced(operations)
-    require(len(operations) <= MAX_BATCH, f"release needs {len(operations)} operations, more than one batch of "
-            f"{MAX_BATCH}; claim retained for recovery")
-    extra = {"failure_code": code} if code else {}
-    if dropped:
-        extra["critic_notes_dropped"] = dropped
-    if not operations:
-        write(prior, {"status": "confirmed", "released": [], "skipped_claims": skipped, **extra})
-        return not any(item.get("unknown") for item in skipped)
+def current_owned(api, workspace, target):
+    """Read this run's current claims from Joppa without a local outcome receipt."""
+    from flow_context import object_pages
+    owner = marker(target)
+    # A receipt identifies the run across host restarts. Its status never proves ownership.
     try:
-        mutate(api, prior, "joppa_batch", {"workspace": workspace, "operations": operations})
-    finally:
-        if prior.exists():
-            release = read(prior)
-            confirmed = release["status"] == "confirmed"
-            write(prior, {**release, "released": released if confirmed else [],
-                          "requested_releases": released, "skipped_claims": skipped, **extra,
-                          **({"critic_notes": noted if confirmed else []} if noted else {})})
-    return not any(item.get("unknown") for item in skipped)
-
-
-def closing_operations(object, finished, reason):
-    """Clear this run's assignee without changing the AC stage."""
-    return [{"command": save_command(object, None, reason)}]
-
-
-def is_closing(operation, criteria):
-    command = operation["command"]
-    return command["op"] == "save_object" and command.get("revision") != 0 and address_of(command) in criteria
+        arguments = read(target / "claim.json").get("arguments", {})
+        require(arguments.get("workspace", workspace) == workspace, "Claim workspace differs")
+        commands = [arguments["command"]] if "command" in arguments else \
+            [row["command"] for row in arguments.get("operations", [])]
+        owners = {command.get("data", {}).get("assignee") for command in commands}
+        owners.discard(None)
+        require(not owners or len(owners) == 1 and all(isinstance(value, str) and value.startswith(PREFIX)
+                and value.endswith(":" + run_id(target)) for value in owners), "Claim run identity differs")
+        owner = next(iter(owners), owner)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        owner = marker(target)
+    result = {}
+    for page in object_pages(api, workspace, {"parent": "*", "assignee": owner, "fields": ["revision"]}):
+        for row in page["items"]:
+            value = context_reads.object_read(api, workspace, row["address"], allow_archived=True)
+            if value["document"]["present"] and assignee_of(value) == owner:
+                require(type(value.get("current_revision")) is int, "Current claim revision is unavailable")
+                result[value["address"]] = value
+    return result

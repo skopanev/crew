@@ -2,13 +2,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {tail} from './run-files.mjs';
-import {hasSlots} from './slots.mjs';
 import {landingPace} from '../lane-launcher/avg-pace.mjs';
 
-const json = (file, strict = false) => {
+const json = file => {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch (error) {
-    if (error.code === 'ENOENT' || error instanceof SyntaxError && !strict) return null;
+    if (error.code === 'ENOENT' || error instanceof SyntaxError) return null;
     throw new Error('Run state unavailable: ' + file);
   }
 };
@@ -23,7 +22,7 @@ const modified = file => {
 };
 
 export function plannerRows(root, current = null, limit = 30, scope = null) {
-  const strict = hasSlots(scope), readJson = file => json(file, strict);
+  const readJson = file => json(file);
   const tracked = new Map((Array.isArray(current) ? current : [current]).filter(Boolean).map(run => [run.folder, run]));
   let folders;
   try { folders = fs.readdirSync(root, {withFileTypes: true}); }
@@ -42,15 +41,15 @@ export function plannerRows(root, current = null, limit = 30, scope = null) {
       const input = readJson(path.join(artifacts, 'input.json'));
       const result = readJson(path.join(artifacts, 'result.json'));
       const landing = landingPace(input, readJson(path.join(artifacts, 'lander.json')), result);
-      let vars = '', pid;
+      let vars = '';
       try { vars = fs.readFileSync(path.join(recordFolder, 'vars.yaml'), 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
       const subject = input?.joppa?.scope === 'requirement' ? input.requirement : input?.ac;
       // A configured flow records the complete selected object. Its identity and revision dedupe later passes.
       // The claim and its release change the item revision, so a finished run records the revision it left.
       const selected = input?.selected && typeof input.selected === 'object' ? input.selected :
-        launch?.address ? {address: launch.address, revision: JSON.parse(launch.attemptKey)[1]} : null;
+        launch?.address ? {address: launch.address} : null;
       const ac = selected?.address || subject?.id || /^PLANNING_JOPPA_(?:REQ|AC|ITEM):\s*["']?([^\n"']+)/m.exec(vars)?.[1]?.trim();
-      if (!ac) { if (strict) throw new Error('Slot admission: run identity unavailable: ' + folder); return []; }
+      if (!ac) return [];
       const revision = Number.isSafeInteger(result?.selected_revision) ? result.selected_revision :
         selected?.current_revision ?? selected?.revision;
       const title = item => {
@@ -64,15 +63,12 @@ export function plannerRows(root, current = null, limit = 30, scope = null) {
       const batch = [...new Set((input?.items || []).map(item => item.address).filter(Boolean))];
       const batchKind = batch.every(address => input?.schema?.types?.[address.split(':')[0]]?.role === 'task') ? 'Tasks' : 'items';
       const batchLabel = batch.length ? `${batch.length} ${batchKind}` : null;
-      try { pid = Number(fs.readFileSync(path.join(folder, launch ? '.worker.pid' : '.lock'), 'utf8').trim()); }
-      catch (error) { if (error.code !== 'ENOENT') throw error; }
       const journal = tail(path.join(recordFolder, 'journal.jsonl')).split('\n').flatMap(line => {
         try { return [JSON.parse(line)]; } catch { return []; }
       });
       const last = journal.at(-1);
       const trackedRun = tracked.get(folder);
-      const active = launch ? !launch.result && alive(pid || launch.worker?.pid || launch.dispatcherPid) :
-        !result && (trackedRun ? !trackedRun.ended : alive(pid));
+      const active = trackedRun?.ended === false && alive(trackedRun.pid);
       const released = readJson(path.join(artifacts, 'release.json'));
       const claim = readJson(path.join(artifacts, 'claim.json'));
       if (scope && (input?.workspace && input.workspace !== scope.workspace ||
@@ -81,15 +77,11 @@ export function plannerRows(root, current = null, limit = 30, scope = null) {
       const writtenStage = publication?.status === 'confirmed' ? publication.arguments?.operations?.flatMap(({command}) =>
         command?.op === 'save_object' && `${command.kind}:${command.id}` === ac &&
         typeof command.data?.stage === 'string' ? [command.data.stage] : []).at(-1) : undefined;
-      const recovery = result?.needs_recovery || !result && (
-        [claim, publication, released].some(receipt => ['pending', 'uncertain'].includes(receipt?.status)) ||
-        released?.skipped_claims?.some(item => item.unknown === true) ||
-        claim?.status === 'confirmed' && released?.status !== 'confirmed');
       const status = active ? 'RUNNING' : ['published', 'unchanged'].includes(result?.status) ? 'READY' :
-        recovery ? 'HELD' : result?.reason?.startsWith('Required owner decision:') ? 'HUMAN' :
+        result?.reason?.startsWith('Required owner decision:') ? 'HUMAN' :
         result?.status === 'blocked' ? 'BLOCKED' : last?.next === '__exit_fail__' || launch?.result?.code ? 'FAILED' : 'STOPPED';
       // Historical active-work refusals are selection skips, not work results.
-      if (!active && !recovery && ['ACTIVE_TASK', 'HELD_RUN', 'LIVE_TASK', 'AC_STAGE', 'TASK_PREREQUISITE'].includes(result?.reason_code)
+      if (!active && ['ACTIVE_TASK', 'HELD_RUN', 'LIVE_TASK', 'AC_STAGE', 'TASK_PREREQUISITE'].includes(result?.reason_code)
           && !Object.hasOwn(scope?.retry_by_reason || {}, result?.reason_code)
           && !Object.hasOwn(scope?.retry_delay_seconds_by_reason || {}, result?.reason_code)) return [];
       let stage = '';
@@ -104,15 +96,15 @@ export function plannerRows(root, current = null, limit = 30, scope = null) {
         const failure = [...journal].reverse().find(row => ['failed', 'needs_human', '__exit_fail__'].includes(row.next)
           && !['failed', 'needs_human'].includes(row.node));
         reasonCode ||= failure?.node === 'rejected' ? 'REJECTED' : failure?.signal;
-        stage = recovery ? 'RECOVERY_REQUIRED' : status === 'HUMAN' ? 'HUMAN' :
+        stage = status === 'HUMAN' ? 'HUMAN' :
           reasonCode || (released?.status === 'confirmed' && !result ? 'INTERRUPTED' : status);
       }
-      if (!active && !recovery && (publication?.status === 'confirmed' || reasonCode)) {
+      if (!active && (publication?.status === 'confirmed' || reasonCode)) {
         stage = [writtenStage ? `→ ${writtenStage}` : '', reasonCode].filter(Boolean).join(' · ') || 'NO_STAGE_WRITE';
       }
       const displayStatus = !active && typeof reasonCode === 'string' && reasonCode ? reasonCode : status;
       const negative = ['FAIL', 'DISPUTED', 'REJECTED'].includes(reasonCode) || writtenStage === 'to_decide';
-      const outcomeTone = !active ? negative ? 'red' : scope?.result_colors ? recovery ? 'yellow' :
+      const outcomeTone = !active ? negative ? 'red' : scope?.result_colors ?
         scope.result_colors[reasonCode] || scope.result_colors[writtenStage] ||
         (status === 'FAILED' ? 'red' : scope.result_colors.default || 'yellow') : status === 'READY' ? 'ready' : undefined : undefined;
       const match = /^(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})-(.+)$/.exec(entry.name);
@@ -130,8 +122,7 @@ export function plannerRows(root, current = null, limit = 30, scope = null) {
           .filter(([address, value]) => address.includes(':') && Number.isSafeInteger(value))
           .map(([address, value]) => JSON.stringify([address, value]))} : {}),
         runId: match?.[5] || entry.name, start, end, active, status, displayStatus, stage, reasonCode,
-        ...(landing || {paceCount: status === 'READY' && !recovery && !negative && publication?.status !== 'uncertain' ? 1 : 0}),
-        claimHeld: claim?.status === 'confirmed' && !released && !['pending', 'uncertain', 'confirmed'].includes(publication?.status),
+        ...(landing || {paceCount: status === 'READY' && !negative && publication?.status !== 'uncertain' ? 1 : 0}),
         ...(outcomeTone ? {outcomeTone} : {})}];
     }).sort((a, b) => Number(b.active) - Number(a.active) || Date.parse(b.start) - Date.parse(a.start)).slice(0, limit);
 }

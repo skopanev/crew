@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
-import {save, readRun, alive, command, herdr, runDirectories} from './runtime.mjs';
+import {save, read, alive, command, runDirectories} from './runtime.mjs';
 import {runScope} from './scope.mjs';
 import {createDashboard} from './dashboard.mjs';
 import {nextTask, executionId, claimTask} from './joppa.mjs';
@@ -11,7 +11,6 @@ import {runDispatchGate} from './dispatch-gate.mjs';
 import {formatDependencyIssue} from './dependencies.mjs';
 import {configFrom, dolberIdentity, preflight} from './launcher-config.mjs';
 import {configReloader} from './config-reload.mjs';
-import {testResultsInspection} from './test-results-publish.mjs';
 import {reportSelectionIssues} from './selection-notify.mjs';
 import {selectionProgress} from './selection-progress.mjs';
 import {publicationReader} from './publication-guard.mjs';
@@ -35,39 +34,31 @@ export function dockerLanes(output, config) {
     row.workflow === 'lane' && runScope(row.runFolder) === config.id);
 }
 
-export function activeCount(config, containers, panes) {
+export function activeCount(config, containers) {
   let count = containers.length;
   for (const dir of runDirectories(config.stateDir)) {
     const stateFile = path.join(dir, 'launch.json');
     if (!fs.existsSync(stateFile)) continue;
-    const run = readRun(stateFile);
-    if (run.result) continue;
+    let run;
+    try { run = read(stateFile); }
+    catch (error) { if (error instanceof SyntaxError || error.code === 'ENOENT') continue; throw error; }
     const worker = run.worker;
     const containerRunning = containers.some(container => container.runFolder === run.runFolder);
     if (containerRunning) continue; // Already counted by Docker.
-    if (panes && run.config?.herdrWorkspace === config.herdrWorkspace &&
-        run.pane && !panes.has(run.pane) && (!worker || !alive(worker.pid))) {
-      save(stateFile, {...run, result: {status: 'interrupted', finishedAt: new Date().toISOString(),
-        error: ['Herdr pane and worker disappeared; inspect lane artifacts before reopening the ticket',
-          testResultsInspection(run)].filter(Boolean).join('; ')}});
-      continue;
+    if (alive(worker?.pid)) {
+      try { if (command('ps', ['-p', String(worker.pid), '-o', 'command=']).includes(stateFile)) count++; }
+      catch (error) { if (error.status !== 1) throw error; }
     }
-    // Reserve capacity even before the worker/container has appeared.
-    count++;
   }
   return count;
 }
 
 function snapshots(config) {
-  if (!config.launchLanes) return {containers: [], panes: null};
+  if (!config.launchLanes) return [];
   // Read labels individually: Docker's comma-joined .Labels corrupts paths
   // containing commas. JSON quoting also preserves spaces and escapes.
   const format = '{"workflow":{{json (.Label "medulla.workflow")}},"runFolder":{{json (.Label "medulla.runs_under")}}}';
-  const containers = dockerLanes(command('docker', ['ps', '--format', format]), config);
-  if (config.lanes === 'headless') return {containers, panes: null};
-  const result = herdr(config, ['pane', 'list', '--workspace', config.herdrWorkspace]);
-  if (!Array.isArray(result?.panes)) throw new Error('Herdr returned no pane list; refusing to assume free capacity');
-  return {containers, panes: new Set(result.panes.map(pane => pane.pane_id))};
+  return dockerLanes(command('docker', ['ps', '--format', format]), config);
 }
 
 export async function tick(config, display = null, {signal} = {}) {
@@ -80,8 +71,8 @@ export async function tick(config, display = null, {signal} = {}) {
     print('Dispatch paused: ' + error.message);
     return;
   }
-  const {containers, panes} = snapshots(config);
-  const active = activeCount(config, containers, panes);
+  const containers = snapshots(config);
+  const active = activeCount(config, containers);
   if (display) display.containers = containers;
   else divider();
   const availability = await refreshAvailability(config, display, signal);
@@ -115,10 +106,10 @@ export async function tick(config, display = null, {signal} = {}) {
       (candidate.tasks?.length !== 1 || candidate.tasks[0].address !== candidate.id)) {
     throw new Error('A new Joppa lane must contain exactly its selected Task');
   }
-  if (display) display.counts = {open: selected.available, ready: String(selected.available), held: selected.held,
+  if (display) display.counts = {open: selected.available, ready: String(selected.available),
     blocked: candidate === null && selected.available > 0, dependencyIssues, selectionIssues};
   else {
-    print(`Joppa Tasks [workspace=${config.workspace}, repositories=${config.repositories.map(repo => repo.id).join(',')}]: ${selected.available} available · ${selected.held} held Tasks${dependencySummary}`);
+    print(`Joppa Tasks [workspace=${config.workspace}, repositories=${config.repositories.map(repo => repo.id).join(',')}]: ${selected.available} available${dependencySummary}`);
     for (const issue of dependencyIssues.slice(0, 5)) print(formatDependencyIssue(issue));
     print('checking params:');
     print(`  repositories: ${config.repositories.map(repo => repo.id).join(', ')}` +

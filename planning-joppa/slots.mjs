@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import {normalizeUrgent} from './urgent.mjs';
 import {pathToFileURL} from 'node:url';
 import {batchSettings} from './flow-batch.mjs';
+import {alive} from '../lane-launcher/runtime.mjs';
 
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
 const need = (ok, message) => { if (!ok) throw new Error('slots: ' + message); };
@@ -37,17 +38,16 @@ export const normalizeSlots = config => normalizeUrgent(slots(config));
 
 export const hasSlots = config => Boolean(config?.inputs?.some(profile => profile.slot !== undefined));
 
-export function occupiedSlots(config, rows, active) {
+export function occupiedSlots(config, active) {
   if (!hasSlots(config)) return null;
   const labels = new Set(config.inputs.map(profile => profile.slot));
   const runs = new Map();
-  for (const row of rows) {
-    if (row.active) runs.set(row.runFolder, row.slot);
+  for (const run of active) if (alive(run.pid || run.worker?.pid || run.child?.pid)) {
+    runs.set(run.folder || run.current?.folder || run.address, run.slot);
   }
-  for (const run of active) runs.set(run.folder || run.current?.folder || run.address, run.slot);
   const occupied = new Map([...labels].map(label => [label, 0]));
   for (const label of runs.values()) {
-    need(labels.has(label), 'an active run has no current slot label; wait for it to finish');
+    if (!labels.has(label)) continue;
     occupied.set(label, (occupied.get(label) || 0) + 1);
   }
   return occupied;

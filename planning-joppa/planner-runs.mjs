@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
-import {save} from '../lane-launcher/runtime.mjs';
+import {save, alive} from '../lane-launcher/runtime.mjs';
 import {inlineFlushSnapshot} from './flush.mjs';
 
 // A configured inline pass reads a private copy of the config bytes that the dispatcher selected with. The dispatcher
@@ -32,17 +32,15 @@ export class PlannerRuns {
     this.active = new Map();
     this.completed = [];
   }
-  get size() { return this.active.size; }
-  get current() { return [...this.completed, ...this.active.values()].map(run => run.current).filter(Boolean); }
-  owns(address) { return this.active.has(address); }
-
+  get size() { return [...this.active.values()].filter(run => alive(run.child?.pid)).length; }
+  get current() { return [...this.completed, ...this.active.values()]
+    .filter(run => run.current).map(run => ({...run.current, pid: run.child?.pid})); }
   start(address, args, env, attemptKey = null, configured = false, metadata = {}) {
-    if (this.stopping || this.owns(address)) throw new Error(`Planner already reserves ${address} or is stopping`);
+    if (this.stopping) throw new Error('Planner is stopping');
     const input = Number(env.PLANNING_JOPPA_INPUT ?? 0);
     if (!Number.isSafeInteger(input) || input < 0) throw new Error('Invalid worker input index');
-    const run = {address, input, attemptKey, configured, current: null, child: null, error: null, slot: metadata.slot, config: metadata.config};
-    // Reserve the address before spawn. The claim can change its revision while the child runs.
-    this.active.set(address, run);
+    const run = {id: randomUUID(), address, input, attemptKey, configured, current: null, child: null, error: null, slot: metadata.slot, config: metadata.config};
+    this.active.set(run.id, run);
     let pending = '', buffered = '', ended = false, resolve;
     run.completion = new Promise(done => { resolve = done; });
     const finish = code => {
@@ -53,7 +51,7 @@ export class PlannerRuns {
         result: {code: run.code, error: run.error, finishedAt: new Date().toISOString()}});
       if (run.current) Object.assign(run.current, {ended: true, finishedAt: new Date().toISOString()});
       if (run.configSnapshot) fs.rmSync(run.configSnapshot, {force: true});
-      this.active.delete(address);
+      this.active.delete(run.id);
       this.completed.push(run);
       this.completed = this.completed.slice(-30);
       this.finished(run);

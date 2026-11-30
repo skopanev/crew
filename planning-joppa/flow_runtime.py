@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 
-from common import read, write
+from common import write
 from stdio import group_alive
 from mcp import Joppa
 import flow_publication
@@ -50,9 +50,6 @@ def release_once(config, target, reason):
 def release(config, folder, reason, stopped):
     target = folder / "artifacts"
     result_file = target / "result.json"
-    prior = read(result_file) if result_file.exists() else {}
-    if prior.get("claim_released") is True or not (target / "claim.json").exists():
-        return
     try:
         if not stopped:
             raise ValueError("Medulla shutdown was not confirmed; claim retained")
@@ -68,10 +65,10 @@ def release(config, folder, reason, stopped):
                 # A refused or uncertain release never waits. Only an unreachable Joppa does.
                 if not transient(error) or attempt == len(RELEASE_RETRY_DELAYS):
                     raise
-                write(result_file, {**prior, "status": "blocked", "reason": reason, "release_error": str(error),
+                write(result_file, {"status": "blocked", "reason": reason, "release_error": str(error),
                       "claim_released": False, "release_pending": True, "acceptance_verified": False})
     except Exception as error:
-        write(result_file, {**prior, "status": "blocked", "reason": reason, "release_error": str(error),
+        write(result_file, {"status": "blocked", "reason": reason, "release_error": str(error),
               "claim_released": False, "needs_recovery": True, "acceptance_verified": False})
         print("flow claim needs recovery: " + str(error), file=sys.stderr)
 

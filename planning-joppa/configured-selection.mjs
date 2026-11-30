@@ -17,9 +17,8 @@ export async function configuredSelection({config, root, tokenFile, signal, rows
     consumeFlush(request); return false;
   });
   const active = detached ? pool.runs.filter(run => run.active) : [...pool.active.values()].map(run => ({...run, config:run.config ?? config}));
-  const occupied = occupiedSlots(config,rows,active),conflicts=contextAdmission(active);
+  const occupied = occupiedSlots(config,active),conflicts=contextAdmission(config);
   const skipRetry=retryFilter(config,rows,attempted,cooldowns),stats={},queue=[],candidates=[];
-  const busy=address=>!detached&&pool.owns(address)||rows.some(row=>row.active&&row.ac===address);
   const profiles=(config.inputs || [{}]).map((profile,input)=>({input,
     profile:{...config,...profile,inputs:undefined},request:requests.find(request=>request.input===input)}));
   profiles.sort((a,b)=>Number(Boolean(b.request))-Number(Boolean(a.request)));
@@ -51,7 +50,7 @@ export async function configuredSelection({config, root, tokenFile, signal, rows
       return {...page,items:page.items.filter(row=>batchField(row,'data.repository')===profile.selection.data.repository)};
     };
     const allow=async row=>{
-      if(busy(row.address)||candidates.some(candidate=>candidate.address===row.address)||skipRetry(row))return true;
+      if(candidates.some(candidate=>candidate.address===row.address)||skipRetry(row))return true;
       for(const filter of [profile.exclude_children ?? []].flat()){
         const {nativeFilter,exceptTag,fields}=nativeChildFilter(filter);
         for await(const page of selectionPages(selectedRead,{...nativeFilter,parent:row.address,depth:1,fields,limit:25})){

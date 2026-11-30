@@ -13,32 +13,18 @@ import planning_claims as claims
 
 
 def observe_release(api, config, target, apply=True):
-    claim_file = target / "claim.json"
-    if not claim_file.exists():
+    if claims.current_owned(api, config["workspace"], target):
         return None
-    claim = read(claim_file)
-    if claim.get("status") != "confirmed":
-        return None
-    require(claim.get("server") in (None, config["url"]) and
-            claim["arguments"]["workspace"] == config["workspace"], "Recovery scope differs from the claim")
-    for name in ("publication.json", "release.json"):
-        if (target / name).exists() and read(target / name).get("status") in ("pending", "uncertain"):
-            return None
-    rows, revisions = {}, claims.claimed_revisions(claim)
-    for address, (owner, _) in claims.claimed(claim).items():
-        node = api.call("joppa_objects", {"workspace": config["workspace"], "address": address})
-        revision = node.get("current_revision")
-        require(node.get("address") == address and node.get("historical") is False and
-                type(revision) is int and revision >= revisions[address], "Recovery needs a current object: " + address)
-        assignee = claims.assignee_of(node)
-        if assignee == owner:
-            return None
-        rows[address] = {"revision": revision, "assignee": assignee}
-    proof = {"method": "observed_external_release", "request_id": claim["arguments"]["request_id"],
-             "observed_at": datetime.now(timezone.utc).isoformat(), "items": rows}
+    proof = {"method": "observed_no_owned_claims", "run": claims.run_id(target),
+             "observed_at": datetime.now(timezone.utc).isoformat()}
     if apply:
         file = target / "result.json"
-        prior = read(file) if file.exists() else {}
+        try:
+            prior = read(file)
+        except (OSError, ValueError):
+            prior = {}
+        if not isinstance(prior, dict):
+            prior = {}
         value = {**prior, "status": prior.get("status", "blocked"),
                  "reason": prior.get("reason", "This finished run no longer owns its claim."),
                  "claim_released": True, "needs_recovery": False, "claim_resolution": proof,
@@ -65,7 +51,6 @@ def main():
     root = Path(config["runs_folder"]).resolve()
     require(folder.parent == root, "Recovery run is outside runs_folder")
     launch = read(folder / "launch.json")
-    require(isinstance(launch.get("result", {}).get("code"), int), "The detached launch has not finished")
     pid = launch.get("worker", {}).get("pid")
     if type(pid) is int and pid > 0:
         try:
@@ -76,14 +61,10 @@ def main():
             raise ValueError("The detached worker PID is still alive")
     native = Path(launch["medullaRun"]).resolve()
     require(native.parent == root, "Medulla run is outside runs_folder")
-    prior = read(native / "artifacts" / "result.json")
-    require(isinstance(prior, dict) and prior.get("status") in ("blocked", "failed") and
-            isinstance(prior.get("reason"), str) and prior["reason"].strip(),
-            "Recovery needs an existing failure result")
     api = Joppa(config["url"], config.get("token_file"), config.get("mcp_command"))
     try:
         proof = observe_release(api, config, native / "artifacts", apply=args.apply)
-        require(proof, "Claim is still owned or a receipt needs recovery; no local change")
+        require(proof, "Joppa still shows this run's claim; no local change")
         print(json.dumps({"resolved": args.apply, "tracker_writes": 0, **proof}))
     finally:
         if api.stdio:

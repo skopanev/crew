@@ -6,7 +6,6 @@ import {createHash, randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {startDetached} from '../lane-launcher/detached-process.mjs';
 import {save, read, alive} from '../lane-launcher/runtime.mjs';
-import {plannerRows} from './run-rows.mjs';
 import {freezeFlush} from './flush.mjs';
 
 const worker = fileURLToPath(new URL('./detached-worker.mjs', import.meta.url));
@@ -18,23 +17,27 @@ export function detachedRuns(root, owner) {
   return fs.readdirSync(root, {withFileTypes: true}).filter(entry => entry.isDirectory()).flatMap(entry => {
     const folder = path.join(root, entry.name), file = path.join(folder, 'launch.json');
     if (!fs.existsSync(file)) return [];
-    const run = read(file);
+    let run;
+    try { run = read(file); }
+    catch (error) { if (error instanceof SyntaxError || error.code === 'ENOENT') return []; throw error; }
     if (run.dispatcherId !== owner) return [];
     const pidFile = path.join(folder, '.worker.pid');
-    const pid = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8')) : run.worker?.pid || run.dispatcherPid;
-    return [{...run, folder, file, pid, active: !run.result && alive(pid)}];
+    const pid = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8')) : run.worker?.pid;
+    let active = false;
+    if (alive(pid)) {
+      try { active = execFileSync('ps', ['-p', String(pid), '-o', 'command='], {encoding: 'utf8'}).includes(file); }
+      catch (error) { if (error.status !== 1) throw error; }
+    }
+    return [{...run, folder, file, pid, active}];
   });
 }
 
 export class DetachedPlannerRuns {
   constructor(root, owner, finished, scope) { Object.assign(this, {root, owner, finished, scope}); }
   get runs() { return detachedRuns(this.root, this.owner); }
-  get size() { return plannerRows(this.root, null, Infinity, {...this.scope, dispatcherId: this.owner})
-    .filter(run => run.active).length; }
-  get current() { return this.runs.map(run => ({folder: run.folder, ended: !run.active,
+  get size() { return this.runs.filter(run => run.active).length; }
+  get current() { return this.runs.map(run => ({folder: run.folder, pid: run.pid, ended: !run.active,
     finishedAt: run.result?.finishedAt})); }
-  owns(address) { return this.runs.some(run => run.active && run.address === address); }
-
   async start(address, args, env, attemptKey, configured, metadata = {}) {
     const input = Number(env.PLANNING_JOPPA_INPUT ?? 0);
     if (!Number.isSafeInteger(input) || input < 0) throw new Error('Invalid worker input index');
