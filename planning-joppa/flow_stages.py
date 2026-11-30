@@ -69,8 +69,6 @@ def prepare():
     for role in (config.get("context") or {}).get("roles", {}):
         require(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", role), "invalid context role key")
         contracts[role] = load_contract(role, config["workspace"])
-    for item in members(assignment):
-        publication.ensure_recovered(config["runs_folder"], target, config["url"], config["workspace"], item["address"])
     write(target / "input.json", assignment)
     write(target / "joppa-snapshot.json", {"schema": assignment["schema"],
           "objects": flow_context.objects(assignment)})

@@ -60,10 +60,11 @@ Git ancestry and remote dependency checks remain client checks.
 
 ## Publication and recovery
 
-The existing claim, verification, scoped publication, and receipt recovery remain authoritative.
-`publication.ensure_recovered` refuses unresolved earlier receipts.
+Joppa owns the current claim state. Old run folders never block a new claim after Joppa releases the item.
+`planning_claims.claim_operations` refuses an assigned item and claims it at its current revision.
+`planning_claims.owned` verifies the exact holder and revision before publication.
 `publication.mutate` records durable requests before mutations.
 The configured workflow controls its agents and business decisions.
 The dispatcher preserves active snapshots across config reloads and refuses identity changes.
-An uncertain claim or publication retains its evidence for explicit recovery.
+An uncertain claim or publication keeps its receipt as evidence. The current Joppa claim determines whether another run can start.
 Dry-run validates configuration without MCP calls, claims, agents, or writes.
