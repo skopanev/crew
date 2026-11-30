@@ -63,11 +63,7 @@ nodes:
   failed:
     shell: |
       set -eu
-      if [ -e "$MEDULLA_RUN_DIR/artifacts/result.json" ]; then
-        printf '\n<signal:BLOCKED>The shared stage already recorded the result.</signal:BLOCKED>\n'
-      else
-        "$PLANNING_PYTHON" "$CREW_FLOW_STAGES" fail
-      fi
+      "$PLANNING_PYTHON" "$CREW_FLOW_STAGES" fail
       node "${CREW_FLOW_WORKFLOW_DIR:-$MEDULLA_WORKFLOW_DIR}/lander.mjs" cleanup
     on_signal:
       BLOCKED: __exit_fail__
