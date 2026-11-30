@@ -1,4 +1,27 @@
 // Read paths and SQL identifiers from failed native test evidence.
+export function failedTestFiles(rows, nativeLog = '') {
+  const files = new Set();
+  const add = (file, test) => {
+    if (typeof test !== 'string' || !test.includes(' > ') || typeof file !== 'string' ||
+        /^[-/]|[\\\x00-\x1f\x7f]/.test(file) || file.split('/').some(part => ['', '.', '..', '.git'].includes(part))) return;
+    files.add(file);
+  };
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (row?.outcome === 'fail' && typeof row.test === 'string') add(row.file ?? row.test.split(' > ')[0], row.test);
+  }
+  if (!files.size) {
+    for (const [, encoded] of nativeLog.matchAll(/^LANDER_FAIL_FAST64 ([A-Za-z0-9+/=]+)\r?$/gm)) {
+      try {
+        const row = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
+        if (row?.status === 'fail' && typeof row.test === 'string') add(row.entryFile ?? row.test.split(' > ')[0], row.test);
+      } catch {
+        // A corrupt marker cannot identify a failed test.
+      }
+    }
+  }
+  return [...files].sort();
+}
+
 export function failureEvidence(nativeLog, junit, knownPaths) {
   const failed = [];
   let active = false;

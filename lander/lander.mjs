@@ -161,6 +161,7 @@ function output(state, landed = []) {
       text: reason + '. Original branch retained.' + (state.failed[address] && exhausted ?
         ` Repair budget exhausted. Owner review required. Field: ${budget.field}; count: ${item.document.data[budget.field].count}.` : '') + ' Run: ' + process.env.MEDULLA_RUN_ID +
         '. Evidence: ' + path.join(root, 'checks') +
+        (reason === 'BRANCH_GATE_FAIL' && branchCheck?.failedTests?.length ? '. Failed test: ' + branchCheck.failedTests[0] : '') +
         (branchCheck ? '. Branch log: ' + path.join(branchCheck.attempt, 'output.log') : '')}});
   }
   const complete = done.size === items.length;

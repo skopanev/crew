@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {failureEvidence, referenceFiles} from './failure-attribution.mjs';
+import {failedTestFiles, failureEvidence, referenceFiles} from './failure-attribution.mjs';
 
 export const tooling = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const require = (ok, message) => { if (!ok) throw new Error(message); };
@@ -78,8 +78,9 @@ export function environment(state, repo, attempt) {
 }
 function runGate(state, repo, attempt, log, commands, extraEnv = {}) {
   fs.mkdirSync(path.join(attempt, 'artifacts'), {recursive: true});
-  const env = {...environment(state, repo, attempt), ...extraEnv, gate_commands: JSON.stringify(commands),
-    ...(commands === repo.gateCommands ? {} : {test_report: '', NO_NEW_RED: '', NOT_REPRODUCED: ''})};
+  const env = {...environment(state, repo, attempt),
+    ...(commands === repo.gateCommands ? {} : {test_report: '', NO_NEW_RED: '', NOT_REPRODUCED: ''}),
+    ...extraEnv, gate_commands: JSON.stringify(commands)};
   const process = spawnSync('python3', [path.join(tooling, 'lane/bin/gates.py'), 'run'],
     {cwd: state.checkout, env, timeout: (repo.gateTimeoutSeconds || 900) * commands.length * 1000 + 30000,
       stdio: ['ignore', log, log]});
@@ -186,10 +187,60 @@ export function candidate(state, repo, heads, root) {
   'branchGateCommands must contain nonempty shell commands');
   return {...checkedCandidate(state, repo, heads, root), deferred:[]};
 }
+
+function runFailedFiles(state, repo, attempt, log, files) {
+  let result;
+  for (const file of files) {
+    const command = [...repo.notReproduced.command, file].map(arg => "'" + arg.replaceAll("'", "'\\''") + "'").join(' ');
+    result = runGate(state, repo, fs.mkdtempSync(path.join(attempt, 'file-')), log, [command],
+      {test_report: JSON.stringify(repo.testReport)});
+    if (result.infrastructure) return result;
+    const receipt = read(result.receipt), rows = receipt.test_report?.results;
+    if (receipt.unchanged !== true || !Array.isArray(rows) || !rows.length || rows.some(row => row.file !== file)) {
+      return {...result, infrastructure:'GATE_INTERRUPTED'};
+    }
+    if (result.passed) continue;
+    const failedTests = rows.filter(row => row.outcome === 'fail').map(row => row.test);
+    return receipt.checks.at(-1)?.exit_code === 1 && failedTests.length
+      ? {...result, failedTests} : {...result, infrastructure:'GATE_INTERRUPTED'};
+  }
+  return result;
+}
+
+function checkBranch(state, repo, root, before, tasks, files = null) {
+  const commit = git(state.checkout, 'rev-parse', 'HEAD');
+  const selected = files?.filter(file => /^100(?:644|755) blob /.test(
+    git(state.checkout, '--literal-pathspecs', 'ls-tree', commit, '--', file)));
+  if (selected && !selected.length) return {passed:true};
+  const attempts = state.branchChecks ??= [];
+  const attempt = path.join(root, 'checks', 'branch-' + (attempts.length + 1));
+  fs.mkdirSync(path.join(attempt, 'artifacts'), {recursive:true});
+  const log = fs.openSync(path.join(attempt, 'output.log'), 'a');
+  let result;
+  try {
+    const setup = prepare(state, repo, attempt, log);
+    if (!setup.passed) result = selected && !setup.infrastructure ? {...setup, infrastructure:'GATE_INTERRUPTED'} : setup;
+    else if (selected) result = runFailedFiles(state, repo, attempt, log, selected);
+    else result = runGate(state, repo, attempt, log, repo.branchGateCommands, {
+      LANDER_BRANCH_BASE:before, LANDER_BRANCH_HEAD:commit, LANDER_BRANCH_TASKS:JSON.stringify(tasks)});
+  } finally { fs.closeSync(log); }
+  const evidence = {...result, base:before, commit, attempt, tasks};
+  attempts.push(evidence);
+  write(path.join(attempt, 'artifacts/branch-check.json'), evidence);
+  return evidence;
+}
+
 // Owner: the full gate runs first on all heads. Branch gates run one head at a time only after a red full gate.
-function checkedCandidate(state, repo, heads, root, branchGates = false) {
+function checkedCandidate(state, repo, heads, root, branchGates = false, files = null) {
   let accepted = [], failed = {};
+  let excluded = false;
   merge(state, [], repo);
+  const interrupted = result => ({accepted: [], failed, pending: result.infrastructure, checked: result});
+  if (files) {
+    const baseline = checkBranch(state, repo, root, state.base, [], files);
+    if (baseline.infrastructure) return interrupted(baseline);
+    if (!baseline.passed) return {accepted:[], failed, pending:'BASELINE_RED', checked:baseline};
+  }
   for (const unit of branchUnits(heads)) {
     const before = git(state.checkout,'rev-parse','HEAD');
     const merged = merge(state, unit, repo, false);
@@ -200,28 +251,15 @@ function checkedCandidate(state, repo, heads, root, branchGates = false) {
       for (const item of unit) failed[item.address] = 'MERGE_CONFLICT';
     }
     else {
-      if (branchGates && repo.branchGateCommands) {
-        const commit = git(state.checkout, 'rev-parse', 'HEAD');
-        const attempts = state.branchChecks ??= [];
-        const attempt = path.join(root, 'checks', 'branch-' + (attempts.length + 1));
-        fs.mkdirSync(path.join(attempt, 'artifacts'), {recursive:true});
-        const log = fs.openSync(path.join(attempt, 'output.log'), 'a');
-        let result;
-        try {
-          const setup = prepare(state, repo, attempt, log);
-          result = setup.passed ? runGate(state, repo, attempt, log, repo.branchGateCommands, {
-            LANDER_BRANCH_BASE:before, LANDER_BRANCH_HEAD:commit,
-            LANDER_BRANCH_TASKS:JSON.stringify(unit.map(item => item.address))}) : setup;
-        } finally { fs.closeSync(log); }
-        const evidence = {...result, base:before, commit, attempt, tasks:unit.map(item => item.address)};
-        attempts.push(evidence);
-        write(path.join(attempt, 'artifacts/branch-check.json'), evidence);
+      if (branchGates && !excluded) {
+        const result = checkBranch(state, repo, root, before, unit.map(item => item.address), files);
         // A branch receipt does not authorize the target push.
-        if (result.infrastructure) return {accepted:[], failed, pending:result.infrastructure, checked:evidence};
+        if (result.infrastructure) return interrupted(result);
         if (!result.passed) {
           git(state.checkout, 'reset', '--hard', before);
           git(state.checkout, 'clean', '-fdx');
           for (const item of unit) failed[item.address] = 'BRANCH_GATE_FAIL';
+          if (files) excluded = true;
           continue;
         }
       }
@@ -230,10 +268,21 @@ function checkedCandidate(state, repo, heads, root, branchGates = false) {
   }
   if (!accepted.length) return {accepted:[], failed, pending:'TASK_REJECTED'};
   let checked = check(state, repo, accepted, root, true);
-  const interrupted = result => ({accepted: [], failed, pending: result.infrastructure, checked: result});
   if (checked.infrastructure) return interrupted(checked);
   if (checked.passed) return {accepted, failed, checked};
-  if (!branchGates && repo.branchGateCommands) return checkedCandidate(state, repo, heads, root, true);
+  if (files) return {accepted:[], failed, pending:excluded ? 'TASK_REJECTED' : 'CANDIDATE_NOT_GREEN', checked};
+  if (!branchGates && repo.branchGateCommands) {
+    let failedFiles = [];
+    if (checked.receipt && repo.testReport && repo.notReproduced && !repo.noNewRed) {
+      const receipt = read(checked.receipt);
+      const log = path.join(path.dirname(checked.receipt), 'test-report', 'native.log');
+      if (receipt.unchanged) {
+        failedFiles = failedTestFiles(receipt.test_report?.results);
+        if (!failedFiles.length && fs.existsSync(log)) failedFiles = failedTestFiles([], fs.readFileSync(log, 'utf8'));
+      }
+    }
+    return checkedCandidate(state, repo, heads, root, true, failedFiles.length ? failedFiles : null);
+  }
   if (repo.branchGateCommands && checked.receipt && !checked.retryOf) {
     const receipt = read(checked.receipt);
     const cloudFile = path.join(path.dirname(checked.receipt), 'test-report', 'cloud-failure.json');
