@@ -115,7 +115,7 @@ export function plannerRows(root, current = null, limit = 30, scope = null) {
       const slot = launch?.slot || input?.slot;
       const prefix = slot ? `[${slot}] ` : '';
       return [{ticket: prefix + label, acTitle: selected ? prefix + label : input ? title(subject) : '', ac,
-        slot, runFolder: folder, flushRequest: launch?.flush_request,
+        slot, runFolder: folder,
         ...(batchLabel ? {batchLabel: prefix + batchLabel} : {}),
         ...(selected && Number.isSafeInteger(revision) ? {attemptKey: JSON.stringify([ac, revision])} : {}),
         ...(result?.item_revisions ? {attemptKeys: Object.entries(result.item_revisions)

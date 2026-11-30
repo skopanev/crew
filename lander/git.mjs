@@ -46,7 +46,7 @@ export function create(repo, root, run) {
   require([0, 1].includes(hooks.status), 'Cannot read repository hook configuration');
   if (hooks.status === 0) git(checkout, 'config', 'core.hooksPath', hooks.stdout.trim());
   const stat = fs.lstatSync(checkout);
-  return {checkout, dev: stat.dev, ino: stat.ino, target: branch(checkout, repo.targetBranch), cache: {}};
+  return {checkout, dev: stat.dev, ino: stat.ino, target: branch(checkout, repo.targetBranch)};
 }
 export function pin(state, item, index) {
   const data = item.document.data, delivery = data.delivery;
@@ -100,23 +100,13 @@ function prepare(state, repo, attempt, log) {
   return runGate(state, repo, fs.mkdtempSync(path.join(attempt, 'setup-')), log, [repo.preflight]);
 }
 export function check(state, repo, heads, root, premerged = false) {
-  const key = JSON.stringify([state.base, heads.map(item => item.head)]);
-  const cached = state.cache[key];
-  if (cached) {
-    git(state.checkout, 'reset', '--hard', cached.commit);
-    git(state.checkout, 'clean', '-fdx');
-    if ((cached.passed || cached.tolerated) && repo.preflight) {
-      const log = fs.openSync(path.join(cached.attempt, 'output.log'), 'a');
-      try { const setup = prepare(state, repo, cached.attempt, log); if (!setup.passed) return {...cached, ...setup, tolerated: undefined, baseline: undefined}; }
-      finally { fs.closeSync(log); }
-    }
-    return cached;
-  }
   const merged = premerged ? {} : merge(state, heads, repo);
   if (merged.conflict) return {passed: false, ...merged};
   if (merged.infrastructure) return {passed:false, ...merged};
   const commit = git(state.checkout, 'rev-parse', 'HEAD');
-  const attempt = path.join(root, 'checks', String(Object.keys(state.cache).length + 1));
+  const checks = path.join(root, 'checks');
+  fs.mkdirSync(checks, {recursive:true});
+  const attempt = fs.mkdtempSync(path.join(checks, 'check-'));
   fs.mkdirSync(path.join(attempt, 'artifacts'), {recursive: true});
   const log = fs.openSync(path.join(attempt, 'output.log'), 'a');
   let result;
@@ -124,9 +114,7 @@ export function check(state, repo, heads, root, premerged = false) {
     const setup = prepare(state, repo, attempt, log);
     result = setup.passed ? runGate(state, repo, attempt, log, repo.gateCommands) : setup;
   } finally { fs.closeSync(log); }
-  result = {...result, commit, attempt};
-  state.cache[key] = result;
-  return result;
+  return {...result, commit, attempt};
 }
 function branchUnits(heads) {
   const units = new Map();

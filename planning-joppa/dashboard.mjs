@@ -13,7 +13,6 @@ import {queueLabel} from './flow-batch.mjs';
 import {hasSlots} from './slots.mjs';
 import {landingQueue} from './queue-display.mjs';
 import {availableCounts, availabilityLabel} from './availability.mjs';
-import {pendingFlush, consumeFlush} from './flush.mjs';
 import {admissionForItem} from './configured-admission.mjs';
 import {configuredSelection} from './configured-selection.mjs';
 import {avgPace} from '../lane-launcher/avg-pace.mjs';
@@ -90,17 +89,15 @@ export async function main(argv) {
     const width = Math.max(30, process.stdout.columns || 80);
     const rows = plannerRows(root, pool.current, Infinity, {...config, dispatcherId: owner});
     const active = detached ? pool.runs.filter(run => run.active) : [...pool.active.values()];
-    const flushes = config.workflow ? pendingFlush(config, root) : [];
     const showQueue = state.queue !== undefined || state.queueCounts !== undefined;
     const table = renderRunTable(rows.map(row => ({...row, status: row.displayStatus, title: titleCell(row, 60),
       ticket: row.batchLabel || (row.slot ? `[${row.slot}] ${row.ac}` : row.ac)})),
-      paint, (showQueue ? 8 : 7) + Number(flushes.length > 0),
+      paint, (showQueue ? 8 : 7),
       {identityLabel: config.workflow ? 'ITEM' : 'REQ / AC', titleLabel: 'TEXT', statusWidth: Infinity});
     return [config.workflow ? path.basename(path.dirname(config.workflow)).toUpperCase() : 'PLANNING JOPPA',
       `workspace: ${config.workspace} · ${Math.max(pool.size, rows.filter(row => row.active).length)} running · concurrency ${concurrency}` +
         (config.workflow ? ` · ${availabilityLabel(state)}` : '') + ` · ${avgPace(rows)} · last 30 runs`,
       ...(showQueue ? [queueLabel(state.queue, state.occupied, landingQueue(rows, config, active), state.queueComplete, state.queueCounts).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, width)] : []),
-      ...(flushes.length ? [('flush requested: ' + [...new Set(flushes.map(request => request.slot))].join(' · ')).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, width)] : []),
       '─'.repeat(width), ...table,
       ...(state.error ? [String(state.error).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, width)] : []),
       '', closed ? (stopped ? 'Stopped' : 'Completed') : 'Ctrl+C to stop'].join('\n');
@@ -133,7 +130,7 @@ export async function main(argv) {
   });
   try {
     if (automatic) {
-      lock = dispatcherLock(root);
+      lock = await dispatcherLock(root);
       const parse = raw => plannerConfig(configFile, {automatic}, raw);
       reload = configReloader(configFile, parse, plannerIdentity, {config, root, interval, concurrency, tokenFile, digest}, bytes);
     }
@@ -141,7 +138,7 @@ export async function main(argv) {
     draw();
     ticker = setInterval(() => { if (screen) draw(); }, 5000);
     do {
-      let selected, attemptKey = null, inputIndex, slot, flush = null, scope = '--item-id', candidates = [];
+      let selected, attemptKey = null, inputIndex, slot, scope = '--item-id', candidates = [];
       if (automatic) {
         state.error = null;
         const loaded = reload();
@@ -165,7 +162,7 @@ export async function main(argv) {
             selection = null;
             if (loaded.reloaded) state.skipped = undefined;
           }
-          if (pool.size >= concurrency && !(config.workflow && (config.batch?.by || hasSlots(config) || pendingFlush(config, root).length))) {
+          if (pool.size >= concurrency && !(config.workflow && (config.batch?.by || hasSlots(config)))) {
             state.error = loaded.error || null;
             if (once) { draw(); break; }
             await pause(); continue;
@@ -174,7 +171,7 @@ export async function main(argv) {
           else if (config.workflow) {
             // Retry policy affects selection only. Active runs remain excluded.
             selection = new AbortController();
-            const {count, next, candidates: window, filtered, queue, occupied, stats, flush: requested, queueComplete} = await configuredSelection({
+            const {count, next, candidates: window, filtered, queue, occupied, stats, queueComplete} = await configuredSelection({
               config, root, tokenFile, signal: selection.signal, rows, pool, detached, concurrency, attempted, cooldowns});
             state.occupied = occupied;
             state.queueComplete = queueComplete;
@@ -186,7 +183,6 @@ export async function main(argv) {
               ({address: selected, attemptKey} = next);
               inputIndex = next.input;
               slot = next.slot;
-              flush = requested;
               scope = '--item-id';
               attempted.add(attemptKey);
               state.message = notice.trim();
@@ -206,8 +202,7 @@ export async function main(argv) {
         }
         const runArgs = fixed ? args : [...args, scope, selected];
         const env = {...handoff(), ...(inputIndex === undefined ? {} : {PLANNING_JOPPA_INPUT: String(inputIndex)})};
-        const run = await pool.start(ac || item || selected, runArgs, env, attemptKey || JSON.stringify([ac || item || selected, 0]), Boolean(config.workflow), {slot, flush, owner, config});
-        if (flush && run.code !== HANDOFF_CHANGED) consumeFlush(flush);
+        const run = await pool.start(ac || item || selected, runArgs, env, attemptKey || JSON.stringify([ac || item || selected, 0]), Boolean(config.workflow), {slot, owner, config});
         if (once || fixed) {
           const code = await (detached ? Promise.race([run.completion, dashboardStopped]) : run.completion);
           await termination;
@@ -220,8 +215,7 @@ export async function main(argv) {
             attempted.add(candidate.attemptKey);
             const extra = await pool.start(candidate.address, [...args, '--item-id', candidate.address],
               {...handoff(), ...(candidate.input === undefined ? {} : {PLANNING_JOPPA_INPUT: String(candidate.input)})},
-              candidate.attemptKey, true, {slot: candidate.slot, flush: candidate.flush, owner, config});
-            if (candidate.flush && extra.code !== HANDOFF_CHANGED) consumeFlush(candidate.flush);
+              candidate.attemptKey, true, {slot: candidate.slot, owner, config});
             draw();
           }
           continue;
@@ -232,16 +226,14 @@ export async function main(argv) {
     } while (!stopped);
     if (!once && !stopped && (fixed || monitor)) await new Promise(resolve => { wake = resolve; });
   } finally {
-    let stoppedCleanly = false;
     try {
       if (pool.size && !termination) termination = pool.stop('SIGTERM');
       await termination;
-      stoppedCleanly = detached || pool.size === 0;
     } finally {
       clearInterval(ticker);
       process.off('SIGINT', interrupt);
       process.off('SIGTERM', terminate);
-      if (stoppedCleanly && lock && fs.readFileSync(lock, 'utf8') === String(process.pid)) fs.unlinkSync(lock);
+      lock?.();
       screen?.close();
     }
   }
