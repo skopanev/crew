@@ -97,7 +97,8 @@ def related_context(api, config, selected, schema):
         context["references"][name] = [full(value if ":" in value else target + ":" + value) for value in values]
     incoming = spec.get("incoming")
     if incoming:
-        query = {"relations_of": selected["address"], "direction": "incoming", "relation": incoming["relation"]}
+        query = {"relations_of": selected["address"], "direction": "incoming", "relation": incoming["relation"],
+                 "status": ["red", "yellow", "orange", "blue", "green"]}
         for row in pages(api, config["workspace"], query):
             if row["kind"] not in ([incoming["kind"]] if isinstance(incoming["kind"], str) else incoming["kind"]):
                 continue

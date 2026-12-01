@@ -216,7 +216,8 @@ def current_owned(api, workspace, target):
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         owner = marker(target)
     result = {}
-    for page in object_pages(api, workspace, {"parent": "*", "assignee": owner, "fields": ["revision"]}):
+    for page in object_pages(api, workspace, {"parent": "*", "assignee": owner, "fields": ["revision"],
+                                            "status": ["red", "yellow", "orange", "blue", "green"]}):
         for row in page["items"]:
             value = context_reads.object_read(api, workspace, row["address"])
             if value["document"]["present"] and assignee_of(value) == owner:

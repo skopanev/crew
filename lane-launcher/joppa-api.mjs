@@ -74,7 +74,10 @@ const detailRead = args => args.address && !args.address.includes(',') && !args.
 export async function readJoppa(url, tokenFile, tool, arguments_, options = {}) {
   if (!['joppa_objects', 'joppa_tree', 'joppa_help', 'joppa_search'].includes(tool)) throw new Error('Read retry refuses mutations');
   for (let attempt = 0; ; attempt++) {
-    try { return await callJoppa(url, tokenFile, tool, arguments_, options); }
+    try {
+      const result = await callJoppa(url, tokenFile, tool, arguments_, options);
+      return tool === 'joppa_objects' && result.document?.present === false ? {address: result.address, archived: true} : result;
+    }
     catch (error) {
       if (options.signal?.aborted) throw error;
       if (tool === 'joppa_objects' && error.rejected && arguments_.address && !arguments_.address.includes(',') &&
