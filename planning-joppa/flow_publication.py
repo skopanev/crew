@@ -118,7 +118,7 @@ def publish(api, config, target):
     if flow_context.verify(api, config, assignment, claim):
         # The schema changed and the flow continues: the saved inputs name the schema that the publication used.
         write(target / "input.json", assignment)
-        write(target / "joppa-snapshot.json", {"schema": assignment["schema"], "objects": flow_context.objects(assignment)})
+        flow_context.write_snapshot(target, config, assignment)
     output = read(target / config["publication"]["file"])
     outcome = output.get("outcome", {"status": "published"})
     require(isinstance(outcome, dict) and set(outcome) <= {"status", "reason", "reason_code"} and
