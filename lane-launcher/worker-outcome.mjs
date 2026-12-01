@@ -25,11 +25,13 @@ export function cleanupWorkerResources({run, result, child, secrets, folders, an
 
 // A host hook refusal precedes a new claim, so it is not a claim transport failure.
 export function startupFailure(run, error, signal, claimRefused) {
-  const message = run.claim || signal || String(error.code || '').startsWith('PRE_LAUNCH_') ||
-    !run.claimRequest && String(error.code || '').startsWith('DISPATCH_GATE_') ? error.message :
-    claimRefused || error.rejected ? `CLAIM_REFUSED: ${error.message}` :
-      `CLAIM_UNCERTAIN: ${error.message}; check ${run.ticket} in Joppa before retrying`;
-  return {status: 'failed', code: 2, error: message};
+  const code = String(error.code || '');
+  const reasonCode = signal ? 'STARTUP_INTERRUPTED' :
+    code.startsWith('PRE_LAUNCH_') || !run.claimRequest && code.startsWith('DISPATCH_GATE_') ? code :
+      run.claim ? 'LANE_STARTUP_FAILED' : claimRefused || error.rejected ? 'CLAIM_REFUSED' : 'CLAIM_UNCERTAIN';
+  const message = reasonCode === 'CLAIM_UNCERTAIN' ?
+    `${error.message}. Check ${run.ticket} in Joppa before a retry.` : error.message;
+  return {status: 'failed', code: 2, reasonCode, error: message};
 }
 
 export function postLandWarning(dir) {
