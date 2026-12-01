@@ -49,6 +49,7 @@ export async function guardPublications(run, read, ancestor) {
   const object = async (address, allowAbsent = false) => {
     if (!cache.has(address)) cache.set(address, read('joppa_objects', {address}));
     const value = await cache.get(address);
+    if (allowAbsent && value?.archived) return value;
     if (!value || value.address !== address || value.historical !== false || !value.document ||
         !allowAbsent && value.document.present !== true) {
       invalid(`Dependency context is absent or historical: ${address}`);
@@ -72,13 +73,10 @@ export async function guardPublications(run, read, ancestor) {
     for (const link of value.document.links || []) {
       if (link.relation !== 'depends_on' || link.blocking !== true) continue;
       const target = await object(link.target, true);
+      if (target.archived || target.document.present === false) continue;
       if (schema[target.kind]?.role === 'task') {
         if (target.document.present === true && !nodeStageDone(target)) pending(`${target.address} is not completed`);
         const commit = target.document.data.commit;
-        if (!commit && target.document.present === false) {
-          throw Object.assign(new Error(`DEPENDENCY_REPLAN: ${target.address} is archived without a delivered commit`),
-            {code: 'DEPENDENCY_REPLAN', rejected:true});
-        }
         if (!commit) continue;
         const parsed = typeof commit === 'string' && /^(?:(\S+)[ \t]+)?([0-9a-f]{40}(?:[0-9a-f]{24})?)$/.exec(commit);
         if (!parsed) invalid(`Dependency commit is invalid: ${target.address}`);

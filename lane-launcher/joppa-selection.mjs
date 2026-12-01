@@ -14,7 +14,7 @@ export function selectionOrder(config) {
   if (order !== undefined) require((typeof order === 'string' || Array.isArray(order)) && [order].flat().length > 0 &&
     [order].flat().every(item => typeof item === 'string' && /^[A-Za-z_][A-Za-z0-9_.-]{0,127} (asc|desc)$/.test(item.trim())),
   'joppa.order must name server fields with asc or desc');
-  // The selector always asks Joppa for unblocked work. Claim checks handle archived targets without a commit.
+  // The selector asks Joppa for unblocked work.
   require(!Object.hasOwn(joppa, 'blocked'), 'joppa.blocked is not supported: selection always requests blocked:false');
   return {order: order === undefined ? undefined : [order].flat()};
 }

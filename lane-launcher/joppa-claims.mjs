@@ -12,7 +12,6 @@ import {criterionSources} from './source-context.mjs';
 import {filteredTasks, validateTaskFilter} from './task-filter.mjs';
 import {sendClaim} from './claim-retry.mjs';
 import {repairCandidate, validateRepairTask, attachDeliveryRepair} from './repair-delivery.mjs';
-import {failureRequest} from './failure-exit.mjs';
 const require = (condition, message) => { if (!condition) throw Object.assign(new Error(message), {claimValidation:true}); };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -96,7 +95,7 @@ export async function claimTask(run, persist, runId, options = {}) {
         await validateRepairTask(run.config, object, (tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}));
         selected.push(object);
       }
-      const check = dependencyCheck((tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}), {beforeClaim: true});
+      const check = dependencyCheck((tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}));
       for (const object of selected) {
         let parent = object.document.parent;
         const seen = new Set();
@@ -117,16 +116,6 @@ export async function claimTask(run, persist, runId, options = {}) {
       }
       for (const task of tasks) {
         const dependency = await check(task.address);
-        if (dependency.code === 'DEPENDENCY_REPLAN') {
-          if (options.preflight) return {repository: preparedRepository, replan: {task: task.address, blocker: dependency.blocker}};
-          const object = selected.find(node => node.address === task.address);
-          const reason = `DEPENDENCY_REPLAN: ${dependency.blocker} is archived without a delivered commit`;
-          run.dependencyFailureRequest = await failureRequest(run, [object], reason,
-            [{op: 'note', target: task.address, id: `dependency-replan-${object.current_revision}`, text: reason}]);
-          persist();
-          await mutateTasks(run, run.dependencyFailureRequest);
-          throw Object.assign(new Error(reason), {code: dependency.code, rejected: true});
-        }
         require(dependency.ready, `DEPENDENCY_NOT_READY: ${dependency.blocker}`);
       }
       // A covering Task also needs each covered criterion live, unheld and ready before any claim.
