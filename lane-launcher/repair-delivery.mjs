@@ -1,4 +1,5 @@
 // A configured red pending branch keeps its Task and its reviewed scope during integration repair.
+import {readLanderInput} from '../planning-joppa/lander-input.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {contractDigest} from './joppa-common.mjs';
@@ -58,14 +59,14 @@ export function repairEvidence(config, node) {
     need(root.startsWith(source + path.sep), 'the evidence root must be inside the configured read-only source root');
     // The Lander removes the entry of a landed Task while it writes. A folder that goes on the way is skipped.
     const evidenceOf = name => {
-      const artifacts = path.join(root, name, 'artifacts'), inputFile = path.join(artifacts, 'input.json'), stateFile = path.join(artifacts, 'lander.json');
-      if (!fs.existsSync(inputFile) || !fs.existsSync(stateFile)) return null;
+      const artifacts = path.join(root, name, 'artifacts'), stateFile = path.join(artifacts, 'lander.json');
+      if (!fs.existsSync(stateFile)) return null;
       need(fs.realpathSync(artifacts).startsWith(root + path.sep), 'the evidence folder escapes its configured root');
-      if ([inputFile, stateFile].some(file => !fs.lstatSync(file).isFile() || fs.lstatSync(file).isSymbolicLink())) return null;
+      if (!fs.lstatSync(stateFile).isFile()) return null;
       let input, state;
-      try { input = JSON.parse(fs.readFileSync(inputFile, 'utf8')); state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); }
+      try { input = readLanderInput(artifacts)?.assignment; state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); }
       catch { return null; }
-      const original = (input.items || [input.selected]).find(item => item?.address === node.address);
+      const original = (input?.items || [input?.selected]).find(item => item?.address === node.address);
       if (!original || original.document?.data?.delivery?.branch !== delivery.branch ||
           original.document.data.delivery.head !== delivery.head || state.repository !== repo.id || state.target !== delivery.target ||
           !state.failed?.[node.address] || !state.pins?.some(pin => pin.address === node.address && pin.head === delivery.head && pin.branch === delivery.branch)) return null;

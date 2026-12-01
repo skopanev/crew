@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Append completed native run evidence. Lock the output file with lockf or flock.
+import {readLanderInput} from '../planning-joppa/lander-input.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -68,7 +69,7 @@ function lander(folder) {
   const outcomeFile = path.join(folder, 'outcome.json'), outcome = json(outcomeFile);
   if (!outcome) return null;
   const art = path.join(folder, 'artifacts'), result = json(path.join(art, 'result.json'));
-  const input = json(path.join(art, 'input.json')), state = json(path.join(art, 'lander.json'));
+  const input = readLanderInput(art)?.assignment, state = json(path.join(art, 'lander.json'));
   const items = input?.items || (input?.selected ? [input.selected] : []);
   const ended = fs.statSync(outcomeFile).mtimeMs, duration = outcome.duration_s;
   const batch = items.map(item => ({task: item.address, ac: item.document?.parent || null,

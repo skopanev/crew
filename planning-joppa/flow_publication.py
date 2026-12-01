@@ -114,12 +114,16 @@ def operations(config, assignment, claim, value):
 
 
 def publish(api, config, target):
-    assignment, claim = read(target / "input.json"), read(target / "claim.json")
+    assignment, claim = flow_context.read_assignment(target, config), read(target / "claim.json")
     if flow_context.verify(api, config, assignment, claim):
         # The schema changed and the flow continues: the saved inputs name the schema that the publication used.
-        write(target / "input.json", assignment)
+        flow_context.write_assignment(target, config, assignment)
         flow_context.write_snapshot(target, config, assignment)
-    output = read(target / config["publication"]["file"])
+    if flow_context.lander_exchange(config):
+        output = flow_context.read_lander_exchange(target, config).get("output")
+        require(isinstance(output, dict), "Lander exchange has no publication output")
+    else:
+        output = read(target / config["publication"]["file"])
     outcome = output.get("outcome", {"status": "published"})
     require(isinstance(outcome, dict) and set(outcome) <= {"status", "reason", "reason_code"} and
             outcome.get("status") in ("published", "blocked") and
@@ -164,7 +168,7 @@ def fail(api, config, target, reason, refused=None):
                  "claim_released": True, "needs_recovery": False, "release_pending": False,
                  "acceptance_verified": False}
         if refused:
-            assignment = read(target / "input.json")
+            assignment = flow_context.read_assignment(target, config)
             item = next((item for item in members(assignment) if item["address"] == refused), None)
             require(item, "claim refusal lacks its selected object")
             value.update(reason_code="CLAIM_REFUSED", claim_refused=refused,

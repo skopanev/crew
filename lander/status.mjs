@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Read existing Lander evidence. This monitor never claims work or writes run state.
+import {readLanderInput} from '../planning-joppa/lander-input.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -47,7 +48,7 @@ export function landerRows(root, statsFile = null, limit = 30) {
   const names = unique([...folders.map(folder => path.basename(folder)), ...cached.keys()]);
   return names.map(name => {
     const folder = path.join(root, name), art = path.join(folder, 'artifacts'), old = cached.get(name);
-    const input = json(path.join(art, 'input.json')), state = json(path.join(art, 'lander.json'));
+    const input = readLanderInput(art)?.assignment, state = json(path.join(art, 'lander.json'));
     const result = json(path.join(art, 'result.json')), outcome = json(path.join(folder, 'outcome.json'));
     const journal = records(tail(path.join(folder, 'journal.jsonl')));
     let pid;

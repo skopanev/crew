@@ -1,5 +1,5 @@
 """Read only the objects and reference fields named by a flow config."""
-from common import write, require
+from common import read, require, write
 from context_reads import object_read
 import flow_batch
 from flow_admission import admitted_rows
@@ -327,6 +327,41 @@ def saves_context_files(config):
     # A Lander repository run has no agent that reads context files.
     return not (config.get("repositories") and config.get("vars", {}).get("WORKTREE_ROOT")
                 and not config.get("context"))
+
+
+
+def lander_exchange(config):
+    if not config.get("vars", {}).get("LANDER_FLOW_HOST"):
+        return False
+    require(not saves_context_files(config) and config["publication"]["file"] == "exchange.json",
+            "The Lander host needs exchange.json and no agent context")
+    return True
+
+
+def read_lander_exchange(target, config):
+    value = read(target / "exchange.json")
+    require(isinstance(value, dict) and value.get("kind") == "lander_batch" and value.get("version") == 1,
+            "Invalid Lander exchange")
+    assignment = value.get("assignment")
+    require(isinstance(assignment, dict) and assignment.get("workspace") == config["workspace"] and
+            isinstance(assignment.get("selected"), dict), "Invalid Lander assignment")
+    require("skip_reason" in assignment or isinstance(assignment.get("schema"), dict) and
+            ("items" not in assignment or isinstance(assignment["items"], list) and assignment["items"]),
+            "Invalid Lander batch")
+    return value
+
+
+def read_assignment(target, config):
+    return read_lander_exchange(target, config)["assignment"] if lander_exchange(config) else read(target / "input.json")
+
+
+def write_assignment(target, config, assignment):
+    if not lander_exchange(config):
+        write(target / "input.json", assignment)
+        return
+    file = target / "exchange.json"
+    value = read_lander_exchange(target, config) if file.is_file() else {"kind": "lander_batch", "version": 1}
+    write(file, {**value, "assignment": assignment})
 
 
 def write_snapshot(target, config, assignment):

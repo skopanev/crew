@@ -60,7 +60,7 @@ def prepare():
     if assignment.get("skip_reason"):
         if config.get("slot"):
             assignment["slot"] = config["slot"]
-        write(target / "input.json", assignment)
+        flow_context.write_assignment(target, config, assignment)
         write(target / "result.json", {"status": "skipped", "reason_code": "ADMISSION_SKIP",
               "reason": assignment["skip_reason"], "selected_revision": selected["current_revision"]})
         signal("SKIPPED", assignment["skip_reason"])
@@ -69,7 +69,7 @@ def prepare():
     for role in (config.get("context") or {}).get("roles", {}):
         require(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", role), "invalid context role key")
         contracts[role] = load_contract(role, config["workspace"])
-    write(target / "input.json", assignment)
+    flow_context.write_assignment(target, config, assignment)
     flow_context.write_snapshot(target, config, assignment)
     items = members(assignment)
     batch = flow_batch.settings(config)
@@ -83,12 +83,12 @@ def prepare():
         flow_context.write_snapshot(target, config, assignment)
     assignment["claim_revision"] = claims.claimed_revisions(claim)[selected["address"]]
     assignment["claim_revisions"] = claims.claimed_revisions(claim)
-    write(target / "input.json", assignment)
+    flow_context.write_assignment(target, config, assignment)
     for role, contract in contracts.items():
         emit(role + "_contract", contract["content"])
     if flow_context.saves_context_files(config):
         write(target / "contracts.json", contracts)
-    # File-based flows read input.json and do not need an assignment in the environment.
+    # File-based flows do not need an assignment in the environment.
     if inline == "true":
         emit("assignment", assignment)
     signal("PREPARED", "Selected object, configured context and execution claim are ready")
@@ -117,8 +117,8 @@ def failure(reason=None):
     signal("BLOCKED", reason)
 
 
-def main():
-    command = sys.argv[1]
+def main(command=None):
+    command = command or sys.argv[1]
     if command == "prepare" and os.environ.get("FLOW_ASSIGNMENT_INLINE", "true") not in ("true", "false"):
         print("planning-joppa/flow/prepare: FLOW_ASSIGNMENT_INLINE must be true or false", file=sys.stderr)
         return 1
@@ -138,10 +138,10 @@ def main():
             prepare_critic()
         elif command == "verify":
             config = settings()
-            assignment = read(artifacts() / "input.json")
+            assignment = flow_context.read_assignment(artifacts(), config)
             if flow_context.verify(client(config), config, assignment, read(artifacts() / "claim.json")):
                 # The schema changed and the flow continues: the later stages read the schema that the verify accepted.
-                write(artifacts() / "input.json", assignment)
+                flow_context.write_assignment(artifacts(), config, assignment)
                 flow_context.write_snapshot(artifacts(), config, assignment)
             signal("VERIFIED", "Claimed inputs remain current")
         elif command == "fail":

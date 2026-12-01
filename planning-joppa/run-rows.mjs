@@ -1,4 +1,5 @@
 // Planner run rows read from existing run folders. No history store.
+import {readLanderInput} from './lander-input.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {tail} from './run-files.mjs';
@@ -38,7 +39,7 @@ export function plannerRows(root, current = null, limit = 30, scope = null) {
       if (scope?.dispatcherId && launch?.dispatcherId && scope.dispatcherId !== launch.dispatcherId) return [];
       const recordFolder = launch?.medullaRun || folder;
       const artifacts = path.join(recordFolder, 'artifacts');
-      const input = readJson(path.join(artifacts, 'input.json'));
+      const input = readLanderInput(artifacts)?.assignment;
       const result = readJson(path.join(artifacts, 'result.json'));
       const landing = landingPace(input, readJson(path.join(artifacts, 'lander.json')), result);
       let vars = '';

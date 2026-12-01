@@ -1,4 +1,5 @@
 // Count captured active units from existing run inputs and their frozen config.
+import {readLanderInput} from './lander-input.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {normalizeSlots} from './slots.mjs';
@@ -17,7 +18,7 @@ export function landingQueue(rows, config, active = []) {
     let label = row.slot || null;
     try {
       const launch = read(path.join(row.runFolder, 'launch.json'));
-      const input = read(path.join(launch?.medullaRun || row.runFolder, 'artifacts/input.json'));
+      const input = readLanderInput(path.join(launch?.medullaRun || row.runFolder, 'artifacts'))?.assignment;
       const raw = read(path.join(row.runFolder, 'config.json')) ||
         (!launch && active.some(run => folder(run) === row.runFolder) ? config : null);
       if (!raw || !input) { units.push([label, null]); continue; }
