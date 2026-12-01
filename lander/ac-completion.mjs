@@ -1,17 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {createHash} from 'node:crypto';
 import {passingTests} from '../tasker/completion.mjs';
 import {doneTaskStage, nodeAssignee, nodePages, saveNode} from '../lane-launcher/joppa-nodes.mjs';
-import {api, batchRequest, mutateTasks, contractDigest} from '../lane-launcher/joppa-common.mjs';
+import {api, batchRequest, mutateTasks} from '../lane-launcher/joppa-common.mjs';
 import {readDetails} from '../lane-launcher/joppa-api.mjs';
 
 const need = (ok, message) => { if (!ok) throw new Error(message); };
 const data = node => node?.document?.data ?? {};
 const present = node => node.historical === false && node.document?.present === true;
 const tone = node => node.status?.tone ?? node.status;
-const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const text = value => typeof value === 'string' && Boolean(value.trim());
 const parents = (node, relation) => relation === 'parent' ? [node.document?.parent].filter(Boolean)
   : (node.relations?.[relation]?.edges ?? []).map(edge => edge.to);
@@ -38,7 +36,7 @@ export function completionPolicy(config, schema) {
   return policy;
 }
 
-async function inspect(config, policy, address, landed, read, many) {
+async function inspect(config, policy, address, read, many) {
   const ac = await read('joppa_objects', {address});
   if (!present(ac) || ac.kind !== policy.kind || nodeAssignee(ac)) return {ac, ready: false, reason: 'AC unavailable or assigned'};
   const sourceFields = Object.entries(config._completionTypes[ac.kind]?.references ?? {})
@@ -58,13 +56,9 @@ async function inspect(config, policy, address, landed, read, many) {
     parents(node, policy.relation).includes(address)), 'AC children changed while reading');
   const children = listed.filter(present);
   const tasks = children.filter(node => policy.task_kinds.includes(node.kind));
-  const current = await many(landed.map(node => node.address));
   const taskDone = node => policy.task_kinds.includes(node.kind) && !nodeAssignee(node) &&
     data(node).stage === doneTaskStage(config, {types: config._completionTypes}, node);
-  const ready = tone(ac) === 'green' && tasks.every(taskDone) && current.length === landed.length &&
-    current.every(node => taskDone(node) && parents(node, policy.relation).includes(address) &&
-      landed.some(original => original.address === node.address && data(original).commit === data(node).commit &&
-        contractDigest(original) === contractDigest(node))) &&
+  const ready = tone(ac) === 'green' && tasks.every(taskDone) &&
     passingTests({schema: {types: config._completionTypes}}, children);
   return {ac, children, ready, reason: ready ? 'Current Tasks and Tests satisfy completion' : 'A Task or Test is not complete'};
 }
@@ -79,26 +73,16 @@ export async function completeACs(config, input, state, result, {read, many, wri
   config = {...config, _completionTypes: schema.types};
   const accepted = new Set((state.accepted ?? []).map(item => item.address));
   const items = (input.items ?? [input.selected]).filter(item => item && accepted.has(item.address));
-  const current = await many(items.map(item => item.address)), groups = new Map();
-  for (const item of current) {
-    const original = items.find(node => node.address === item.address);
-    if (data(item).stage !== doneTaskStage(config, schema, item) || nodeAssignee(item) ||
-      data(item).commit !== data(original).commit || contractDigest(item) !== contractDigest(original) ||
-      hash(parents(item, policy.relation)) !== hash(parents(original, policy.relation))) continue;
-    for (const address of parents(item, policy.relation)) {
-      if (!address.startsWith(policy.kind + ':')) continue;
-      if (!groups.has(address)) groups.set(address, []);
-      groups.get(address).push(item);
-    }
-  }
+  const groups = new Set(items.flatMap(item => parents(item, policy.relation))
+    .filter(address => address.startsWith(policy.kind + ':')));
   const priorOutcomes = new Map((state.ac_completion ?? []).flatMap(attempt => attempt.outcomes ?? [])
     .filter(item => item.address).map(item => [item.address, item]));
   for (const [address, previous] of priorOutcomes) if (previous.request &&
-    ['unresolved', 'deferred'].includes(previous.status)) groups.set(address, previous.landed ?? groups.get(address) ?? []);
+    ['unresolved', 'deferred'].includes(previous.status)) groups.add(address);
   const revisions = new Map(unassigned.map(ac => [ac.address, ac.revision]));
-  for (const address of revisions.keys()) if (!groups.has(address)) groups.set(address, []);
+  for (const address of revisions.keys()) groups.add(address);
   const outcomes = [];
-  for (const [address, landed] of groups) {
+  for (const address of groups) {
     const latest = priorOutcomes.get(address);
     const prior = latest?.request && ['unresolved', 'deferred'].includes(latest.status) ? latest : null;
     const outcome = prior ? structuredClone(prior) : {address, status: 'deferred'};
@@ -119,7 +103,7 @@ export async function completeACs(config, input, state, result, {read, many, wri
         await write(outcome.rollback);
         Object.assign(outcome, {status: 'reopened', needs_recovery: false}); continue;
       }
-      const before = outcome.request ? null : await inspect(config, policy, address, landed, read, many);
+      const before = outcome.request ? null : await inspect(config, policy, address, read, many);
       if (before && revisions.has(address) && (!Number.isSafeInteger(revisions.get(address)) ||
           before.ac.current_revision !== revisions.get(address))) {
         Object.assign(outcome, {status:'waiting', reason:'AC changed after the completion scan'}); continue;
@@ -132,12 +116,12 @@ export async function completeACs(config, input, state, result, {read, many, wri
         id: node.address.slice(node.address.indexOf(':') + 1), revision: node.current_revision, reason}));
       if (!outcome.request) outcome.request = batchRequest({workspace: config.workspace},
         [...guards, saveNode(before.ac, {stage: policy.done_stage}, reason)]);
-      Object.assign(outcome, {landed, previous_stage: outcome.previous_stage ?? data(before?.ac).stage,
+      Object.assign(outcome, {previous_stage: outcome.previous_stage ?? data(before?.ac).stage,
         status: 'unresolved', needs_recovery: true}); persist(outcomes);
       const reply = await write(outcome.request);
       revision = reply.results.at(-1).object.revision;
       outcome.revision = revision; persist(outcomes);
-      const after = await inspect(config, policy, address, landed, read, many);
+      const after = await inspect(config, policy, address, read, many);
       if (after.ac.current_revision !== revision || data(after.ac).stage !== policy.done_stage) {
         Object.assign(outcome, {status: 'owner_changed', needs_recovery: false,
           reason: 'AC changed after completion; preserve the current owner update'}); continue;

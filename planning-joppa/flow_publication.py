@@ -134,15 +134,6 @@ def publish(api, config, target):
     value = {**outcome, "selected_revision": revisions[assignment["selected"]["address"]],
              "item_revisions": revisions, "claim_released": True, "acceptance_verified": False}
     write(target / "result.json", value)
-    if assignment.get("items") or any(row["command"]["op"] == "archive_object" for row in batch):
-        # The confirmed transaction is durable before optional reads of final node revisions.
-        try:
-            revisions = {address: object_read(api, config["workspace"], address, allow_archived=True)["current_revision"]
-                         for address in revisions}
-            write(target / "result.json", {**value, "item_revisions": revisions,
-                  "selected_revision": revisions[assignment["selected"]["address"]]})
-        except Exception as error:
-            print("flow publication confirmed; final revision read failed: " + str(error))
 
 
 def saved_revision(result, command, index=0):
