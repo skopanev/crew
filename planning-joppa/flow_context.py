@@ -1,5 +1,5 @@
 """Read only the objects and reference fields named by a flow config."""
-from common import require
+from common import write, require
 from context_reads import object_read
 import flow_batch
 from flow_admission import admitted_rows
@@ -321,6 +321,17 @@ def load(api, config, address):
         require(flow_batch.ready(batch, items, config.get("urgent_tag")), "batch waits for its configured minimum or age")
         assignment["items"] = items
     return assignment
+
+
+def saves_context_files(config):
+    # A Lander repository run has no agent that reads context files.
+    return not (config.get("repositories") and config.get("vars", {}).get("WORKTREE_ROOT")
+                and not config.get("context"))
+
+
+def write_snapshot(target, config, assignment):
+    if saves_context_files(config):
+        write(target / "joppa-snapshot.json", {"schema": assignment["schema"], "objects": objects(assignment)})
 
 
 def objects(assignment):

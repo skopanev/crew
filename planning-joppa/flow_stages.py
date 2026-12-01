@@ -70,24 +70,24 @@ def prepare():
         require(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", role), "invalid context role key")
         contracts[role] = load_contract(role, config["workspace"])
     write(target / "input.json", assignment)
-    write(target / "joppa-snapshot.json", {"schema": assignment["schema"],
-          "objects": flow_context.objects(assignment)})
+    flow_context.write_snapshot(target, config, assignment)
     items = members(assignment)
     batch = flow_batch.settings(config)
     require(not batch or flow_batch.ready(batch, items, config.get("urgent_tag")), "batch waits for its configured minimum, age or idle producer")
     claim = claims.acquire(api, config, target, items)
     if config.get("related"):
         assignment["context"] = flow_context.related_context(api, config, selected, assignment["schema"])
-        write(target / "joppa-snapshot.json", {"schema": assignment["schema"], "objects": flow_context.objects(assignment)})
+        flow_context.write_snapshot(target, config, assignment)
     if flow_context.verify(api, config, assignment, claim):
         # The schema changed and the flow continues: the saved snapshot names the schema that the flow uses from here.
-        write(target / "joppa-snapshot.json", {"schema": assignment["schema"], "objects": flow_context.objects(assignment)})
+        flow_context.write_snapshot(target, config, assignment)
     assignment["claim_revision"] = claims.claimed_revisions(claim)[selected["address"]]
     assignment["claim_revisions"] = claims.claimed_revisions(claim)
     write(target / "input.json", assignment)
     for role, contract in contracts.items():
         emit(role + "_contract", contract["content"])
-    write(target / "contracts.json", contracts)
+    if flow_context.saves_context_files(config):
+        write(target / "contracts.json", contracts)
     # File-based flows read input.json and do not need an assignment in the environment.
     if inline == "true":
         emit("assignment", assignment)
@@ -142,7 +142,7 @@ def main():
             if flow_context.verify(client(config), config, assignment, read(artifacts() / "claim.json")):
                 # The schema changed and the flow continues: the later stages read the schema that the verify accepted.
                 write(artifacts() / "input.json", assignment)
-                write(artifacts() / "joppa-snapshot.json", {"schema": assignment["schema"], "objects": flow_context.objects(assignment)})
+                flow_context.write_snapshot(artifacts(), config, assignment)
             signal("VERIFIED", "Claimed inputs remain current")
         elif command == "fail":
             failure()
