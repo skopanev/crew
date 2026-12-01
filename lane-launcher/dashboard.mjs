@@ -192,7 +192,7 @@ export function createDashboard(config, paint) {
     const header = `DOLBER ${config.id} · Running lanes `;
     const output = [header + paint(active >= config.limit ? 'yellow' : 'available', `${active} of ${config.limit}`) + ` · ${availabilityLabel(state)} · ${avgPace(dolberPaceRows(runs))}`,
       clip(`workspace: ${config.workspace} · repositories: ${config.repositories.map(repo => repo.id).join(', ')}`, width),
-      counts ? clip(`Tasks: ${counts.ready} ready` +
+      counts ? clip(`Tasks: ${counts.ready} available` +
         (issues.length ? ` · ${issues.length} DEPENDENCY_STALE_PIN` : ''), width) : 'Tasks: not checked',
       ...(state.progress ? [clip(state.progress, width)] : []), '─'.repeat(width)];
     const footer = state.error ? wrap(state.error, width).map(line => paint('red', line)) : [];
