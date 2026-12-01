@@ -11,8 +11,9 @@ from joppa_reads import node_stage
 
 
 def object_read(api, workspace, address, allow_archived=False):
-    result = api.call("joppa_objects", {"workspace": workspace, "address": address})
-    result = complete_object(api.call, {"workspace": workspace, "address": address}, result)
+    args = {"workspace": workspace, "address": address, **({"all_versions": True} if allow_archived else {})}
+    result = api.call("joppa_objects", args)
+    result = complete_object(api.call, args, result)
     present = result.get("document", {}).get("present")
     require(present is True or allow_archived and present is False, f"object is absent: {address}")
     require(result.get("historical") is False, f"current object required: {address}")

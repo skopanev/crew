@@ -46,7 +46,7 @@ export const released = object => current(object) && !nodeAssignee(object);
 // Acceptance context is live when it is current and not held by a planner.
 export const contextLive = object => current(object) && !nodeAssignee(object);
 const kindOf = object => object.address.slice(0, object.address.indexOf(':'));
-const read = (run, address) => api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address});
+const read = (run, address) => api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address, all_versions: true});
 
 // Release saves remove only data.assignee at the read revision. Joppa must then show every Task unassigned.
 export async function releaseTasks(run, persist, objects, reason, code) {

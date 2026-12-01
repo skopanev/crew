@@ -50,7 +50,7 @@ export async function inspect(input, read, runs, stages, holds, tasks, detail = 
     const currentTasks = [];
     for (const task of tasks(run)) {
       require(task.address, 'Held lane lacks a Task address');
-      const current = await read('joppa_objects', {address: task.address});
+      const current = await read('joppa_objects', {address: task.address, all_versions: true});
       require(current.address === task.address && current.historical === false, 'Current lane Task evidence is required');
       currentTasks.push(current);
     }
@@ -99,7 +99,7 @@ async function main() {
       if (!runTasks(run).some(task => task.address === selected.address)) continue;
       const tasks = [];
       for (const task of runTasks(run)) {
-        const current = await read('joppa_objects', {address: task.address});
+        const current = await read('joppa_objects', {address: task.address, all_versions: true});
         require(current?.address === task.address && current.historical === false, 'Current lane Task evidence is required');
         tasks.push(current);
       }

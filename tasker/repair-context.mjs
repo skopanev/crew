@@ -93,7 +93,7 @@ async function main() {
     const engine = path.dirname(path.dirname(process.env.CREW_FLOW_STAGES));
     const {readJoppa} = await import(pathToFileURL(path.join(engine,'lane-launcher/joppa-api.mjs')).href);
     return readJoppa(config.url,config.token_file,'joppa_objects',
-      {workspace:input.workspace,address,...(revision ? {revision} : {})},{mcpCommand:config.mcp_command});
+      {workspace:input.workspace,address,all_versions:true,...(revision ? {revision} : {})},{mcpCommand:config.mcp_command});
   };
   if (mode === 'rejected-count') {
     const config = process.env.PLANNING_JOPPA_CONFIG ? JSON.parse(fs.readFileSync(process.env.PLANNING_JOPPA_CONFIG)) : null;

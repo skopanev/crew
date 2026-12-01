@@ -48,6 +48,7 @@ export async function failTask(run, stateFile, result, artifacts, {claims, objec
   }
   require(!result.cleanupError && (!run.launchPgid || writerGone(run, checkoutPath(run))),
     'A lane process or container can still write; failure outcome requires inspection');
+  objects = objects.filter(object => object.document?.present !== false);
   require(objects.every(object => owned(object) || !nodeAssignee(object)), 'Task holder changed; package outcome not written');
   result.blocked = true;
   let failure = preexisting ? 'The worktree already exists. Inspect it before a retry.' :
@@ -77,34 +78,36 @@ export async function failTask(run, stateFile, result, artifacts, {claims, objec
   const runId = path.basename(path.dirname(stateFile));
   const code = preexisting ? 'WORKTREE_PREEXISTED' : reasonCode(completionEvent(run, result, artifacts));
   // Record a clean retained checkout once its writer is gone. A later claim of this Task may reuse it.
-  if (!preexisting && claims.length === 1 && !run.blockRequest && run.retained === undefined) {
+  if (!preexisting && objects.length && claims.length === 1 && !run.blockRequest && run.retained === undefined) {
     run.retained = recordRetained(run, artifacts);
     persist();
   }
   const stage = run.config.FAILED_TASK_STAGE;
   require(text(stage) && stage === stage.trim(), 'FAILED_TASK_STAGE is required before a failed Task can be released');
-  const split = run.blockRequest ? '' : splitText(run, artifacts);
-  run.blockRequest ||= await failureRequest(run, objects, `${code}: ${(failure || 'Lane failed').trim()}`, objects.flatMap(object => [
+  const split = run.blockRequest || !objects.length ? '' : splitText(run, artifacts);
+  if (!run.blockRequest && objects.length) run.blockRequest = await failureRequest(run, objects, `${code}: ${(failure || 'Lane failed').trim()}`, objects.flatMap(object => [
     {op: 'note', target: object.address, id: randomUUID(), reply_to: null,
       text: `CREW_FAILURE\nTask: ${object.address}\nRun: ${runId}\nReason: ${code}\n${run.retained ? retainedLine(run.retained) + '\n' : ''}${(failure || 'Lane failed').trim()}`},
     ...(panelReference ? [{op: 'note', target: object.address, id: `crew-panel-${runId}`,
       reply_to: null, text: JSON.stringify(panelReference)}] : []),
     ...(split ? [{op: 'note', target: object.address, id: `crew-split-${runId}`, reply_to: null, text: split}] : [])]));
   persist();
-  await mutateTasks(run, run.blockRequest);
+  if (run.blockRequest) await mutateTasks(run, run.blockRequest);
   result.tasks = [];
   for (const claim of claims) {
-    const requested = op => run.blockRequest.operations.find(({command}) => command.op === op &&
+    const operations = run.blockRequest?.operations ?? [];
+    const requested = op => operations.find(({command}) => command.op === op &&
       (command.target ?? `${command.kind}:${command.id}`) === claim.address)?.command;
     const expectedStage = requested('save_object')?.data?.stage;
-    const archived = Boolean(requested('archive_object'));
-    const notes = run.blockRequest.operations.map(row => row.command)
+    const untouched = !requested('archive_object') && !requested('save_object');
+    const archived = untouched || Boolean(requested('archive_object'));
+    const notes = operations.map(row => row.command)
       .filter(command => command.op === 'note' && command.target === claim.address);
-    const confirmed = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: claim.address});
+    const confirmed = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: claim.address, all_versions: true});
     require(confirmed.address === claim.address && confirmed.historical === false &&
-      confirmed.document?.present === !archived && !nodeAssignee(confirmed) &&
+      confirmed.document?.present === !archived && (untouched || !nodeAssignee(confirmed)) &&
       (archived || expectedStage === stage && nodeStage(confirmed) === stage) &&
-      notes.length > 0 && notes.every(note => {
+      (untouched || notes.length > 0) && notes.every(note => {
         const comment = confirmed.annotations?.comments?.[note.id];
         return comment && comment.withdrawn !== true && comment.actor === run.joppaWorker.actor && comment.text === note.text;
       }),

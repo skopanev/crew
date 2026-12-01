@@ -47,7 +47,7 @@ export async function guardPublications(run, read, ancestor) {
   const cache = new Map(), visited = new Set();
   let needsReader = false;
   const object = async (address, allowAbsent = false) => {
-    if (!cache.has(address)) cache.set(address, read('joppa_objects', {address}));
+    if (!cache.has(address)) cache.set(address, read('joppa_objects', {address, all_versions: true}));
     const value = await cache.get(address);
     if (!value || value.address !== address || value.historical !== false || !value.document ||
         !allowAbsent && value.document.present !== true) {

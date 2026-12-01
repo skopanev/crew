@@ -45,7 +45,7 @@ export function dependencyCheck(read, {beforeClaim = false} = {}) {
   const objects = new Map();
   let workspaceKey, schema;
   const object = async address => {
-    if (!objects.has(address)) objects.set(address, read('joppa_objects', {address}));
+    if (!objects.has(address)) objects.set(address, read('joppa_objects', {address, all_versions: true}));
     const value = await objects.get(address);
     if (value?.address !== address || !value.document || value.historical !== false ||
         !Number.isSafeInteger(value.current_revision)) throw invalid('Dependency read did not return a current object');

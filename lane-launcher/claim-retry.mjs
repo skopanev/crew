@@ -18,7 +18,7 @@ async function noOwnedTasks(run, options) {
     for (const {command} of run.claimRequest.operations) {
       const address = `${command.kind}:${command.id}`;
       const object = await api(run.config, run.joppaWorker, 'joppa_objects',
-        {workspace: run.claimRequest.workspace, address}, options);
+        {workspace: run.claimRequest.workspace, address, all_versions: true}, options);
       if (object?.address !== address || object.historical !== false || !object.document ||
           !Number.isSafeInteger(object.current_revision) || object.current_revision <= command.revision ||
           nodeAssignee(object) === command.data.assignee) return false;

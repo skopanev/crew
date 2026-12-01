@@ -9,7 +9,7 @@ export function contextAdmission(config) {
   const profiles = (config.inputs || [{}]).map(profile => ({...config, ...profile, inputs: undefined}));
   const objects = new Map(), holders = new Map(), incoming = new Map();
   const full = async (address, read) => {
-    if (!objects.has(address)) objects.set(address, read('joppa_objects', {address}));
+    if (!objects.has(address)) objects.set(address, read('joppa_objects', {address, all_versions: true}));
     const item = await objects.get(address);
     require(item?.address === address && item.historical === false && item.document &&
       Number.isSafeInteger(item.current_revision), 'object read is not current');

@@ -32,9 +32,10 @@ export async function finishTask(run, stateFile, result, artifacts) {
     const dependencies = validate && dependencyCheck((tool, args) =>
       api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}));
     for (const claim of claims) {
-      const object = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: claim.address});
+      const object = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: claim.address, all_versions: true});
       require(object.address === claim.address, 'Joppa returned a different Task for completion');
-      require(owned(object) || allowReleased && !run.completionRequest && !run.blockRequest && unclaimed(object),
+      require(owned(object) || allowReleased && !run.completionRequest && !run.blockRequest &&
+        (unclaimed(object) || object.document?.present === false),
         'Task holder changed; package outcome not written');
       if (validate) {
         verifyRemoteDependencies(object);
@@ -51,14 +52,14 @@ export async function finishTask(run, stateFile, result, artifacts) {
       api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}));
     for (const context of new Map(claims.filter(claim => claim.parent).map(claim => [claim.parent.address, claim.parent])).values()) {
       const parent = await api(run.config, run.joppaWorker, 'joppa_objects',
-        {workspace: run.workspace, address: context.address});
+        {workspace: run.workspace, address: context.address, all_versions: true});
       verifyRemoteDependencies(parent);
       require(parent.address === context.address && contextLive(parent) && (await dependencies(context.address)).ready,
         'Task parent context needs review; completion refused');
       require(sameContract(parent, context, run.claim), 'Task parent context changed during execution; package completion refused');
     }
     for (const context of run.claim.contexts || []) {
-      const parent = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: context.address});
+      const parent = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: context.address, all_versions: true});
       verifyRemoteDependencies(parent);
       require(parent.address === context.address && contextLive(parent) &&
         (await dependencies(context.address)).ready &&
@@ -144,7 +145,7 @@ export async function finishTask(run, stateFile, result, artifacts) {
     result.tasks = [];
     for (const [index, claim] of claims.entries()) {
       const sent = operations[index * 2].command.data;
-      const confirmed = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: claim.address});
+      const confirmed = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: claim.address, all_versions: true});
       require(confirmed?.address === claim.address && confirmed.historical === false &&
         Number.isSafeInteger(confirmed.current_revision) && confirmed.current_revision > savedRevisions[index] &&
         confirmed.document?.present === false && confirmed.document.data?.commit === sha && !confirmed.document.data.assignee &&

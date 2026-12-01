@@ -12,10 +12,10 @@ export async function boundNodes({run, call, report}) {
   const schema = (await read('joppa_tree', {}))?.schema || {};
   if (!Object.values(schema.types || {}).some(type => type.role === 'task')) return [];
   const pairs = new Map();
-  for await (const page of taskPages(read, {parent: run.requirement, status: NODE_TONES}, ['data.test_bindings'])) {
+  for await (const page of taskPages(read, {parent: run.requirement, status: NODE_TONES, all_versions: true}, ['data.test_bindings'])) {
     for (const item of page.items) {
       if (item.present !== false || !item['data.commit'] || !Array.isArray(item['data.test_bindings'])) continue;
-      const task = await read('joppa_objects', {address: item.address});
+      const task = await read('joppa_objects', {address: item.address, all_versions: true});
       if (taskRepository(task, schema.types, run.repository.id, run.config) !== run.repository.id) continue;
       for (const row of task.document.data.test_bindings || []) pairs.set(JSON.stringify([row.ac, row.test]), row);
     }

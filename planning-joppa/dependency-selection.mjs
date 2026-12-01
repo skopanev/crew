@@ -11,7 +11,7 @@ export function dependencySelection(read) {
   };
   return async address => {
     const schema = (await current('joppa_tree', {}))?.schema;
-    const selected = await current('joppa_objects', {address});
+    const selected = await current('joppa_objects', {address, all_versions: true});
     if (selected?.address !== address || selected.historical !== false ||
         !Number.isSafeInteger(selected.current_revision) || !selected.document) {
       throw new Error('Dependency selection needs a current full object');
