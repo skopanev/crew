@@ -41,6 +41,12 @@ export function completionPolicy(config, schema) {
 async function inspect(config, policy, address, landed, read, many) {
   const ac = await read('joppa_objects', {address});
   if (!present(ac) || ac.kind !== policy.kind || nodeAssignee(ac)) return {ac, ready: false, reason: 'AC unavailable or assigned'};
+  const sourceFields = Object.entries(config._completionTypes[ac.kind]?.references ?? {})
+    .filter(([, reference]) => config._completionTypes[reference.target]?.source === true);
+  if (sourceFields.some(([field, reference]) => reference.multiple
+    ? !Array.isArray(data(ac)[field]) || data(ac)[field].length === 0 : !data(ac)[field])) {
+    return {ac, ready: false, reason: 'The AC has no linked Source'};
+  }
   const query = policy.relation === 'parent' ? {parent: address, depth: 1}
     : {relations_of: address, direction: 'incoming', relation: policy.relation};
   const rows = [];

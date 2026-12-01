@@ -211,6 +211,8 @@ Configure the native type names, the Task relation and the terminal stages:
 Include the criterion kind in `publication.update_kinds` and permit `save_object`.
 Use `parent` for containment, or a configured native relation from each Task and Test to its criterion.
 Lander checks the current children after confirmed Task publication. Every live Task must be done and unassigned.
+Each AC reference to a native Source type needs a linked Source, even when the schema makes that reference optional.
+Tasker applies the same check before it plans work or completes the AC. An AC without Sources stays at its current stage.
 Every current Test must have a passing result and a full tested commit. The server criterion tone must be green.
 Archived landed Tasks remain archived. Lander preserves Test results and human acceptance.
 An atomic batch checks live child revisions with empty saves before the criterion stage save.

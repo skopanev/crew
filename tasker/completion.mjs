@@ -23,6 +23,13 @@ export function decision(input, ac, children, held, stages) {
 export async function inspect(input, read, runs, stages, holds, tasks, detail = {}) {
   const ac = await read('joppa_objects', {address: input.selected.address});
   require(ac.address === input.selected.address && ac.historical === false && present(ac), 'Current AC evidence is required');
+  const sourceFields = Object.entries(input.schema.types[ac.kind]?.references ?? {})
+    .filter(([, reference]) => input.schema.types[reference.target]?.source === true);
+  if (sourceFields.some(([field, reference]) => reference.multiple
+    ? !Array.isArray(data(ac)[field]) || data(ac)[field].length === 0 : !data(ac)[field])) {
+    detail.reason_code = 'AC_SOURCES'; detail.reason = 'The AC has no linked Source';
+    return 'WAIT';
+  }
   const kinds = Object.keys(input.schema.types).filter(kind => ['test', 'task'].includes(input.schema.types[kind].role));
   const children = [], seen = new Set(); let cursor;
   do {
