@@ -35,6 +35,7 @@ export async function captureRepair(input, read) {
   for (const link of task.document.links ?? []) {
     if (link.relation !== 'depends_on' || link.blocking !== true || link.workspace !== undefined) continue;
     const target = await read(link.target);
+    if (target?.archived) continue;
     if (target?.address !== link.target || target.historical === true || typeof target.document?.present !== 'boolean') {
       throw new Error('The dependency read returned absent or historical context: ' + link.target);
     }

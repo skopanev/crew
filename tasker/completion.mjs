@@ -51,6 +51,7 @@ export async function inspect(input, read, runs, stages, holds, tasks, detail = 
     for (const task of tasks(run)) {
       require(task.address, 'Held lane lacks a Task address');
       const current = await read('joppa_objects', {address: task.address});
+      if (current.archived) continue;
       require(current.address === task.address && current.historical === false, 'Current lane Task evidence is required');
       currentTasks.push(current);
     }
@@ -80,7 +81,7 @@ async function main() {
     console.log(`<signal:BLOCKED>${reason}</signal:BLOCKED>`);
   };
   const code = fs.existsSync(output) ? JSON.parse(fs.readFileSync(output)).outcome?.reason_code : null;
-  if (mode === 'verify' && !['AC_DONE', 'TASK_TEST_METADATA', 'DEPENDENCY_REPLAN'].includes(code)) return;
+  if (mode === 'verify' && !['AC_DONE', 'TASK_TEST_METADATA'].includes(code)) return;
   const runtime = path.dirname(path.dirname(env.CREW_FLOW_STAGES));
   const api = await import(pathToFileURL(path.join(runtime, 'lane-launcher/joppa-api.mjs')).href);
   const {runHoldsTasks} = await import(pathToFileURL(path.join(runtime, 'lane-launcher/joppa.mjs')).href);
@@ -93,33 +94,9 @@ async function main() {
     require(lane.workspace === config.workspace && lane.joppa?.url === config.url, 'Lane inventory belongs to another tracker workspace');
     return runDirectories(scopeDirectory(lane.stateDir, lane.id)).map(folder => ({...readRun(path.join(folder, 'launch.json')), runId: path.basename(folder)}));
   };
-  const heldTask = async selected => {
-    for (const run of currentRuns().filter(run => runHoldsTasks(run))) {
-      if (run.workspace && run.workspace !== input.workspace) continue;
-      if (!runTasks(run).some(task => task.address === selected.address)) continue;
-      const tasks = [];
-      for (const task of runTasks(run)) {
-        const current = await read('joppa_objects', {address: task.address});
-        require(current?.address === task.address && current.historical === false, 'Current lane Task evidence is required');
-        tasks.push(current);
-      }
-      if (runHoldsTasks(run, tasks)) return true;
-    }
-    return false;
-  };
   const dependencyState = async selected => {
     const {dependencyCheck} = await import(pathToFileURL(path.join(runtime, 'lane-launcher/dependencies.mjs')).href);
-    const archived = [];
-    const dependency = await dependencyCheck(async (tool, args) => {
-      const target = tool === 'joppa_tree' ? {schema: input.schema} : await read(tool, args);
-      if (tool === 'joppa_objects' && target?.address === args.address && target.historical === false &&
-          Number.isSafeInteger(target.current_revision) && input.schema.types[target.kind]?.role === 'task' &&
-          present(target) === false && !data(target).commit) {
-        archived.push({address: target.address, revision: target.current_revision});
-      }
-      return target;
-    })(selected.address);
-    return {...dependency, archived: archived.sort((a, b) => a.address.localeCompare(b.address))};
+    return dependencyCheck((tool, args) => tool === 'joppa_tree' ? {schema: input.schema} : read(tool, args))(selected.address);
   };
   const metadata = async selected => {
     const parent = await read('joppa_objects', {address: selected.document.parent});
@@ -143,40 +120,6 @@ async function main() {
     return {parent, children};
   };
   if (input && input.schema.types[input.selected.kind]?.role === 'task') {
-    const dependency = await dependencyState(input.selected);
-    if (code === 'DEPENDENCY_REPLAN' || dependency.archived.length) {
-      require(dependency.ready && dependency.archived.length && !data(input.selected).commit && !data(input.selected).assignee,
-        'Dependency replan requires an undelivered Task that was unheld before claim');
-      if (await heldTask(input.selected)) {
-        require(mode !== 'verify', 'ACTIVE_TASK: a Dolber run holds the dependent Task');
-        const value = {operations: [], outcome: {status: 'blocked', reason_code: 'ACTIVE_TASK',
-          reason: 'A Dolber run holds the dependent Task'}};
-        fs.writeFileSync(output + '.tmp', JSON.stringify(value)); fs.renameSync(output + '.tmp', output);
-        console.log('<signal:DECISION>Release the planning claim without changing the active Task.</signal:DECISION>');
-        return;
-      }
-      if (mode === 'verify') {
-        require(JSON.stringify(load('dependency-replan')) === JSON.stringify(dependency.archived),
-          'Dependency replan evidence changed before publication');
-        return;
-      }
-      require(mode === 'prepare', 'Use prepare or verify for dependency replan');
-      const parent = input.context.parent, stage = config.vars.TASKER_READY_STAGE;
-      require(!data(parent).assignee && input.schema.types[parent.kind]?.role === 'ac' &&
-        input.schema.types[parent.kind]?.fields?.stage?.values?.includes(stage), 'Configure the unheld parent replan stage');
-      const reason = 'plan obsolete: prerequisite archived without delivery';
-      const value = {operations: dry ? [] : [
-        {command: {op: 'save_object', kind: parent.kind, id: parent.address.split(':')[1],
-          revision: parent.current_revision, data: {stage}, reason}},
-        {command: {op: 'note', target: input.selected.address,
-          id: ('tasker-dependency-replan-' + path.basename(env.MEDULLA_RUN_DIR)).slice(-120), text: reason}},
-        {command: {op: 'archive_object', target: input.selected.address, revision: input.claim_revision, reason}}],
-        outcome: {status: dry ? 'blocked' : 'published', reason_code: dry ? 'DRY_RUN' : 'DEPENDENCY_REPLAN', reason}};
-      fs.writeFileSync(path.join(dir, 'dependency-replan.json'), JSON.stringify(dependency.archived));
-      fs.writeFileSync(output + '.tmp', JSON.stringify(value)); fs.renameSync(output + '.tmp', output);
-      console.log('<signal:DECISION>Publish the guarded dependency replan before models.</signal:DECISION>');
-      return;
-    }
     const findings = metadataFindings(input);
     if (mode === 'verify') {
       const current = await metadata(input.selected);
@@ -218,12 +161,6 @@ async function main() {
     if (schema.types[selected.kind]?.role === 'task') {
       const dependency = await dependencyState(selected);
       if (!dependency.ready) { block('TASK_PREREQUISITE', 'Prerequisite is not ready: ' + dependency.blocker); return; }
-      if (dependency.archived.length) {
-        if (data(selected).assignee || await heldTask(selected)) { block('ACTIVE_TASK', 'A claim or Dolber run holds the dependent Task'); return; }
-        if (data(selected).commit) { block('TASK_PREREQUISITE_ARCHIVED', 'A delivered Task requires ordinary completion evidence'); return; }
-        console.log('<signal:CONTINUE>DEPENDENCY_REPLAN: claim the obsolete plan for guarded host replan.</signal:CONTINUE>');
-        return;
-      }
       const context = await metadata(selected);
       if ([config.vars.TASKER_RETURN_STAGE, config.vars.TASKER_TEST_RETURN_STAGE].filter(Boolean).includes(data(context.parent).stage)) {
         block('AC_STAGE', 'Task parent awaits its configured correction stage: ' + data(context.parent).stage); return;

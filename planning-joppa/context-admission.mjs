@@ -11,6 +11,7 @@ export function contextAdmission(config) {
   const full = async (address, read) => {
     if (!objects.has(address)) objects.set(address, read('joppa_objects', {address}));
     const item = await objects.get(address);
+    if (item?.archived) return item;
     require(item?.address === address && item.historical === false && item.document &&
       Number.isSafeInteger(item.current_revision), 'object read is not current');
     return item;
@@ -33,7 +34,7 @@ export function contextAdmission(config) {
           for (const row of page.items) {
             if (!kinds(spec.incoming.kind).includes(row.kind)) continue;
             const item = await full(row.address, read);
-            if (item.document.present === false) continue;
+            if (item.archived || item.document.present === false) continue;
             require(item.relations?.[spec.incoming.relation]?.edges?.some(edge => edge.to === selected.address),
               'incoming relation changed');
             found.push(item.address);
@@ -63,7 +64,7 @@ export function contextAdmission(config) {
       })());
       for (const address of await holders.get(key)) {
         const held = await full(address, read);
-        if (held.document.present === false || !nodeAssignee(held)) continue;
+        if (held.archived || held.document.present === false || !nodeAssignee(held)) continue;
         const occupied = await scope(current, held, read);
         if ([...candidate].some(item => occupied.has(item))) return true;
       }

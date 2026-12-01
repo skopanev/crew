@@ -48,6 +48,12 @@ export async function failTask(run, stateFile, result, artifacts, {claims, objec
   }
   require(!result.cleanupError && (!run.launchPgid || writerGone(run, checkoutPath(run))),
     'A lane process or container can still write; failure outcome requires inspection');
+  objects = objects.filter(object => !object.archived && object.document?.present !== false);
+  if (!run.blockRequest && !objects.length) {
+    result.tasks = claims.map(({address}) => ({address, status: 'archived'}));
+    result.blocked = result.blockConfirmed = true;
+    return;
+  }
   require(objects.every(object => owned(object) || !nodeAssignee(object)), 'Task holder changed; package outcome not written');
   result.blocked = true;
   let failure = preexisting ? 'The worktree already exists. Inspect it before a retry.' :
@@ -97,19 +103,24 @@ export async function failTask(run, stateFile, result, artifacts, {claims, objec
     const requested = op => run.blockRequest.operations.find(({command}) => command.op === op &&
       (command.target ?? `${command.kind}:${command.id}`) === claim.address)?.command;
     const expectedStage = requested('save_object')?.data?.stage;
-    const archived = Boolean(requested('archive_object'));
+    const archived = Boolean(requested('archive_object')) || !requested('save_object');
     const notes = run.blockRequest.operations.map(row => row.command)
       .filter(command => command.op === 'note' && command.target === claim.address);
     const confirmed = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: claim.address});
+    if (archived) {
+      require(confirmed.address === claim.address && (confirmed.archived || confirmed.document?.present === false),
+        'Joppa did not confirm the failed Task archive');
+      result.tasks.push({address: claim.address, status: 'archived'});
+      continue;
+    }
     require(confirmed.address === claim.address && confirmed.historical === false &&
-      confirmed.document?.present === !archived && !nodeAssignee(confirmed) &&
-      (archived || expectedStage === stage && nodeStage(confirmed) === stage) &&
+      confirmed.document?.present === true && !nodeAssignee(confirmed) && expectedStage === stage && nodeStage(confirmed) === stage &&
       notes.length > 0 && notes.every(note => {
         const comment = confirmed.annotations?.comments?.[note.id];
         return comment && comment.withdrawn !== true && comment.actor === run.joppaWorker.actor && comment.text === note.text;
       }),
       'Joppa did not confirm every Task block; outcome requires inspection');
-    result.tasks.push({address: claim.address, status: archived ? 'archived' : 'blocked', revision: confirmed.current_revision});
+    result.tasks.push({address: claim.address, status: 'blocked', revision: confirmed.current_revision});
   }
   result.blockConfirmed = true;
 }

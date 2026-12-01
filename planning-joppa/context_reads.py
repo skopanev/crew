@@ -10,11 +10,11 @@ from context_snapshot import source, snapshot_source, selected_criteria, unchang
 from joppa_reads import node_stage
 
 
-def object_read(api, workspace, address, allow_archived=False):
+def object_read(api, workspace, address):
     result = api.call("joppa_objects", {"workspace": workspace, "address": address})
     result = complete_object(api.call, {"workspace": workspace, "address": address}, result)
     present = result.get("document", {}).get("present")
-    require(present is True or allow_archived and present is False, f"object is absent: {address}")
+    require(present is True, f"object is absent: {address}")
     require(result.get("historical") is False, f"current object required: {address}")
     return result
 

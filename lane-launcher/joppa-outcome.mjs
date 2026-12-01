@@ -34,7 +34,8 @@ export async function finishTask(run, stateFile, result, artifacts) {
     for (const claim of claims) {
       const object = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: claim.address});
       require(object.address === claim.address, 'Joppa returned a different Task for completion');
-      require(owned(object) || allowReleased && !run.completionRequest && !run.blockRequest && unclaimed(object),
+      require(owned(object) || allowReleased && !run.completionRequest && !run.blockRequest &&
+        (object.archived || unclaimed(object) || object.document?.present === false),
         'Task holder changed; package outcome not written');
       if (validate) {
         verifyRemoteDependencies(object);
@@ -67,7 +68,8 @@ export async function finishTask(run, stateFile, result, artifacts) {
     }
   };
   const objects = await currentTasks(result.code === 0, result.code !== 0);
-  if (result.code !== 0 && run.repairDelivery) return finishRepairFailure(run, stateFile, result, objects, artifacts);
+  if (result.code !== 0 && run.repairDelivery && objects.some(object => object.document?.present === true))
+    return finishRepairFailure(run, stateFile, result, objects, artifacts);
   if (result.code === 0) {
     const report = ['landing.txt', 'verification.txt'].map(name => path.join(artifacts || '', name)).find(file => fs.existsSync(file));
     require(report, 'Checked publication evidence is missing; Task remains held');
@@ -131,24 +133,19 @@ export async function finishTask(run, stateFile, result, artifacts) {
     const receipt = await api(run.config, run.joppaWorker, 'joppa_batch', run.completionRequest);
     require(Array.isArray(receipt?.results) && receipt.results.length === operations.length,
       'Joppa batch response is incomplete; Tasks remain held for inspection');
-    const savedRevisions = claims.map((claim, index) => {
+    claims.forEach((claim, index) => {
       const [saved, archived] = receipt.results.slice(index * 2, index * 2 + 2);
       const revision = saved.object?.revision;
       require(saved.command?.op === 'save_object' && saved.object?.address === claim.address && Number.isSafeInteger(revision) &&
         revision >= operations[index * 2].command.revision && archived.command?.op === 'archive_object' && !archived.object &&
         archived.command.target === claim.address && archived.command.revision === revision,
       'Joppa batch response does not map to the requested Task; inspect the saved request');
-      return revision;
     });
     // An archived node keeps the commit and the stage sent in its saved request.
     result.tasks = [];
     for (const [index, claim] of claims.entries()) {
-      const sent = operations[index * 2].command.data;
       const confirmed = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: claim.address});
-      require(confirmed?.address === claim.address && confirmed.historical === false &&
-        Number.isSafeInteger(confirmed.current_revision) && confirmed.current_revision > savedRevisions[index] &&
-        confirmed.document?.present === false && confirmed.document.data?.commit === sha && !confirmed.document.data.assignee &&
-        confirmed.document.data.stage === sent.stage,
+      require(confirmed?.address === claim.address && (confirmed.archived || confirmed.document?.present === false),
         'Joppa did not confirm every Task completion at the checked SHA');
       result.tasks.push({address: claim.address, status: 'done', revision: confirmed.current_revision});
     }

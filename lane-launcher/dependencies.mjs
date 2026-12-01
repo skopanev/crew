@@ -41,12 +41,13 @@ export function remoteDependencyBlocker(object, ownWorkspace = object?.workspace
   return null;
 }
 
-export function dependencyCheck(read, {beforeClaim = false} = {}) {
+export function dependencyCheck(read) {
   const objects = new Map();
   let workspaceKey, schema;
   const object = async address => {
     if (!objects.has(address)) objects.set(address, read('joppa_objects', {address}));
     const value = await objects.get(address);
+    if (value?.archived) return value;
     if (value?.address !== address || !value.document || value.historical !== false ||
         !Number.isSafeInteger(value.current_revision)) throw invalid('Dependency read did not return a current object');
     if (value.workspace_key != null) {
@@ -62,24 +63,19 @@ export function dependencyCheck(read, {beforeClaim = false} = {}) {
     if (!types || typeof types !== 'object') throw invalid('Dependency schema types are missing');
     const start = await object(address);
     const seen = new Set();
-    let replan;
     let node = start;
     while (node) {
-      if (node.document.present !== true || seen.has(node.address)) return {ready: false, blocker: node.address};
+      if (node.archived || node.document.present !== true || seen.has(node.address)) return {ready: false, blocker: node.address};
       seen.add(node.address);
       for (const link of node.document.links || []) {
         if (link.relation !== 'depends_on' || link.blocking !== true) continue;
         if (link.workspace !== undefined) throw invalid('Dependency workspace link must use remote_links');
         const target = await object(link.target);
+        if (target.archived || target.document.present === false) continue;
         if (link.revision != null && !currentPin(link.revision, Number.MAX_SAFE_INTEGER, 1)) {
           throw invalid(`Invalid linked revision on ${node.address}: ${link.target}`);
         }
-        if (beforeClaim && target.document.present === false && types[target.kind]?.role === 'task' && !target.document.data?.commit) {
-          replan ||= {ready: false, blocker: target.address, code: 'DEPENDENCY_REPLAN'};
-          continue;
-        }
-        if (!(target.document.present === false || (types[target.kind]?.role === 'task'
-          ? nodeStageDone(target) : target.status?.tone === 'green'))) {
+        if (!(types[target.kind]?.role === 'task' ? nodeStageDone(target) : target.status?.tone === 'green')) {
           return {ready: false, blocker: target.address};
         }
       }
@@ -87,7 +83,7 @@ export function dependencyCheck(read, {beforeClaim = false} = {}) {
       if (blocker) return {ready: false, blocker};
       node = node.document.parent ? await object(node.document.parent) : null;
     }
-    return replan || {ready: true, blocker: null};
+    return {ready: true, blocker: null};
   };
 }
 

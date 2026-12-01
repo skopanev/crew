@@ -60,7 +60,7 @@ Input profiles preserve their context and publication permissions in the run sna
 
 `joppa-claims.claimTask` validates the selected Dolber Task before repository execution.
 It checks parent state, Task contract, dependencies, remote links, and publication evidence.
-Dispatch preflight reads Joppa without mutations. It reports an archived prerequisite without a commit as a required consumer return.
+Dispatch preflight reads Joppa without mutations. It checks only the live prerequisites that Joppa returns.
 The ordinary worker returns that selected consumer for replanning before its claim or model calls.
 The revision guard prevents that return from overwriting another claim.
 Git ancestry and remote dependency checks remain client checks.

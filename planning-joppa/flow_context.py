@@ -72,11 +72,11 @@ def children(api, config, selected, query, *, excluding=False):
 
 def related_context(api, config, selected, schema):
     spec, cached = config["related"], {}
-    def full(address, allow_archived=False):
+    def full(address):
         require(isinstance(address, str) and ":" in address, "related object needs a full address")
         if address not in cached:
             require(len(cached) < spec["limit"], "related context exceeds its limit")
-            cached[address] = object_read(api, config["workspace"], address, allow_archived=allow_archived)
+            cached[address] = object_read(api, config["workspace"], address)
         return cached[address]
     parent = full(selected["document"].get("parent"))
     guard = spec["parent"]
@@ -101,7 +101,7 @@ def related_context(api, config, selected, schema):
         for row in pages(api, config["workspace"], query):
             if row["kind"] not in ([incoming["kind"]] if isinstance(incoming["kind"], str) else incoming["kind"]):
                 continue
-            node = full(row["address"], allow_archived=True)
+            node = full(row["address"])
             if node["document"]["present"] is False:
                 continue
             require(not node["document"]["data"].get("assignee"), "related consumer is held")

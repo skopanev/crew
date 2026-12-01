@@ -77,6 +77,9 @@ export async function readJoppa(url, tokenFile, tool, arguments_, options = {}) 
     try { return await callJoppa(url, tokenFile, tool, arguments_, options); }
     catch (error) {
       if (options.signal?.aborted) throw error;
+      if (tool === 'joppa_objects' && error.rejected && arguments_.address && !arguments_.address.includes(',') &&
+          error.message.includes(`archived object ${arguments_.address}:`))
+        return {address: arguments_.address, archived: true};
       if (error.rejected || !(error instanceof JoppaTransportError) && error.rpcError?.code !== -32000 &&
           !/^Joppa MCP HTTP (408|429|5\d\d)$/.test(error.message)) throw error;
       if (attempt === 2) { error.code = 'JOPPA_UNAVAILABLE'; throw error; }
@@ -103,8 +106,7 @@ export async function callJoppa(url, tokenFile, tool, arguments_, options = {}) 
 const REPLY_TOO_LARGE = /^Joppa joppa_objects: reply exceeds 256 KB;/;
 
 // Detail reads of 2 to 25 addresses in one call, as a Map of address to the single-read result.
-// Joppa refuses the whole call for one unknown or hidden address, and an alias returns its new
-// address. Such addresses and objects with more comment pages are left out for the single read.
+// Archive entries need no object body. Missing addresses, aliases and paged comments use a single read.
 // Transport, authentication and other protocol errors still fail.
 export async function readDetails(url, tokenFile, arguments_, addresses, options = {}) {
   const found = new Map();
@@ -123,10 +125,11 @@ export async function readDetails(url, tokenFile, arguments_, addresses, options
     }
     return found;
   }
-  if (!Array.isArray(reply?.items) || reply.items.length !== addresses.length) return found;
-  for (const [index, item] of reply.items.entries()) {
-    const address = addresses[index];
-    if (!object(item) || item.address !== address || item.comments?.next_cursor) continue;
+  if (!Array.isArray(reply?.items)) return found;
+  for (const address of reply.archived || []) if (addresses.includes(address)) found.set(address, {address, archived: true});
+  for (const item of reply.items) {
+    const address = item?.address;
+    if (!object(item) || !addresses.includes(address) || item.comments?.next_cursor) continue;
     try {
       found.set(address, await completeDetail({...args, address}, item, () => {
         throw new Error('Joppa batch item needs another comment page');

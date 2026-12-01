@@ -218,7 +218,7 @@ def current_owned(api, workspace, target):
     result = {}
     for page in object_pages(api, workspace, {"parent": "*", "assignee": owner, "fields": ["revision"]}):
         for row in page["items"]:
-            value = context_reads.object_read(api, workspace, row["address"], allow_archived=True)
+            value = context_reads.object_read(api, workspace, row["address"])
             if value["document"]["present"] and assignee_of(value) == owner:
                 require(type(value.get("current_revision")) is int, "Current claim revision is unavailable")
                 result[value["address"]] = value
