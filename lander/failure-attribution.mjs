@@ -1,10 +1,12 @@
 // Read paths and SQL identifiers from failed native test evidence.
-export function failedTestFiles(rows, nativeLog = '') {
-  const files = new Set();
+export function failedTestsByFile(rows, nativeLog = '') {
+  const files = new Map();
   const add = (file, test) => {
     if (typeof test !== 'string' || !test.includes(' > ') || typeof file !== 'string' ||
         /^[-/]|[\\\x00-\x1f\x7f]/.test(file) || file.split('/').some(part => ['', '.', '..', '.git'].includes(part))) return;
-    files.add(file);
+    const names = files.get(file) ?? new Set();
+    names.add(test);
+    files.set(file, names);
   };
   for (const row of Array.isArray(rows) ? rows : []) {
     if (row?.outcome === 'fail' && typeof row.test === 'string') add(row.file ?? row.test.split(' > ')[0], row.test);
@@ -19,7 +21,7 @@ export function failedTestFiles(rows, nativeLog = '') {
       }
     }
   }
-  return [...files].sort();
+  return new Map([...files.keys()].sort().map(file => [file, files.get(file)]));
 }
 
 export function failureEvidence(nativeLog, junit, knownPaths) {
