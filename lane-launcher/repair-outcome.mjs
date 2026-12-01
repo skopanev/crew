@@ -31,7 +31,7 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
     const commands = [saveNode(task, {assignee: undefined, ...failedRepairChanges(run.config, task), ...(defect ? {stage: policy.defectTaskStage} : {})}, 'Release this repair claim and preserve the original pending branch.'),
       {op: 'note', target: task.address, id: randomUUID(), text: `CREW_REPAIR_FAILURE\nBranch: ${source.branch}\nHead: ${source.head}\n${finding}\nEvidence: ${artifacts || run.runFolder}`}];
     if (defect) {
-      const parent = await read('joppa_objects', {address: task.document.parent});
+      const parent = await read('joppa_objects', {address: task.document.parent, all_versions: true});
       const schema = (await read('joppa_tree', {})).schema, field = schema.types?.[parent.kind]?.fields?.stage;
       need(schema.types[task.kind]?.fields?.stage?.values?.includes(policy.defectTaskStage) &&
         (schema.types[task.kind]?.fields?.stage?.from ?? 'own') === 'own' && parent.address === task.document.parent && parent.historical === false && parent.document?.present === true &&
