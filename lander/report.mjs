@@ -16,7 +16,7 @@ export async function report(config, now = Date.now()) {
   for await (const page of nodePages(call, {...selection, fields: ['data.repository', 'data.delivery']})) {
     for (const row of page.items) {
       const repo = row['data.repository'], delivery = row['data.delivery'];
-      if (repositories.has(repo) && delivery?.state === 'pending') branches.set(key(repo, delivery), delivery);
+      if (repositories.has(repo) && delivery?.branch && delivery?.head) branches.set(key(repo, delivery), delivery);
     }
   }
   const since = now - 3600_000, runs = [], durations = [];

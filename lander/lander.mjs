@@ -56,10 +56,9 @@ function settings() {
   'FAILED_DATA must be a nonempty native patch without host-owned fields');
   require(value.retain_failed_delivery == null || typeof value.retain_failed_delivery === 'boolean',
     'retain_failed_delivery must be boolean');
-  if (value.retain_failed_delivery) require(!Object.hasOwn(failedData, 'stage') &&
-    Array.isArray(failedData.tags) && failedData.tags.length > 0 && failedData.tags.every(tag =>
+  if (value.retain_failed_delivery) require(Array.isArray(failedData.tags) && failedData.tags.length > 0 && failedData.tags.every(tag =>
       typeof tag === 'string' && tag && value.exclude_tags?.includes(tag)),
-    'Retained failed delivery needs excluded failure tags and must preserve the Task stage');
+    'Retained failed delivery needs excluded failure tags');
   require(value.retained_runs_folder == null || typeof value.retained_runs_folder === 'string' && path.isAbsolute(value.retained_runs_folder),
     'retained_runs_folder must be an absolute path');
   if (value.retained_runs_folder != null) require(value.retain_failed_delivery, 'retained_runs_folder needs retained failed delivery');

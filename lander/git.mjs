@@ -50,7 +50,7 @@ export function create(repo, root, run) {
 }
 export function pin(state, item, index) {
   const data = item.document.data, delivery = data.delivery;
-  require(delivery?.state === 'pending' && delivery.target === state.target &&
+  require(delivery && delivery.target === state.target &&
     /^[a-f0-9]{40}([a-f0-9]{24})?$/.test(delivery.head) && delivery.head === data.commit,
   'Task has no matching checked branch head: ' + item.address);
   branch(state.checkout, delivery.branch);
