@@ -138,7 +138,11 @@ In this mode, `vars.FAILED_DATA` must preserve the stage and supply nonempty `ta
 Lander adds these tags to the existing tags. It preserves the delivery branch, checked head, commit and failure evidence.
 The ordinary Dolber still skips pending delivery. Repair must produce a new reviewed and checked head before resubmission.
 Medulla removes old run folders, and the Dolber repair needs the evidence of the failed run.
-Set `retained_runs_folder` to an absolute folder. A run that leaves a Task red copies `input.json`, `lander.json` and the gate logs under `checks/` to `<retained_runs_folder>/<run id>/artifacts/`. The `setup-*` folders stay out.
+Set `vars.LANDER_FLOW_HOST` to the Crew `workflow/scripts/live_flow.py` path.
+Set `publication.file` to `exchange.json`. The current engine must support the versioned Lander batch exchange.
+The exchange holds the assignment and publication output. Claim, result and publication receipts use their existing paths.
+
+Set `retained_runs_folder` to an absolute folder. A run that leaves a Task red copies `exchange.json`, `lander.json` and the gate logs under `checks/` to `<retained_runs_folder>/<run id>/artifacts/`. The `setup-*` folders stay out.
 The evidence of a Task stays while the Task is red. It goes when the Task lands.
 With `repair_budget`, the folder must be in `evidenceFolders` of that Dolber `repairDelivery` policy.
 A moved target permits one rebuild and a new full check.

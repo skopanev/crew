@@ -1,3 +1,4 @@
+import {readLanderInput} from '../planning-joppa/lander-input.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -165,7 +166,9 @@ async function main() {
   const root = path.join(process.env.MEDULLA_RUN_DIR, 'artifacts');
   const load = name => JSON.parse(fs.readFileSync(path.join(root, name + '.json'), 'utf8'));
   const config = JSON.parse(fs.readFileSync(process.env.PLANNING_JOPPA_CONFIG, 'utf8'));
-  const result = load('result'), state = load('lander'), input = load('input');
+  const result = load('result'), state = load('lander');
+  const input = readLanderInput(root, config.publication.file === 'exchange.json')?.assignment;
+  need(input, 'The Lander assignment is missing');
   const service = {joppa: {url: config.url, mcpCommand: config.mcp_command}}, worker = {tokenFile: config.token_file};
   const read = (tool, args) => api(service, worker, tool, {workspace: config.workspace, ...args});
   const many = async addresses => {

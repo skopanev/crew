@@ -12,14 +12,15 @@ vars:
   PLANNING_PYTHON: python3
   CREW_FLOW_STAGES: ''
   FLOW_ASSIGNMENT_INLINE: 'false'
+  LANDER_FLOW_HOST: ''
   WORKTREE_ROOT: ''
   FAILED_DATA: ''
 nodes:
   prepare:
     shell: |
       set -eu
-      [ -n "$WORKTREE_ROOT" ] && [ -n "$FAILED_DATA" ]
-      exec "$PLANNING_PYTHON" "$CREW_FLOW_STAGES" prepare
+      [ -n "$WORKTREE_ROOT" ] && [ -n "$FAILED_DATA" ] && [ -n "$LANDER_FLOW_HOST" ]
+      exec "$PLANNING_PYTHON" "$LANDER_FLOW_HOST" lander-batch prepare
     on_signal:
       SKIPPED: __exit_ok__
       PREPARED: build
@@ -33,7 +34,7 @@ nodes:
       __failed__: failed
       __default__: failed
   verify:
-    shell: '"$PLANNING_PYTHON" "$CREW_FLOW_STAGES" verify'
+    shell: '"$PLANNING_PYTHON" "$LANDER_FLOW_HOST" lander-batch verify'
     on_signal:
       VERIFIED: push
       __failed__: failed
@@ -45,7 +46,7 @@ nodes:
       __failed__: failed
       __default__: failed
   publish:
-    shell: '"$PLANNING_PYTHON" "$CREW_FLOW_STAGES" publish'
+    shell: '"$PLANNING_PYTHON" "$LANDER_FLOW_HOST" lander-batch publish'
     on_signal:
       READY: complete_ac
       BLOCKED: complete_ac
@@ -63,7 +64,7 @@ nodes:
   failed:
     shell: |
       set -eu
-      "$PLANNING_PYTHON" "$CREW_FLOW_STAGES" fail
+      "$PLANNING_PYTHON" "$LANDER_FLOW_HOST" lander-batch fail
       node "${CREW_FLOW_WORKFLOW_DIR:-$MEDULLA_WORKFLOW_DIR}/lander.mjs" cleanup
     on_signal:
       BLOCKED: __exit_fail__

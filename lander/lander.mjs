@@ -1,4 +1,5 @@
 // Deterministic batch integration. Shared flow stages own every native claim and mutation.
+import {readLanderInput} from '../planning-joppa/lander-input.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
@@ -24,7 +25,9 @@ function repairBudget(value) {
   return {field: policy.attemptField, max_attempts: policy.maxAttempts, exhausted_tag: policy.exhaustedTag};
 }
 function settings() {
-  const value = config(), assignment = read(path.join(root, 'input.json'));
+  const value = config(), input = readLanderInput(root, value.publication.file === 'exchange.json');
+  require(input, 'The Lander assignment is missing');
+  const {assignment} = input;
   completionPolicy(value, assignment.schema);
   const items = assignment.items || [assignment.selected], ids = new Set(items.map(item => item.document.data.repository));
   require(ids.size === 1, 'The claimed batch must use one configured repository');
@@ -77,11 +80,10 @@ function settings() {
   }
   for (const item of items) require(doneTaskStage(value, assignment.schema, item) !== failedData.stage,
     'DONE_TASK_STAGE must differ from FAILED_DATA.stage');
-  return {value, assignment, items, repo, failedData, budget};
+  return {value, input, assignment, items, repo, failedData, budget};
 }
 // Medulla keeps a few run folders. The repair of a red pending Task needs this evidence until the Task is no longer red.
 // The gate logs under checks/ are evidence too. The setup-* folders hold checkouts and stay out.
-const EVIDENCE_FILES = ['input.json', 'lander.json'];
 function copyEvidence(from, to) {
   fs.mkdirSync(to, {recursive: true, mode: 0o700});
   for (const entry of fs.readdirSync(from, {withFileTypes: true})) {
@@ -99,7 +101,10 @@ export function retainEvidence(value, state, items, artifactsRoot, run = process
   const staging = path.join(value.retained_runs_folder, '.' + run + '.' + randomUUID());
   try {
     fs.mkdirSync(path.join(staging, 'artifacts'), {recursive: true, mode: 0o700});
-    for (const name of EVIDENCE_FILES) fs.copyFileSync(path.join(artifactsRoot, name), path.join(staging, 'artifacts', name));
+    const input = readLanderInput(artifactsRoot);
+    require(input, 'The retained Lander assignment is missing');
+    for (const source of [input.file, path.join(artifactsRoot, 'lander.json')])
+      fs.copyFileSync(source, path.join(staging, 'artifacts', path.basename(source)));
     if (fs.existsSync(path.join(artifactsRoot, 'checks')))
       copyEvidence(path.join(artifactsRoot, 'checks'), path.join(staging, 'artifacts', 'checks'));
     fs.renameSync(staging, kept);
@@ -128,7 +133,7 @@ export function releaseEvidence(folder, address) {
   }
 }
 function output(state, landed = []) {
-  const {value, assignment, items, failedData, budget} = settings(), operations = [];
+  const {value, input, assignment, items, failedData, budget} = settings(), operations = [];
   try {
     retainEvidence(value, state, items, root);
     for (const item of landed) releaseEvidence(value.retained_runs_folder, item.address);
@@ -169,8 +174,15 @@ function output(state, landed = []) {
     items.every(item => done.has(item.address) || state.failed[item.address] || deferred.has(item.address));
   const reason = complete ? 'All claimed heads are in the checked target ancestry.' :
     String(done.size) + ' of ' + items.length + ' heads landed. ' + (state.pending || (Object.keys(state.failed).length ? 'Excluded branches require review.' : 'Other migration branches remain pending.'));
-  write(path.join(root, value.publication.file), {operations, outcome: {status: complete ? 'published' : 'blocked',
-    reason_code: complete ? 'LANDED' : partial ? 'PARTIAL_LANDING' : state.pending || 'NOT_LANDED', reason}});
+  const output = {operations, outcome: {status: complete ? 'published' : 'blocked',
+    reason_code: complete ? 'LANDED' : partial ? 'PARTIAL_LANDING' : state.pending || 'NOT_LANDED', reason}};
+  if (input.exchange) {
+    const temporary = input.file + '.' + randomUUID() + '.tmp';
+    try {
+      fs.writeFileSync(temporary, JSON.stringify({...input.exchange, output}) + '\n', {flag: 'wx', mode: 0o600});
+      fs.renameSync(temporary, input.file);
+    } finally { fs.rmSync(temporary, {force: true}); }
+  } else write(path.join(root, value.publication.file), output);
 }
 // Deferred units stay outside this run's push fence and every target rebuild.
 function select(state, repo) {
@@ -211,7 +223,9 @@ function proof(checked) {
     candidate_sha256: sha(checked.receipt), baseline: checked.baseline, baseline_sha256: sha(checked.baseline)});
 }
 function verifiedInputs() {
-  const result = spawnSync(process.env.PLANNING_PYTHON || 'python3', [process.env.CREW_FLOW_STAGES, 'verify'], {stdio: 'inherit'});
+  const host = process.env.LANDER_FLOW_HOST;
+  const args = host ? [host, 'lander-batch', 'verify'] : [process.env.CREW_FLOW_STAGES, 'verify'];
+  const result = spawnSync(process.env.PLANNING_PYTHON || 'python3', args, {stdio: 'inherit'});
   require(result.status === 0, 'Claimed inputs changed before target publication');
 }
 function push() {

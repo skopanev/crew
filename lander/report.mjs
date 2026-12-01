@@ -1,4 +1,5 @@
 // Read native pending branches and confirmed Lander outcomes. This command writes nothing.
+import {readLanderInput} from '../planning-joppa/lander-input.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -27,10 +28,10 @@ export async function report(config, now = Date.now()) {
     if (!fs.existsSync(resultFile)) continue;
     const at = fs.statSync(resultFile).mtimeMs;
     if (at < since || at > now) continue;
-    const result = read(resultFile), inputFile = path.join(artifacts, 'input.json');
+    const result = read(resultFile);
     const stateFile = path.join(artifacts, 'lander.json');
     const state = fs.existsSync(stateFile) ? read(stateFile) : null;
-    const input = fs.existsSync(inputFile) ? read(inputFile) : null;
+    const input = readLanderInput(artifacts)?.assignment;
     const items = input?.items || (input?.selected ? [input.selected] : []);
     const selected = new Set(items.map(item => key(item.document.data.repository, item.document.data.delivery)));
     runs.push({run: entry.name, batch_size: selected.size, code: result.reason_code || 'UNKNOWN',

@@ -15,7 +15,7 @@
   "order": [{"field": "revision", "direction": "asc"}],
   "batch": {"size": 5, "by": "data.repository"},
   "publication": {
-    "file": "operations.json",
+    "file": "exchange.json",
     "allowed_operations": ["save_object", "archive_object", "note"],
     "create_kinds": [],
     "update_kinds": ["task"]
@@ -29,6 +29,7 @@
     "gateTimeoutSeconds": 900
   }],
   "vars": {
+    "LANDER_FLOW_HOST": "/absolute/path/to/finik/crew/workflow/scripts/live_flow.py",
     "WORKTREE_ROOT": "/absolute/private/integration-checkouts",
     "FAILED_DATA": {"stage": "needs_repair", "hold": "LANDER_FAILED"}
   }
