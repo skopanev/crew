@@ -12,6 +12,7 @@ import {criterionSources} from './source-context.mjs';
 import {filteredTasks, validateTaskFilter} from './task-filter.mjs';
 import {sendClaim} from './claim-retry.mjs';
 import {repairCandidate, validateRepairTask, attachDeliveryRepair} from './repair-delivery.mjs';
+import {failureRequest} from './failure-exit.mjs';
 const require = (condition, message) => { if (!condition) throw Object.assign(new Error(message), {claimValidation:true}); };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -67,6 +68,10 @@ export async function releaseTasks(run, persist, objects, reason, code) {
 }
 
 export async function claimTask(run, persist, runId, options = {}) {
+  if (run.dependencyFailureRequest) {
+    if (!options.preflight) await mutateTasks(run, run.dependencyFailureRequest);
+    throw Object.assign(new Error('DEPENDENCY_REPLAN: saved failure outcome'), {code: 'DEPENDENCY_REPLAN', rejected: true});
+  }
   const tasks = runTasks(run);
   require(tasks.length > 0 && tasks.length * FAILURE_OPERATIONS <= 100,
     'Repository package exceeds the Joppa 100-operation atomic batch limit; no Tasks claimed');
@@ -116,8 +121,10 @@ export async function claimTask(run, persist, runId, options = {}) {
           if (options.preflight) return {repository: preparedRepository, replan: {task: task.address, blocker: dependency.blocker}};
           const object = selected.find(node => node.address === task.address);
           const reason = `DEPENDENCY_REPLAN: ${dependency.blocker} is archived without a delivered commit`;
-          await mutateTasks(run, batchRequest(run, [saveNode(object, {stage: run.config.FAILED_TASK_STAGE}, reason),
-            {op: 'note', target: task.address, id: `dependency-replan-${object.current_revision}`, text: reason}]));
+          run.dependencyFailureRequest = await failureRequest(run, [object], reason,
+            [{op: 'note', target: task.address, id: `dependency-replan-${object.current_revision}`, text: reason}]);
+          persist();
+          await mutateTasks(run, run.dependencyFailureRequest);
           throw Object.assign(new Error(reason), {code: dependency.code, rejected: true});
         }
         require(dependency.ready, `DEPENDENCY_NOT_READY: ${dependency.blocker}`);

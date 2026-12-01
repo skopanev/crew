@@ -31,6 +31,7 @@ const authoredDigest = (object, includeCounters = false) => {
   if (!includeCounters) {
     delete data.returns;
     delete data.max_stage;
+    delete data.dolber_failures;
   }
   return digestOf(object, data);
 };
@@ -96,11 +97,16 @@ export async function mutateTasks(run, request, options = {}) {
       'Joppa batch response is incomplete; Tasks remain held for inspection');
     for (const [index, item] of result.results.entries()) {
       const expected = request.operations[index].command;
+      const revisionRef = expected.revision?.$ref;
+      const savedIndex = revisionRef && request.operations.findIndex(row => `${row.ref}/saved_revision` === revisionRef);
+      if (revisionRef) require(savedIndex >= 0 && savedIndex < index &&
+        request.operations[savedIndex].command.op === 'save_object', 'Invalid saved revision reference');
+      const revision = revisionRef ? result.results[savedIndex].object?.revision : expected.revision;
       const matches = expected.op === 'save_object'
         ? item.object?.address === `${expected.kind}:${expected.id}` && Number.isSafeInteger(item.object.revision)
         // Receipts trim long texts. Match the identity of the operation, not its echo.
         : ['target', 'id', 'revision'].every(key => expected[key] === undefined ||
-          JSON.stringify(item.command?.[key]) === JSON.stringify(expected[key]));
+          JSON.stringify(item.command?.[key]) === JSON.stringify(key === 'revision' ? revision : expected[key]));
       require(item.command?.op === expected.op && matches,
         'Joppa batch response does not map to the requested Task; inspect the saved request');
     }

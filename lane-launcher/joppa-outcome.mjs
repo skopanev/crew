@@ -25,6 +25,8 @@ export async function finishTask(run, stateFile, result, artifacts) {
   const claims = claimTasks(run);
   const unclaimed = released;
   const owned = object => heldBy(run, object);
+  if (result.code !== 0 && run.blockRequest)
+    return failTask(run, stateFile, result, artifacts, {claims, objects: [], owned, persist});
   const currentTasks = async (validate = false, allowReleased = false) => {
     const objects = [];
     const dependencies = validate && dependencyCheck((tool, args) =>

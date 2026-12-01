@@ -4,7 +4,8 @@ import {randomUUID} from 'node:crypto';
 import {save} from './runtime.mjs';
 import {api, batchRequest, mutateTasks, claimTasks} from './joppa-common.mjs';
 import {writerGone, checkoutPath, recordRetained, retainedLine} from './retained-checkout.mjs';
-import {nodeAssignee, nodeStage, saveNode} from './joppa-nodes.mjs';
+import {nodeAssignee, nodeStage} from './joppa-nodes.mjs';
+import {failureRequest} from './failure-exit.mjs';
 import {completionEvent, reasonCode} from '../notify.mjs';
 const require = (condition, message) => { if (!condition) throw new Error(message); };
 const text = value => typeof value === 'string' && value.trim();
@@ -47,7 +48,7 @@ export async function failTask(run, stateFile, result, artifacts, {claims, objec
   }
   require(!result.cleanupError && (!run.launchPgid || writerGone(run, checkoutPath(run))),
     'A lane process or container can still write; failure outcome requires inspection');
-  require(objects.every(owned), 'Task holder changed; package outcome not written');
+  require(objects.every(object => owned(object) || !nodeAssignee(object)), 'Task holder changed; package outcome not written');
   result.blocked = true;
   let failure = preexisting ? 'The worktree already exists. Inspect it before a retry.' :
     failureFile && fs.existsSync(failureFile) ? fs.readFileSync(failureFile, 'utf8') :
@@ -83,20 +84,12 @@ export async function failTask(run, stateFile, result, artifacts, {claims, objec
   const stage = run.config.FAILED_TASK_STAGE;
   require(text(stage) && stage === stage.trim(), 'FAILED_TASK_STAGE is required before a failed Task can be released');
   const split = run.blockRequest ? '' : splitText(run, artifacts);
-  // One batch per package: a revision-checked stage save releases the Task, then the note records the reason.
-  run.blockRequest ||= batchRequest(run, objects.flatMap(object => [
-    saveNode(object, {assignee: undefined, stage}, `Crew lane failed: ${code}.`),
+  run.blockRequest ||= await failureRequest(run, objects, `${code}: ${(failure || 'Lane failed').trim()}`, objects.flatMap(object => [
     {op: 'note', target: object.address, id: randomUUID(), reply_to: null,
       text: `CREW_FAILURE\nTask: ${object.address}\nRun: ${runId}\nReason: ${code}\n${run.retained ? retainedLine(run.retained) + '\n' : ''}${(failure || 'Lane failed').trim()}`},
     ...(panelReference ? [{op: 'note', target: object.address, id: `crew-panel-${runId}`,
       reply_to: null, text: JSON.stringify(panelReference)}] : []),
     ...(split ? [{op: 'note', target: object.address, id: `crew-split-${runId}`, reply_to: null, text: split}] : [])]));
-  require(claims.every(claim => {
-    const commands = run.blockRequest.operations.map(row => row.command);
-    const command = commands.find(cmd => cmd.op === 'save_object' && `${cmd.kind}:${cmd.id}` === claim.address);
-    return command?.data?.stage === stage && command.data.assignee === null &&
-      Object.keys(command.data).every(key => ['assignee', 'stage'].includes(key));
-  }), 'Saved failure request does not match FAILED_TASK_STAGE; inspect its receipt');
   persist();
   await mutateTasks(run, run.blockRequest);
   result.tasks = [];
@@ -104,17 +97,19 @@ export async function failTask(run, stateFile, result, artifacts, {claims, objec
     const requested = op => run.blockRequest.operations.find(({command}) => command.op === op &&
       (command.target ?? `${command.kind}:${command.id}`) === claim.address)?.command;
     const expectedStage = requested('save_object')?.data?.stage;
+    const archived = Boolean(requested('archive_object'));
     const notes = run.blockRequest.operations.map(row => row.command)
       .filter(command => command.op === 'note' && command.target === claim.address);
     const confirmed = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: claim.address});
-    require(confirmed.address === claim.address && confirmed.historical === false && confirmed.document?.present === true &&
-      !nodeAssignee(confirmed) && expectedStage === stage && nodeStage(confirmed) === stage &&
+    require(confirmed.address === claim.address && confirmed.historical === false &&
+      confirmed.document?.present === !archived && !nodeAssignee(confirmed) &&
+      (archived || expectedStage === stage && nodeStage(confirmed) === stage) &&
       notes.length > 0 && notes.every(note => {
         const comment = confirmed.annotations?.comments?.[note.id];
         return comment && comment.withdrawn !== true && comment.actor === run.joppaWorker.actor && comment.text === note.text;
       }),
       'Joppa did not confirm every Task block; outcome requires inspection');
-    result.tasks.push({address: claim.address, status: 'blocked', revision: confirmed.current_revision});
+    result.tasks.push({address: claim.address, status: archived ? 'archived' : 'blocked', revision: confirmed.current_revision});
   }
   result.blockConfirmed = true;
 }
