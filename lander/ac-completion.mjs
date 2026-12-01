@@ -58,7 +58,7 @@ async function inspect(config, policy, address, landed, read, many) {
     parents(node, policy.relation).includes(address)), 'AC children changed while reading');
   const children = listed.filter(present);
   const tasks = children.filter(node => policy.task_kinds.includes(node.kind));
-  const current = await many(landed.map(node => node.address));
+  const current = await many(landed.map(node => node.address), {all_versions: true});
   const taskDone = node => policy.task_kinds.includes(node.kind) && !nodeAssignee(node) &&
     data(node).stage === doneTaskStage(config, {types: config._completionTypes}, node);
   const ready = tone(ac) === 'green' && tasks.every(taskDone) && current.length === landed.length &&
@@ -79,7 +79,7 @@ export async function completeACs(config, input, state, result, {read, many, wri
   config = {...config, _completionTypes: schema.types};
   const accepted = new Set((state.accepted ?? []).map(item => item.address));
   const items = (input.items ?? [input.selected]).filter(item => item && accepted.has(item.address));
-  const current = await many(items.map(item => item.address)), groups = new Map();
+  const current = await many(items.map(item => item.address), {all_versions: true}), groups = new Map();
   for (const item of current) {
     const original = items.find(node => node.address === item.address);
     if (data(item).stage !== doneTaskStage(config, schema, item) || nodeAssignee(item) ||
@@ -168,12 +168,12 @@ async function main() {
   const result = load('result'), state = load('lander'), input = load('input');
   const service = {joppa: {url: config.url, mcpCommand: config.mcp_command}}, worker = {tokenFile: config.token_file};
   const read = (tool, args) => api(service, worker, tool, {workspace: config.workspace, ...args});
-  const many = async addresses => {
+  const many = async (addresses, flags = {}) => {
     const rows = [];
     for (let offset = 0; offset < addresses.length; offset += 25) {
       const part = addresses.slice(offset, offset + 25);
-      const batch = await readDetails(config.url, config.token_file, {workspace: config.workspace}, part, {mcpCommand: config.mcp_command});
-      for (const address of part) rows.push(batch.get(address) ?? await read('joppa_objects', {address}));
+      const batch = await readDetails(config.url, config.token_file, {workspace: config.workspace, ...flags}, part, {mcpCommand: config.mcp_command});
+      for (const address of part) rows.push(batch.get(address) ?? await read('joppa_objects', {address, ...flags}));
     }
     return rows;
   };
