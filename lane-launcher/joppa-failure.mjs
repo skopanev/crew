@@ -37,9 +37,7 @@ function splitText(run, artifacts) {
 
 export async function failTask(run, stateFile, result, artifacts, {claims, objects, owned, persist}) {
   const output = fs.readFileSync(path.join(path.dirname(stateFile), 'output.log'), 'utf8');
-  const startup = output.split(/\r?\n/)
-    .filter(line => /^(run\.sh:|\[sync\]|(?:CBM|MCP) (?:bridge|preflight):|Crew roles?\b).*(failed|refused|refusing|WORKTREE PREEXISTED|disconnected|unavailable|cannot|timed out|not ready|did not complete|differs from)/i.test(line)).at(-1);
-  const preexisting = result.code === 73 && startup?.includes('WORKTREE PREEXISTED:');
+  const preexisting = result.code === 73;
   const failureFile = artifacts && path.join(artifacts, 'failure.txt');
   const recoveryFailure = output.match(/^RECOVERY_VERIFY_FAILED: [^\r\n]+/m)?.[0];
   if (recoveryFailure) {
@@ -51,8 +49,10 @@ export async function failTask(run, stateFile, result, artifacts, {claims, objec
     'A lane process or container can still write; failure outcome requires inspection');
   require(objects.every(owned), 'Task holder changed; package outcome not written');
   result.blocked = true;
-  let failure = preexisting ? startup : failureFile && fs.existsSync(failureFile)
-    ? fs.readFileSync(failureFile, 'utf8') : startup || result.error || 'Lane failed before a failure report was written.';
+  let failure = preexisting ? 'The worktree already exists. Inspect it before a retry.' :
+    failureFile && fs.existsSync(failureFile) ? fs.readFileSync(failureFile, 'utf8') :
+      result.error || 'Lane failed before a failure report was written.';
+  let panelReference;
   if (!preexisting && artifacts && run.config.discardFailedWorktree === true) {
     const exchange = path.join(artifacts, 'exchange.json');
     const panel = fs.existsSync(exchange) ? exchange : path.join(artifacts, 'panel-findings.txt');
@@ -60,6 +60,15 @@ export async function failTask(run, stateFile, result, artifacts, {claims, objec
       fs.realpathSync(panel).startsWith(fs.realpathSync(run.runFolder) + path.sep) ? fs.readFileSync(panel, 'utf8') : '';
     const lastRound = panel === exchange && review ? JSON.stringify(JSON.parse(review).reviews || {}) :
       review.split(/^---[ \t]*\r?$/m).filter(part => part.trim()).at(-1) || '';
+    if (lastRound && lastRound !== '{}') {
+      const file = path.join(artifacts, 'panel-findings.txt');
+      if (!fs.existsSync(file)) {
+        try { fs.writeFileSync(file, lastRound + '\n', {flag: 'wx', mode: 0o600}); }
+        catch (error) { if (error.code !== 'EEXIST') throw error; }
+      }
+      if (fs.lstatSync(file).isFile() && fs.realpathSync(file) === file)
+        panelReference = {kind: 'crew_panel_artifact', path: file};
+    }
     failure = excerpt(failure) + `\nFull failure: ${failureFile}` +
       '\nFailed checkout cleanup is configured after Joppa confirms this outcome.' +
       (lastRound ? `\nReview findings (last round excerpt):\n${excerpt(lastRound)}\nFull review: ${panel}` : '');
@@ -79,6 +88,8 @@ export async function failTask(run, stateFile, result, artifacts, {claims, objec
     saveNode(object, {assignee: undefined, stage}, `Crew lane failed: ${code}.`),
     {op: 'note', target: object.address, id: randomUUID(), reply_to: null,
       text: `CREW_FAILURE\nTask: ${object.address}\nRun: ${runId}\nReason: ${code}\n${run.retained ? retainedLine(run.retained) + '\n' : ''}${(failure || 'Lane failed').trim()}`},
+    ...(panelReference ? [{op: 'note', target: object.address, id: `crew-panel-${runId}`,
+      reply_to: null, text: JSON.stringify(panelReference)}] : []),
     ...(split ? [{op: 'note', target: object.address, id: `crew-split-${runId}`, reply_to: null, text: split}] : [])]));
   require(claims.every(claim => {
     const commands = run.blockRequest.operations.map(row => row.command);

@@ -79,15 +79,7 @@ export function completionEvent(run, result, artifacts) {
   if (branchOutcome(run, result)) return {...event, event: 'READY', signal: branchOutcome(run, result)};
   if (result.blocked && result.code === 73) return {...event, signal: 'WORKTREE_PREEXISTED', summary: result.error};
   if (result.code === 0) return event;
-  if (!artifacts) {
-    // Startup refusals have no Medulla journal. Keep the complete refusal lines.
-    if (fs.existsSync(event.log)) {
-      const reasons = fs.readFileSync(event.log, 'utf8').split('\n')
-        .filter(line => /^run\.sh: /.test(line) && !/^run\.sh: (sources RO:|worktree RW:|shared |memory on|removed )/.test(line));
-      if (reasons.length) return {...event, node: 'startup', summary: reasons.join('\n')};
-    }
-    return event;
-  }
+  if (!artifacts) return {...event, node: 'startup', signal: result.reasonCode || 'LANE_STARTUP_FAILED'};
   const failure = path.join(artifacts, 'failure.txt');
   const detail = fs.existsSync(failure) ? fs.readFileSync(failure, 'utf8') : '';
   const originFile = path.join(artifacts, 'origin.json');
