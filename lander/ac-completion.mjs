@@ -49,7 +49,7 @@ async function inspect(config, policy, address, read, many) {
     : {relations_of: address, direction: 'incoming', relation: policy.relation};
   const rows = [];
   for await (const page of nodePages(read, {...query, kind: [...policy.task_kinds, ...policy.test_kinds],
-    fields: ['revision', 'parent']})) rows.push(...page.items);
+    status: ['red', 'yellow', 'orange', 'blue', 'green'], fields: ['revision', 'parent']})) rows.push(...page.items);
   const listed = await many(rows.map(row => row.address));
   need(listed.length === rows.length && listed.every(node =>
     rows.some(row => row.address === node.address && row.revision === node.current_revision) &&
