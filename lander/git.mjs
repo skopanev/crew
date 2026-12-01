@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {failedTestsByFile, failureEvidence, referenceFiles} from './failure-attribution.mjs';
+import {failedTestsByFile} from './failure-attribution.mjs';
 
 export const tooling = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const require = (ok, message) => { if (!ok) throw new Error(message); };
@@ -113,7 +113,8 @@ export function check(state, repo, heads, root, premerged = false) {
   let result;
   try {
     const setup = prepare(state, repo, attempt, log);
-    result = setup.passed ? runGate(state, repo, attempt, log, repo.gateCommands) : setup;
+    result = setup.passed ? runGate(state, repo, attempt, log, repo.gateCommands) :
+      {...setup, infrastructure:setup.infrastructure ?? 'GATE_INTERRUPTED'};
   } finally { fs.closeSync(log); }
   return {...result, commit, attempt};
 }
@@ -188,21 +189,19 @@ export function candidate(state, repo, heads, root) {
   return {...checkedCandidate(state, repo, heads, root), deferred:[]};
 }
 
-function runFailedFiles(state, repo, attempt, log, failures) {
+function runFailedFiles(state, repo, attempt, log, commit, failures) {
   let result;
   for (const [file, names] of failures) {
     const command = [...repo.notReproduced.command, file].map(arg => "'" + arg.replaceAll("'", "'\\''") + "'").join(' ');
     result = runGate(state, repo, fs.mkdtempSync(path.join(attempt, 'file-')), log, [command],
       {test_report: JSON.stringify(repo.testReport)});
-    if (!result.receipt || result.retainCheckout) return result;
+    if (!result.receipt || result.infrastructure) return result;
     const receipt = read(result.receipt), rows = receipt.test_report?.results;
-    if (receipt.unchanged !== true || !Array.isArray(rows) || !rows.length || rows.some(row => row.file !== file)) {
-      return result.infrastructure ? result : {...result, infrastructure:'GATE_INTERRUPTED'};
-    }
+    if (receipt.base !== commit || receipt.unchanged !== true || !Array.isArray(rows) ||
+        !rows.length || rows.some(row => row.file !== file)) return {...result, infrastructure:'GATE_INTERRUPTED'};
     const outcomes = new Map(rows.filter(row => names.has(row.test)).map(row => [row.test, row.outcome]));
     const failedTests = [...names].filter(name => outcomes.get(name) === 'fail');
     if (failedTests.length) return {passed:false, receipt:result.receipt, failedTests};
-    if (result.infrastructure) return result;
     if ([...names].some(name => outcomes.get(name) !== 'pass')) return {...result, infrastructure:'GATE_INTERRUPTED'};
     // The sample confirms these cases. Landing still requires a full gate.
     result = {...result, passed:true};
@@ -222,10 +221,16 @@ function checkBranch(state, repo, root, before, tasks, failures = null) {
   let result;
   try {
     const setup = prepare(state, repo, attempt, log);
-    if (!setup.passed) result = selected && !setup.infrastructure ? {...setup, infrastructure:'GATE_INTERRUPTED'} : setup;
-    else if (selected) result = runFailedFiles(state, repo, attempt, log, selected);
-    else result = runGate(state, repo, attempt, log, repo.branchGateCommands, {
-      LANDER_BRANCH_BASE:before, LANDER_BRANCH_HEAD:commit, LANDER_BRANCH_TASKS:JSON.stringify(tasks)});
+    if (!setup.passed) result = {...setup, infrastructure:setup.infrastructure ?? 'GATE_INTERRUPTED'};
+    else if (selected) result = runFailedFiles(state, repo, attempt, log, commit, selected);
+    else {
+      result = runGate(state, repo, attempt, log, repo.branchGateCommands, {
+        LANDER_BRANCH_BASE:before, LANDER_BRANCH_HEAD:commit, LANDER_BRANCH_TASKS:JSON.stringify(tasks)});
+      if (!result.infrastructure) {
+        const receipt = read(result.receipt);
+        if (receipt.base !== commit || receipt.unchanged !== true) result.infrastructure = 'GATE_INTERRUPTED';
+      }
+    }
   } finally { fs.closeSync(log); }
   const evidence = {...result, base:before, commit, attempt, tasks};
   attempts.push(evidence);
@@ -255,12 +260,17 @@ function checkedCandidate(state, repo, heads, root, branchGates = false, failure
     }
     else {
       if (branchGates && !excluded) {
-        const result = checkBranch(state, repo, root, before, unit.map(item => item.address), failures);
-        // A branch receipt does not authorize the target push.
-        if (result.infrastructure) return interrupted(result);
-        if (!result.passed) {
-          git(state.checkout, 'reset', '--hard', before);
-          git(state.checkout, 'clean', '-fdx');
+        const combined = git(state.checkout, 'rev-parse', 'HEAD');
+        // Run the branch on the target alone before assigning a failure to it.
+        const isolated = merge(state, unit, repo);
+        if (isolated.infrastructure) return interrupted(isolated);
+        const result = isolated.conflict ? null : checkBranch(state, repo, root, state.base,
+          unit.map(item => item.address), failures);
+        if (result?.infrastructure) return interrupted(result);
+        const branchFailed = result && !result.passed;
+        git(state.checkout, 'reset', '--hard', branchFailed ? before : combined);
+        git(state.checkout, 'clean', '-fdx');
+        if (branchFailed) {
           for (const item of unit) failed[item.address] = 'BRANCH_GATE_FAIL';
           if (failures) excluded = true;
           continue;
@@ -279,7 +289,7 @@ function checkedCandidate(state, repo, heads, root, branchGates = false, failure
     if (checked.receipt && repo.testReport && repo.notReproduced && !repo.noNewRed) {
       const receipt = read(checked.receipt);
       const log = path.join(path.dirname(checked.receipt), 'test-report', 'native.log');
-      if (receipt.unchanged) {
+      if (receipt.base === checked.commit && receipt.unchanged === true) {
         failedTests = failedTestsByFile(receipt.test_report?.results);
         if (!failedTests.size && fs.existsSync(log)) failedTests = failedTestsByFile([], fs.readFileSync(log, 'utf8'));
       }
@@ -303,34 +313,6 @@ function checkedCandidate(state, repo, heads, root, branchGates = false, failure
       if (checked.passed) return {accepted, failed, checked};
     }
   }
-  if (checked.receipt && !repo.noNewRed && accepted.length > 1) {
-    const folder = path.join(path.dirname(checked.receipt), 'test-report');
-    const changes = accepted.map(item => ({...item, files:git(state.checkout, 'diff', '--name-only', '-z',
-      git(state.checkout, 'merge-base', state.base, item.head), item.head).split('\0').filter(Boolean)}));
-    const known = new Set([...git(state.checkout, 'ls-files', '-z').split('\0').filter(Boolean), ...changes.flatMap(item => item.files)]);
-    const evidence = name => fs.existsSync(path.join(folder,name)) ? fs.readFileSync(path.join(folder,name),'utf8') : '';
-    const {files, references} = failureEvidence(evidence('native.log'), evidence(repo.testReport?.path || 'results.xml'), known);
-    const matches = changes.flatMap(item => {
-      const sources = referenceFiles(references, item.files, file => {
-        const entry = git(state.checkout, '--literal-pathspecs', 'ls-tree', item.head, '--', file);
-        if (!/^100(?:644|755) blob /.test(entry)) return null;
-        return git(state.checkout, 'show', item.head + ':' + file);
-      });
-      const matchedFiles = [...new Set([...item.files.filter(file => files.includes(file)), ...sources.map(item => item.file)])].sort();
-      const matchedReferences = [...new Map(sources.flatMap(item => item.references).map(item => [JSON.stringify(item), item])).values()];
-      return matchedFiles.length ? [{...item, matchedFiles, references:matchedReferences}] : [];
-    });
-    const attribution = {files, references, matches:matches.map(item => ({address:item.address, head:item.head,
-      files:item.matchedFiles, references:item.references}))};
-    write(path.join(checked.attempt,'artifacts/failure-attribution.json'),attribution);
-    const units = branchUnits(matches);
-    if (units.length === 1) {
-      const key = units[0][0].branch || units[0][0].address;
-      const unit = branchUnits(accepted).find(unit => (unit[0].branch || unit[0].address) === key);
-      return {accepted:[], failed:{...failed, ...Object.fromEntries(unit.map(item => [item.address, 'BRANCH_GATE_FAIL']))},
-        pending:'TASK_REJECTED', checked, attribution};
-    }
-  }
   const baseline = check(state, repo, [], root);
   if (baseline.infrastructure) return interrupted(baseline);
   const red = !baseline.passed && Boolean(repo.noNewRed) && tolerates(state, baseline, baseline);
@@ -349,14 +331,10 @@ function checkedCandidate(state, repo, heads, root, branchGates = false, failure
   }
   const unit = units[upper - 1], result = check(state, repo, unit, root);
   if (result.infrastructure) return interrupted(result);
-  if (!green(result)) return {accepted:[], failed:{...failed,
+  const isolated = result.receipt && read(result.receipt);
+  if (!result.conflict && isolated?.base === result.commit && isolated?.unchanged === true && !green(result)) return {accepted:[], failed:{...failed,
     ...Object.fromEntries(unit.map(item => [item.address, 'BRANCH_GATE_FAIL']))}, pending:'TASK_REJECTED', checked:result};
-  // The branch passes alone. Restore its red prefix and keep that receipt as the interaction proof.
-  checked = check(state, repo, units.slice(0, upper).flat(), root);
-  if (checked.infrastructure) return interrupted(checked);
-  if (green(checked)) return {accepted: [], failed, pending: 'CANDIDATE_NOT_GREEN', checked};
-  return {accepted:[], failed:{...failed, ...Object.fromEntries(unit.map(item =>
-    [item.address, checked.conflict ? 'INTERACTION_CONFLICT' : 'INTERACTION_FAIL']))}, pending:'TASK_REJECTED', checked};
+  return {accepted:[], failed, pending:'CANDIDATE_NOT_GREEN', checked};
 }
 export function cleanup(state, root, cleanupCommand) {
   if (!state?.checkout || !fs.existsSync(state.checkout)) return;
