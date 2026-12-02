@@ -75,7 +75,7 @@ def prepare():
     operations = claims.claim_operations({"joppa": {"objects": {item["address"]: item for item in items}}},
         [{"id": item["address"], "revision": item["current_revision"]} for item in items], claims.marker(target))
     batch = flow_batch.settings(config)
-    require(not batch or flow_batch.ready(batch, items, config.get("urgent_tag")), "batch waits for its configured minimum, age or idle producer")
+    require(not batch or flow_batch.ready(batch, items, config.get("urgent_tag")), "batch waits for its configured minimum or manual request")
     publication.mutate(api, target / "claim.json", "joppa_batch",
                        {"workspace": config["workspace"], "operations": operations})
     claim = read(target / "claim.json")
@@ -95,6 +95,9 @@ def prepare():
     # File-based flows read input.json and do not need an assignment in the environment.
     if inline == "true":
         emit("assignment", assignment)
+    if batch and batch.get("manual_start_file"):
+        require(flow_batch.ready(batch, items, config.get("urgent_tag"), consume=True),
+                "manual batch request is no longer present")
     signal("PREPARED", "Selected object, configured context and execution claim are ready")
 
 

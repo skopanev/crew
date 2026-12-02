@@ -109,7 +109,7 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
   const batch = config.batch;
   const fields = [...new Set(['title', 'kind', 'parent', 'revision', 'data.tags', 'data.stage',
     ...flow.order.map(item => item.field),
-    ...[batch?.by, batch?.age_field, batch?.unit_field].filter(Boolean).map(batchProjection)])];
+    ...[batch?.by, batch?.unit_field].filter(Boolean).map(batchProjection)])];
   if (freeSlots <= 0) return {count:0,filtered:0,next:null,candidates:[],queue:[],exhausted:false};
   const query = selectionQuery(config, flow.selection,
     {fields, excludeTags: config.exclude_tags, limit: Math.min(100, freeSlots),
@@ -128,13 +128,14 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
   const result = next => ({count:rows.length,filtered,next,
     candidates:batch ? (next ? [next] : []) : eligible.slice(0,freeSlots),
     queue:batchQueue(batch,rows,config.exclude_tags,config.slot),exhausted});
+  const priorityTag = urgentTag(config);
   const ready = full => {
     for (const row of eligible) {
       const group = batch.by ? eligible.filter(item=>batchField(item,batch.by)===batchField(row,batch.by)) : eligible;
-      const items = batchItems(batch,[row,...group.filter(item=>item!==row)],urgentTag(config));
+      const items = batchItems(batch,[row,...group.filter(item=>item!==row)],priorityTag);
       const size = batch.unit_field ? new Set(items.map(item=>batchField(item,batch.unit_field))).size : items.length;
-      const urgent = urgentTag(config) && items.some(item=>(batchField(item,'data.tags') || []).includes(urgentTag(config)));
-      if ((!full || size>=batch.size || urgent) && batchReady(batch,items,Date.now(),urgentTag(config))) return items[0];
+      const urgent = priorityTag && items.some(item=>(batchField(item,'data.tags') || []).includes(priorityTag));
+      if ((!full || size >= batch.size || urgent) && batchReady(batch,items,priorityTag)) return items[0];
     }
     return null;
   };
