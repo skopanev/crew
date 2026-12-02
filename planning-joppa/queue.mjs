@@ -130,7 +130,7 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
     queue:batchQueue(batch,rows,config.exclude_tags,config.slot),exhausted});
   const idle = new Map();
   const lander = batch?.by === 'data.repository' && flow.selection.kind === 'task' && flow.selection.data?.stage === 'to_land';
-  const priorityTag = lander ? undefined : urgentTag(config);
+  const priorityTag = urgentTag(config);
   const ready = async full => {
     for (const row of eligible) {
       const group = batch.by ? eligible.filter(item=>batchField(item,batch.by)===batchField(row,batch.by)) : eligible;
@@ -138,7 +138,7 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
       const size = batch.unit_field ? new Set(items.map(item=>batchField(item,batch.unit_field))).size : items.length;
       const urgent = priorityTag && items.some(item=>(batchField(item,'data.tags') || []).includes(priorityTag));
       if ((full && size < batch.size && !urgent) || !batchReady(batch,items,Date.now(),priorityTag)) continue;
-      if (lander && size < (batch.min_size ?? 1)) {
+      if (lander && !urgent && size < (batch.min_size ?? 1)) {
         const repository = batchField(row, batch.by);
         if (typeof repository !== 'string' || !repository) continue;
         if (!idle.has(repository)) idle.set(repository, await dolberIdle(read, repository));
