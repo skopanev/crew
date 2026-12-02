@@ -191,14 +191,18 @@ export function candidate(state, repo, heads, root) {
 
 function runFailedFiles(state, repo, attempt, log, commit, failures) {
   let result;
-  for (const [file, names] of failures) {
-    const command = [...repo.notReproduced.command, file].map(arg => "'" + arg.replaceAll("'", "'\\''") + "'").join(' ');
+  const groups = repo.id === 'finik-app' ? [failures] : failures.map(entry => [entry]);
+  for (const group of groups) {
+    const files = group.map(([file]) => file);
+    const names = new Set(group.flatMap(([, names]) => [...names]));
+    const command = [...(repo.failureSampleCommand ?? repo.notReproduced.command), ...files]
+      .map(arg => "'" + arg.replaceAll("'", "'\\''") + "'").join(' ');
     result = runGate(state, repo, fs.mkdtempSync(path.join(attempt, 'file-')), log, [command],
       {test_report: JSON.stringify(repo.testReport)});
     if (!result.receipt || result.infrastructure) return result;
     const receipt = read(result.receipt), rows = receipt.test_report?.results;
     if (receipt.base !== commit || receipt.unchanged !== true || !Array.isArray(rows) ||
-        !rows.length || rows.some(row => row.file !== file)) return {...result, infrastructure:'GATE_INTERRUPTED'};
+        !rows.length || rows.some(row => !files.includes(row.file))) return {...result, infrastructure:'GATE_INTERRUPTED'};
     const outcomes = new Map(rows.filter(row => names.has(row.test)).map(row => [row.test, row.outcome]));
     const failedTests = [...names].filter(name => outcomes.get(name) === 'fail');
     if (failedTests.length) return {passed:false, receipt:result.receipt, failedTests};
@@ -242,6 +246,7 @@ function checkBranch(state, repo, root, before, tasks, failures = null) {
 function checkedCandidate(state, repo, heads, root, branchGates = false, failures = null) {
   let accepted = [], failed = {};
   let excluded = false;
+  const appSample = repo.id === 'finik-app' && repo.failureSampleCommand;
   merge(state, [], repo);
   const interrupted = result => ({accepted: [], failed, pending: result.infrastructure, checked: result});
   if (failures) {
@@ -280,10 +285,17 @@ function checkedCandidate(state, repo, heads, root, branchGates = false, failure
     }
   }
   if (!accepted.length) return {accepted:[], failed, pending:'TASK_REJECTED'};
+  if (appSample && failures && !excluded) return {accepted:[], failed, pending:'CANDIDATE_NOT_GREEN'};
   let checked = check(state, repo, accepted, root, true);
   if (checked.infrastructure) return interrupted(checked);
   if (checked.passed) return {accepted, failed, checked};
   if (failures) return {accepted:[], failed, pending:excluded ? 'TASK_REJECTED' : 'CANDIDATE_NOT_GREEN', checked};
+  if (appSample) {
+    const receipt = checked.receipt && read(checked.receipt);
+    const tests = receipt?.base === checked.commit && receipt.unchanged === true && failedTestsByFile(receipt.test_report?.results);
+    if (tests?.size) return checkedCandidate(state, repo, heads, root, true, tests);
+    return {accepted:[], failed, pending:'CANDIDATE_NOT_GREEN', checked};
+  }
   if (!branchGates && repo.branchGateCommands) {
     let failedTests;
     if (checked.receipt && repo.testReport && repo.notReproduced && !repo.noNewRed) {

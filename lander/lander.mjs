@@ -35,6 +35,10 @@ function settings() {
   require(repo.branchGateCommands == null || Array.isArray(repo.branchGateCommands) && repo.branchGateCommands.length > 0 &&
     repo.branchGateCommands.every(command => typeof command === 'string' && command.trim()),
   'Repository branchGateCommands must contain nonempty shell commands');
+  require(repo.failureSampleCommand === undefined || repo.id === 'finik-app' && repo.testReport &&
+    Array.isArray(repo.failureSampleCommand) && repo.failureSampleCommand.length > 0 &&
+    repo.failureSampleCommand.every(arg => typeof arg === 'string' && arg && !arg.includes('\0')),
+    'App failureSampleCommand requires a report and command arguments');
   require(repo.cleanupCommand == null || typeof repo.cleanupCommand === 'string' && repo.cleanupCommand.trim(),
     'Repository cleanupCommand must be a nonempty shell command');
   require(repo.afterLanded == null || Array.isArray(repo.afterLanded) && repo.afterLanded.length > 0
