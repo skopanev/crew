@@ -106,6 +106,16 @@ export function batchReady(batch, rows, now = Date.now(), urgentTag) {
   });
 }
 
+export async function dolberIdle(read, repository) {
+  const {total, groups} = await read('joppa_objects', {kind:'task', parent:'*',
+    data:{repository, stage:'to_implement'}, group_by:['assignee']});
+  if (!Number.isSafeInteger(total) || total < 0 || !Array.isArray(groups) || groups.some(group =>
+    !Object.hasOwn(group, 'assignee') || group.assignee !== null && typeof group.assignee !== 'string' ||
+    !Number.isSafeInteger(group.count) || group.count < 0) || groups.reduce((sum, group) => sum + group.count, 0) !== total)
+    throw new Error('Joppa returned incomplete Dolber assignee counts');
+  return !groups.some(group => group.assignee && group.count > 0);
+}
+
 export const batchCompare = order => (a, b) => {
   for (const {field, direction, values} of order) {
     let left = batchField(a, field) ?? null, right = batchField(b, field) ?? null;
