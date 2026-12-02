@@ -39,6 +39,7 @@ export function completionPolicy(config, schema) {
 async function inspect(config, policy, address, read, many) {
   const ac = await read('joppa_objects', {address});
   if (!present(ac) || ac.kind !== policy.kind || nodeAssignee(ac)) return {ac, ready: false, reason: 'AC unavailable or assigned'};
+  if (!['to_implement', policy.done_stage].includes(data(ac).stage)) return {ac, ready: false, reason: 'AC is not in implementation'};
   const sourceFields = Object.entries(config._completionTypes[ac.kind]?.references ?? {})
     .filter(([, reference]) => config._completionTypes[reference.target]?.source === true);
   if (sourceFields.some(([field, reference]) => reference.multiple
@@ -103,12 +104,15 @@ export async function completeACs(config, input, state, result, {read, many, wri
         await write(outcome.rollback);
         Object.assign(outcome, {status: 'reopened', needs_recovery: false}); continue;
       }
+      if (outcome.request && !['to_implement', policy.done_stage].includes(data(await read('joppa_objects', {address})).stage)) {
+        Object.assign(outcome, {status: 'owner_changed', needs_recovery: false, reason: 'AC is not in implementation'}); continue;
+      }
       const before = outcome.request ? null : await inspect(config, policy, address, read, many);
       if (before && revisions.has(address) && (!Number.isSafeInteger(revisions.get(address)) ||
           before.ac.current_revision !== revisions.get(address))) {
         Object.assign(outcome, {status:'waiting', reason:'AC changed after the completion scan'}); continue;
       }
-      if (before && (!before.ready || data(before.ac).stage === policy.done_stage)) {
+      if (before && (!before.ready || data(before.ac).stage !== 'to_implement')) {
         Object.assign(outcome, {status: before.ready ? 'already_done' : 'waiting', reason: before.reason}); continue;
       }
       const reason = 'Every current Task is done and every current Test has a recorded passing result.';
