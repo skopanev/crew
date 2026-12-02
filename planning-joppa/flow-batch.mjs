@@ -6,14 +6,15 @@ const fieldName = value => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_.-
 export function batchSettings(batch) {
   if (batch === undefined) return null;
   if (!batch || typeof batch !== 'object' || Array.isArray(batch) ||
-      Object.keys(batch).some(key => !['size', 'by', 'unit_field', 'min_size', 'manual_start_file'].includes(key)) ||
+      Object.keys(batch).some(key => !['size', 'by', 'unit_field', 'min_size', 'manual_start_file', 'wait_for_urgent'].includes(key)) ||
       !Number.isSafeInteger(batch.size) || batch.size < 1 || batch.size > 50 ||
       batch.by !== undefined && !fieldName(batch.by) ||
       batch.unit_field !== undefined && !fieldName(batch.unit_field) ||
       batch.min_size !== undefined && (!Number.isSafeInteger(batch.min_size) || batch.min_size < 1 || batch.min_size > batch.size) ||
+      batch.wait_for_urgent !== undefined && typeof batch.wait_for_urgent !== 'boolean' ||
       batch.manual_start_file !== undefined &&
         (typeof batch.manual_start_file !== 'string' || !isAbsolute(batch.manual_start_file))) {
-    throw new Error('batch needs size 1..50, min_size <= size, and an absolute manual_start_file if set');
+    throw new Error('batch needs size 1..50, min_size <= size, an absolute manual_start_file, and a boolean wait_for_urgent if set');
   }
   return batch;
 }
@@ -67,11 +68,15 @@ export function queueLabel(queue = [], occupied, landing = [], complete = true, 
     `${label ?? '(unknown)'} ${value.unknown || ungrouped ? 'unknown' : value.landing.size} landing / ${!complete || value.unknown || ungrouped ? 'unknown' : value.waiting.size} queued`).join(' · ')})` : '');
 }
 
-export function batchItems(batch, rows, urgentTag) {
+export function batchUrgent(row, tag, parents) {
+  return Boolean(tag && ((batchField(row, 'data.tags') || []).includes(tag) || parents?.has(batchField(row, 'parent'))));
+}
+
+export function batchItems(batch, rows, urgentTag, parents) {
   if (!batch.unit_field) {
     if (rows.length && urgentTag) {
-      const urgent = (batchField(rows[0], 'data.tags') || []).includes(urgentTag);
-      rows = rows.filter(row => (batchField(row, 'data.tags') || []).includes(urgentTag) === urgent);
+      const urgent = batchUrgent(rows[0], urgentTag, parents);
+      rows = rows.filter(row => batchUrgent(row, urgentTag, parents) === urgent);
     }
     return rows.slice(0, batch.size);
   }
@@ -84,7 +89,7 @@ export function batchItems(batch, rows, urgentTag) {
   }
   const selected = [];
   let count = 0;
-  const urgent = members => members.some(row => (batchField(row, 'data.tags') || []).includes(urgentTag));
+  const urgent = members => members.some(row => batchUrgent(row, urgentTag, parents));
   const anchorUrgent = urgentTag && rows.length ? urgent(units.get(batchField(rows[0], batch.unit_field))) : undefined;
   for (const members of units.values()) {
     if (anchorUrgent !== undefined && urgent(members) !== anchorUrgent) continue;
@@ -96,13 +101,15 @@ export function batchItems(batch, rows, urgentTag) {
   return selected;
 }
 
-export function batchReady(batch, rows, urgentTag) {
-  if (urgentTag && rows.some(row => (batchField(row, 'data.tags') || []).includes(urgentTag))) return true;
-  const size = batch?.unit_field ? new Set(rows.map(row => batchField(row, batch.unit_field))).size : rows.length;
-  if (!batch || size >= (batch.min_size ?? 1)) return true;
-  if (!rows.length || !batch.manual_start_file) return false;
-  const flag = lstatSync(batch.manual_start_file, {throwIfNoEntry: false});
+export function batchFlag(batch) {
+  const flag = batch.manual_start_file && lstatSync(batch.manual_start_file, {throwIfNoEntry: false});
   return Boolean(flag?.isFile() && flag.size === 0);
+}
+
+export function batchReady(batch, rows, urgentTag, parents) {
+  if (rows.some(row => batchUrgent(row, urgentTag, parents))) return true;
+  const size = batch?.unit_field ? new Set(rows.map(row => batchField(row, batch.unit_field))).size : rows.length;
+  return !batch || size >= (batch.min_size ?? 1) || rows.length > 0 && batchFlag(batch);
 }
 
 export const batchCompare = order => (a, b) => {

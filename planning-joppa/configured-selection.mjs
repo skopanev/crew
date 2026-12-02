@@ -30,6 +30,11 @@ export async function configuredSelection({config, root, tokenFile, signal, rows
     if(occupied?.get(profile.slot)>0){queueComplete=false;continue;}
     const read=async(tool,args)=>{
       if(tool!=='joppa_objects'||args.address)throw new Error('Queue discovery uses native lists only');
+      if(profile.batch?.wait_for_urgent && (args.kind==='ac'||args.data?.stage==='to_implement')){
+        const key=JSON.stringify(args);
+        if(!snapshots.has(key))snapshots.set(key,await selectedRead(tool,args));
+        return snapshots.get(key);
+      }
       const {repository,...data}=args.data ?? {};
       const query={...args,workspace:profile.workspace,...(slotted?{limit:100,data,
         data_any:{...args.data_any,repository:repositories},fields:[...new Set([...(args.fields ?? []),'data.repository'])]}:{})};

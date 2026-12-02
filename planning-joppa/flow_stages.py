@@ -73,7 +73,8 @@ def prepare():
     flow_context.write_snapshot(target, config, assignment)
     items = members(assignment)
     batch = flow_batch.settings(config)
-    require(not batch or flow_batch.ready(batch, items, config.get("urgent_tag")), "batch waits for its configured minimum or manual request")
+    urgent_parents = assignment.get("urgent_parents", ())
+    require(not batch or flow_batch.ready(batch, items, config.get("urgent_tag"), urgent_parents), "batch waits for its configured minimum or manual request")
     claim = claims.acquire(api, config, target, items)
     if config.get("related"):
         assignment["context"] = flow_context.related_context(api, config, selected, assignment["schema"])
@@ -92,7 +93,7 @@ def prepare():
     if inline == "true":
         emit("assignment", assignment)
     if batch and batch.get("manual_start_file"):
-        require(flow_batch.ready(batch, items, config.get("urgent_tag"), consume=True),
+        require(flow_batch.ready(batch, items, config.get("urgent_tag"), urgent_parents, consume=True),
                 "manual batch request is no longer present")
     signal("PREPARED", "Selected object, configured context and execution claim are ready")
 
