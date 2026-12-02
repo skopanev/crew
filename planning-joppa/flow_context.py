@@ -210,7 +210,7 @@ def load(api, config, address):
     anchor = {**selected, "revision": selected["current_revision"], "parent": selected["document"].get("parent")}
     if not claim and not admitted_rows(config, [anchor]):
         return {"workspace": workspace, "selected": selected, "skip_reason": "configured admission rejected the selected object"}
-    fields = ["revision", *(["data.tags"] if config.get("exclude_tags") or "urgent_tag" in config else []), *([flow_batch.projection(batch[key]) for key in ("by", "unit_field", "age_field") if batch.get(key)] if batch else []),
+    fields = ["revision", *(["data.tags"] if config.get("exclude_tags") or "urgent_tag" in config else []), *([flow_batch.projection(batch[key]) for key in ("by", "unit_field") if batch.get(key)] if batch else []),
               *[item["field"] for item in config.get("order", [])]]
     if config.get("admission_module"):
         fields.extend(["title", "kind", "parent"])
@@ -319,7 +319,7 @@ def load(api, config, address):
             require(not batch.get("unit_field") or flow_batch.field(item, batch["unit_field"]) ==
                     flow_batch.field(candidate, batch["unit_field"]), "batch unit changed during selection")
             items.append(item)
-        require(flow_batch.ready(batch, items, config.get("urgent_tag")), "batch waits for its configured minimum or age")
+        require(flow_batch.ready(batch, items, config.get("urgent_tag")), "batch waits for its configured minimum or manual request")
         assignment["items"] = items
     return assignment
 

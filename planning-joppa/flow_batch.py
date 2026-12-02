@@ -1,6 +1,7 @@
 """Configured grouping and ordering for one atomic flow claim."""
 from functools import cmp_to_key
-from datetime import datetime, timezone
+from pathlib import Path
+from stat import S_ISREG
 import re
 
 from common import require
@@ -10,7 +11,7 @@ def settings(config):
     batch = config.get("batch")
     if batch is None:
         return None
-    require(isinstance(batch, dict) and set(batch) <= {"size", "by", "unit_field", "min_size", "max_wait_seconds", "age_field"},
+    require(isinstance(batch, dict) and set(batch) <= {"size", "by", "unit_field", "min_size", "manual_start_file"},
             "batch has unsupported fields")
     require(type(batch.get("size")) is int and 1 <= batch["size"] <= 50, "batch.size must be 1..50")
     require(batch.get("by") is None or isinstance(batch["by"], str) and
@@ -19,11 +20,8 @@ def settings(config):
             re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,127}", batch["unit_field"]), "batch.unit_field must name a field")
     require(type(batch.get("min_size", 1)) is int and 1 <= batch.get("min_size", 1) <= batch["size"],
             "batch.min_size must be 1..size")
-    require(("max_wait_seconds" in batch) == ("age_field" in batch), "batch wait needs age_field")
-    if "max_wait_seconds" in batch:
-        require(type(batch["max_wait_seconds"]) is int and batch["max_wait_seconds"] > 0 and
-                isinstance(batch["age_field"], str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,127}", batch["age_field"]),
-                "batch wait needs positive seconds and a timestamp field")
+    require("manual_start_file" not in batch or isinstance(batch["manual_start_file"], str) and
+            Path(batch["manual_start_file"]).is_absolute(), "batch.manual_start_file must be absolute")
     return batch
 
 
@@ -102,22 +100,21 @@ def select(batch, rows, urgent_tag=None):
     return selected
 
 
-def ready(batch, rows, urgent_tag=None):
-    if rows and urgent_tag and any(urgent_tag in (field(row, 'data.tags') or []) for row in rows):
-        return True
-    size = len({field(row, batch["unit_field"]) for row in rows}) if batch.get("unit_field") else len(rows)
-    if size >= batch.get("min_size", 1):
-        return True
+def ready(batch, rows, urgent_tag=None, *, consume=False):
     if not rows:
         return False
-    if "max_wait_seconds" not in batch:
-        return False
-    for row in rows:
-        try:
-            value = field(row, batch["age_field"])
-            at = datetime.fromisoformat(value.replace("Z", "+00:00")) if isinstance(value, str) else None
-            if at and at.tzinfo and (datetime.now(timezone.utc) - at).total_seconds() >= batch["max_wait_seconds"]:
-                return True
-        except ValueError:
-            pass
-    return False
+    urgent = urgent_tag and any(urgent_tag in (field(row, 'data.tags') or []) for row in rows)
+    size = len({field(row, batch["unit_field"]) for row in rows}) if batch.get("unit_field") else len(rows)
+    normal = bool(urgent) or size >= batch.get("min_size", 1)
+    if not batch.get("manual_start_file") or normal and not consume:
+        return normal
+    flag = Path(batch["manual_start_file"])
+    try:
+        info = flag.lstat()
+        if not S_ISREG(info.st_mode) or info.st_size:
+            return normal
+        if consume:
+            flag.unlink()
+        return True
+    except FileNotFoundError:
+        return normal

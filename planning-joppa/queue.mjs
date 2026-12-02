@@ -2,7 +2,7 @@
 import {urgentTag, selectionQuery, normalizeUrgent, selectionPages, selectionUnits} from './urgent.mjs';
 import {api} from '../lane-launcher/joppa.mjs';
 import {validateNodeFilter} from '../lane-launcher/task-filter.mjs';
-import {batchSettings, batchField, batchReady, batchProjection, batchItems, batchQueue, dolberIdle} from './flow-batch.mjs';
+import {batchSettings, batchField, batchReady, batchProjection, batchItems, batchQueue} from './flow-batch.mjs';
 import {retryPolicy} from './retry.mjs';
 import {nativeChildFilter} from './child-filter.mjs';
 import {admissionSettings} from './configured-admission.mjs';
@@ -109,7 +109,7 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
   const batch = config.batch;
   const fields = [...new Set(['title', 'kind', 'parent', 'revision', 'data.tags', 'data.stage',
     ...flow.order.map(item => item.field),
-    ...[batch?.by, batch?.age_field, batch?.unit_field].filter(Boolean).map(batchProjection)])];
+    ...[batch?.by, batch?.unit_field].filter(Boolean).map(batchProjection)])];
   if (freeSlots <= 0) return {count:0,filtered:0,next:null,candidates:[],queue:[],exhausted:false};
   const query = selectionQuery(config, flow.selection,
     {fields, excludeTags: config.exclude_tags, limit: Math.min(100, freeSlots),
@@ -128,23 +128,14 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
   const result = next => ({count:rows.length,filtered,next,
     candidates:batch ? (next ? [next] : []) : eligible.slice(0,freeSlots),
     queue:batchQueue(batch,rows,config.exclude_tags,config.slot),exhausted});
-  const idle = new Map();
-  const lander = batch?.by === 'data.repository' && flow.selection.kind === 'task' && flow.selection.data?.stage === 'to_land';
   const priorityTag = urgentTag(config);
-  const ready = async full => {
+  const ready = full => {
     for (const row of eligible) {
       const group = batch.by ? eligible.filter(item=>batchField(item,batch.by)===batchField(row,batch.by)) : eligible;
       const items = batchItems(batch,[row,...group.filter(item=>item!==row)],priorityTag);
       const size = batch.unit_field ? new Set(items.map(item=>batchField(item,batch.unit_field))).size : items.length;
       const urgent = priorityTag && items.some(item=>(batchField(item,'data.tags') || []).includes(priorityTag));
-      if ((full && size < batch.size && !urgent) || !batchReady(batch,items,Date.now(),priorityTag)) continue;
-      if (lander && !urgent && size < (batch.min_size ?? 1)) {
-        const repository = batchField(row, batch.by);
-        if (typeof repository !== 'string' || !repository) continue;
-        if (!idle.has(repository)) idle.set(repository, await dolberIdle(read, repository));
-        if (!idle.get(repository)) continue;
-      }
-      return items[0];
+      if ((!full || size >= batch.size || urgent) && batchReady(batch,items,priorityTag)) return items[0];
     }
     return null;
   };
@@ -167,8 +158,8 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
       eligible.push(row);
       if (!batch && eligible.length>=freeSlots) return result(eligible[0]);
     }
-    if (batch) {const next=await ready(true);if(next)return result(next);}
+    if (batch) {const next=ready(true);if(next)return result(next);}
   }
   exhausted=true;
-  return result(batch ? await ready(false) : eligible[0] ?? null);
+  return result(batch ? ready(false) : eligible[0] ?? null);
 }

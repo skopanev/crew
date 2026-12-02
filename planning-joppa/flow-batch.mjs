@@ -1,17 +1,19 @@
-// Batch waiting uses the configured size and timestamp.
+// Batch readiness uses the configured size, urgent tag, or manual flag.
+import {lstatSync} from 'node:fs';
+import {isAbsolute} from 'node:path';
+
 const fieldName = value => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_.-]{0,127}$/.test(value);
 export function batchSettings(batch) {
   if (batch === undefined) return null;
   if (!batch || typeof batch !== 'object' || Array.isArray(batch) ||
-      Object.keys(batch).some(key => !['size', 'by', 'unit_field', 'min_size', 'max_wait_seconds', 'age_field'].includes(key)) ||
+      Object.keys(batch).some(key => !['size', 'by', 'unit_field', 'min_size', 'manual_start_file'].includes(key)) ||
       !Number.isSafeInteger(batch.size) || batch.size < 1 || batch.size > 50 ||
       batch.by !== undefined && !fieldName(batch.by) ||
       batch.unit_field !== undefined && !fieldName(batch.unit_field) ||
       batch.min_size !== undefined && (!Number.isSafeInteger(batch.min_size) || batch.min_size < 1 || batch.min_size > batch.size) ||
-      batch.max_wait_seconds !== undefined && (!Number.isSafeInteger(batch.max_wait_seconds) || batch.max_wait_seconds < 1) ||
-      (batch.max_wait_seconds !== undefined) !== (batch.age_field !== undefined) ||
-      batch.age_field !== undefined && !fieldName(batch.age_field)) {
-    throw new Error('batch needs size 1..50, min_size <= size, paired age fields');
+      batch.manual_start_file !== undefined &&
+        (typeof batch.manual_start_file !== 'string' || !isAbsolute(batch.manual_start_file))) {
+    throw new Error('batch needs size 1..50, min_size <= size, and an absolute manual_start_file if set');
   }
   return batch;
 }
@@ -94,26 +96,13 @@ export function batchItems(batch, rows, urgentTag) {
   return selected;
 }
 
-export function batchReady(batch, rows, now = Date.now(), urgentTag) {
+export function batchReady(batch, rows, urgentTag) {
   if (urgentTag && rows.some(row => (batchField(row, 'data.tags') || []).includes(urgentTag))) return true;
   const size = batch?.unit_field ? new Set(rows.map(row => batchField(row, batch.unit_field))).size : rows.length;
   if (!batch || size >= (batch.min_size ?? 1)) return true;
-  if (!rows.length) return false;
-  if (batch.max_wait_seconds === undefined) return false;
-  return rows.some(row => {
-    const value = batchField(row, batch.age_field), at = typeof value === 'string' ? Date.parse(value) : NaN;
-    return Number.isFinite(at) && now - at >= batch.max_wait_seconds * 1000;
-  });
-}
-
-export async function dolberIdle(read, repository) {
-  const {total, groups} = await read('joppa_objects', {kind:'task', parent:'*',
-    data:{repository, stage:'to_implement'}, group_by:['assignee']});
-  if (!Number.isSafeInteger(total) || total < 0 || !Array.isArray(groups) || groups.some(group =>
-    !Object.hasOwn(group, 'assignee') || group.assignee !== null && typeof group.assignee !== 'string' ||
-    !Number.isSafeInteger(group.count) || group.count < 0) || groups.reduce((sum, group) => sum + group.count, 0) !== total)
-    throw new Error('Joppa returned incomplete Dolber assignee counts');
-  return !groups.some(group => group.assignee && group.count > 0);
+  if (!rows.length || !batch.manual_start_file) return false;
+  const flag = lstatSync(batch.manual_start_file, {throwIfNoEntry: false});
+  return Boolean(flag?.isFile() && flag.size === 0);
 }
 
 export const batchCompare = order => (a, b) => {
