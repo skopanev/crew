@@ -2,7 +2,7 @@
 import {urgentTag, selectionQuery, normalizeUrgent, selectionPages, selectionUnits} from './urgent.mjs';
 import {api} from '../lane-launcher/joppa.mjs';
 import {validateNodeFilter} from '../lane-launcher/task-filter.mjs';
-import {batchSettings, batchField, batchReady, batchProjection, batchItems, batchQueue} from './flow-batch.mjs';
+import {batchSettings, batchField, batchReady, batchProjection, batchItems, batchQueue, batchFlag, batchUrgent} from './flow-batch.mjs';
 import {retryPolicy} from './retry.mjs';
 import {nativeChildFilter} from './child-filter.mjs';
 import {admissionSettings} from './configured-admission.mjs';
@@ -83,6 +83,37 @@ export function flowSettings(config) {
   return {selection: config.selection, exclude: exclude ?? null, order};
 }
 
+async function urgentParents(read, tag) {
+  const parents = new Set();
+  for await (const page of selectionPages(read, {
+    kind: 'ac', parent: '*', data_any: {tags: [tag]}, fields: ['data.tags'], limit: 25,
+  })) for (const row of page.items) parents.add(row.address);
+  return parents;
+}
+
+async function busyUrgentRepositories(read, tag, parents) {
+  const query = {kind: 'task', parent: '*', data: {stage: 'to_implement'}};
+  const tiers = [{data_any: {tags: [tag]}}, ...[...parents].map(parent => ({parent, depth: 1}))];
+  const busy = new Set();
+  if (tiers.length <= 10) {
+    const {total, groups} = await read('joppa_objects', {...query, tiers, group_by: ['repository', 'assignee']});
+    if (!Array.isArray(groups) || !Number.isSafeInteger(total) || total < 0 ||
+        groups.some(row => !(row.assignee === null || typeof row.assignee === 'string') ||
+          !(row.repository === null || typeof row.repository === 'string') ||
+          !Number.isSafeInteger(row.count) || row.count < 1) ||
+        groups.reduce((sum, row) => sum + row.count, 0) !== total)
+      throw new Error('Joppa returned incomplete urgent Task counts');
+    for (const row of groups) if (row.assignee) busy.add(row.repository);
+  } else {
+    // Joppa limits a query to ten tiers. Do not ignore an urgent parent beyond that limit.
+    for await (const page of selectionPages(read, {...query, limit: 100,
+      fields: ['parent', 'assignee', 'data.repository', 'data.tags']}))
+      for (const row of page.items) if (row.assignee && batchUrgent(row, tag, parents))
+        busy.add(batchField(row, 'data.repository'));
+  }
+  return busy;
+}
+
 // Native pages last for one pass. Rejected rows cannot hide later ready work.
 export async function nextConfiguredItem(config, tokenFile, signal, skip = () => false, stats = {},
   {freeSlots = config.concurrency ?? 1, read: suppliedRead} = {}) {
@@ -129,13 +160,24 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
     candidates:batch ? (next ? [next] : []) : eligible.slice(0,freeSlots),
     queue:batchQueue(batch,rows,config.exclude_tags,config.slot),exhausted});
   const priorityTag = urgentTag(config);
-  const ready = full => {
-    for (const row of eligible) {
-      const group = batch.by ? eligible.filter(item=>batchField(item,batch.by)===batchField(row,batch.by)) : eligible;
-      const items = batchItems(batch,[row,...group.filter(item=>item!==row)],priorityTag);
+  const waitUrgent = batch?.wait_for_urgent && priorityTag;
+  const ready = async full => {
+    const parents = waitUrgent && eligible.length ? await urgentParents(read, priorityTag) : undefined;
+    const ordered = parents ? [...eligible.filter(row => batchUrgent(row, priorityTag, parents)),
+      ...eligible.filter(row => !batchUrgent(row, priorityTag, parents))] : eligible;
+    let busy;
+    for (const row of ordered) {
+      const repository = batch.by && batchField(row, batch.by);
+      const group = batch.by ? ordered.filter(item=>batchField(item,batch.by)===repository) : ordered;
+      const items = batchItems(batch,[row,...group.filter(item=>item!==row)],priorityTag,parents);
       const size = batch.unit_field ? new Set(items.map(item=>batchField(item,batch.unit_field))).size : items.length;
-      const urgent = priorityTag && items.some(item=>(batchField(item,'data.tags') || []).includes(priorityTag));
-      if ((!full || size >= batch.size || urgent) && batchReady(batch,items,priorityTag)) return items[0];
+      const urgent = items.some(item => batchUrgent(item, priorityTag, parents));
+      if ((full && size < batch.size && !urgent) || !batchReady(batch,items,priorityTag,parents)) continue;
+      if (urgent && waitUrgent && !batchFlag(batch)) {
+        busy ??= await busyUrgentRepositories(read, priorityTag, parents);
+        if (busy.has(repository)) continue;
+      }
+      return items[0];
     }
     return null;
   };
@@ -158,8 +200,8 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
       eligible.push(row);
       if (!batch && eligible.length>=freeSlots) return result(eligible[0]);
     }
-    if (batch) {const next=ready(true);if(next)return result(next);}
+    if (batch && !waitUrgent) {const next=await ready(true);if(next)return result(next);}
   }
   exhausted=true;
-  return result(batch ? ready(false) : eligible[0] ?? null);
+  return result(batch ? await ready(false) : eligible[0] ?? null);
 }

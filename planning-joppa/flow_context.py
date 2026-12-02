@@ -202,6 +202,12 @@ def load(api, config, address):
     require(not any(tag in (selected["document"]["data"].get("tags") or []) for tag in config.get("exclude_tags", [])),
             "selected object has an excluded tag")
     batch = flow_batch.settings(config)
+    urgent_tag = config.get("urgent_tag")
+    urgent_parents = set()
+    if batch and batch.get("wait_for_urgent") and urgent_tag:
+        urgent_parents = {row["address"] for row in pages(api, workspace, {
+            "kind": "ac", "parent": "*", "data_any": {"tags": [urgent_tag]}, "fields": ["data.tags"]})}
+
     anchor = {**selected, "revision": selected["current_revision"], "parent": selected["document"].get("parent")}
     if not admitted_rows(config, [anchor]):
         return {"workspace": workspace, "selected": selected, "skip_reason": "configured admission rejected the selected object"}
@@ -209,6 +215,8 @@ def load(api, config, address):
               *[item["field"] for item in config.get("order", [])]]
     if config.get("admission_module"):
         fields.extend(["title", "kind", "parent"])
+    elif urgent_parents:
+        fields.append("parent")
     if 'urgent_tag' in config:
         require(selected_matches(api, config, selected), "selected object no longer matches the configured filter")
         row = {**selected, 'revision': selected['current_revision'], 'parent': selected['document'].get('parent')}
@@ -225,7 +233,7 @@ def load(api, config, address):
                     return {"workspace": workspace, "selected": selected, "skip_reason": "configured admission rejected the anchor unit"}
                 if not permitted:
                     continue
-                urgent = any(config['urgent_tag'] in (flow_batch.field(item, 'data.tags') or []) for item in members)
+                urgent = any(flow_batch.is_urgent(item, urgent_tag, urgent_parents) for item in members)
                 if anchor_unit:
                     anchor_urgent = urgent
                 if anchor_urgent is None or urgent != anchor_urgent:
@@ -233,7 +241,7 @@ def load(api, config, address):
                 if batch.get('by') and any(flow_batch.field(item, batch['by']) != selected_group for item in members):
                     continue
                 candidates.extend(members)
-                packed = flow_batch.select(batch, candidates, config.get('urgent_tag'))
+                packed = flow_batch.select(batch, candidates, urgent_tag, urgent_parents)
                 if len({flow_batch.field(item, batch['unit_field']) for item in packed}) >= batch['size']:
                     break
             require(any(item['address'] == address for item in candidates), 'selected unit no longer matches the configured filter')
@@ -278,7 +286,7 @@ def load(api, config, address):
             if candidate["address"] != address and (not batch.get("by") or flow_batch.field(candidate, batch["by"]) == group)]]
         checked = {address}
         while True:
-            packed = flow_batch.select(batch, candidates, config.get("urgent_tag"))
+            packed = flow_batch.select(batch, candidates, urgent_tag, urgent_parents)
             excluded = set()
             if config.get("exclude_children") is not None:
                 for candidate in packed:
@@ -304,8 +312,10 @@ def load(api, config, address):
             require(not batch.get("unit_field") or flow_batch.field(item, batch["unit_field"]) ==
                     flow_batch.field(candidate, batch["unit_field"]), "batch unit changed during selection")
             items.append(item)
-        require(flow_batch.ready(batch, items, config.get("urgent_tag")), "batch waits for its configured minimum or manual request")
+        require(flow_batch.ready(batch, items, urgent_tag, urgent_parents), "batch waits for its configured minimum or manual request")
         assignment["items"] = items
+        if urgent_parents:
+            assignment["urgent_parents"] = sorted(urgent_parents)
     return assignment
 
 

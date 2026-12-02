@@ -11,7 +11,7 @@ def settings(config):
     batch = config.get("batch")
     if batch is None:
         return None
-    require(isinstance(batch, dict) and set(batch) <= {"size", "by", "unit_field", "min_size", "manual_start_file"},
+    require(isinstance(batch, dict) and set(batch) <= {"size", "by", "unit_field", "min_size", "manual_start_file", "wait_for_urgent"},
             "batch has unsupported fields")
     require(type(batch.get("size")) is int and 1 <= batch["size"] <= 50, "batch.size must be 1..50")
     require(batch.get("by") is None or isinstance(batch["by"], str) and
@@ -20,6 +20,7 @@ def settings(config):
             re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,127}", batch["unit_field"]), "batch.unit_field must name a field")
     require(type(batch.get("min_size", 1)) is int and 1 <= batch.get("min_size", 1) <= batch["size"],
             "batch.min_size must be 1..size")
+    require(type(batch.get("wait_for_urgent", False)) is bool, "batch.wait_for_urgent must be boolean")
     require("manual_start_file" not in batch or isinstance(batch["manual_start_file"], str) and
             Path(batch["manual_start_file"]).is_absolute(), "batch.manual_start_file must be absolute")
     return batch
@@ -73,11 +74,15 @@ def members(assignment):
     return assignment.get("items") or [assignment["selected"]]
 
 
-def select(batch, rows, urgent_tag=None):
+def is_urgent(row, tag, parents=()):
+    return bool(tag and (tag in (field(row, "data.tags") or []) or field(row, "parent") in parents))
+
+
+def select(batch, rows, urgent_tag=None, urgent_parents=()):
     if not batch.get("unit_field"):
         if rows and urgent_tag:
-            urgent = urgent_tag in (field(rows[0], 'data.tags') or [])
-            rows = [row for row in rows if (urgent_tag in (field(row, 'data.tags') or [])) == urgent]
+            urgent = is_urgent(rows[0], urgent_tag, urgent_parents)
+            rows = [row for row in rows if (is_urgent(row, urgent_tag, urgent_parents)) == urgent]
         return rows[:batch["size"]]
     units = {}
     for row in rows:
@@ -85,7 +90,7 @@ def select(batch, rows, urgent_tag=None):
         require(isinstance(unit, str) and unit, "batch item lacks its unit field")
         units.setdefault(unit, []).append(row)
     selected, count = [], 0
-    urgent = lambda members: any(urgent_tag in (field(row, 'data.tags') or []) for row in members)
+    urgent = lambda members: any(is_urgent(row, urgent_tag, urgent_parents) for row in members)
     anchor_urgent = urgent(units[field(rows[0], batch['unit_field'])]) if urgent_tag and rows else None
     for items in units.values():
         if anchor_urgent is not None and urgent(items) != anchor_urgent:
@@ -100,10 +105,10 @@ def select(batch, rows, urgent_tag=None):
     return selected
 
 
-def ready(batch, rows, urgent_tag=None, *, consume=False):
+def ready(batch, rows, urgent_tag=None, urgent_parents=(), *, consume=False):
     if not rows:
         return False
-    urgent = urgent_tag and any(urgent_tag in (field(row, 'data.tags') or []) for row in rows)
+    urgent = urgent_tag and any(is_urgent(row, urgent_tag, urgent_parents) for row in rows)
     size = len({field(row, batch["unit_field"]) for row in rows}) if batch.get("unit_field") else len(rows)
     normal = bool(urgent) or size >= batch.get("min_size", 1)
     if not batch.get("manual_start_file") or normal and not consume:

@@ -40,6 +40,9 @@ Use `batch.min_size: 3` and `batch.unit_field: "data.delivery.branch"` to wait f
 For a manual batch, set `batch.manual_start_file` to an absolute file path in the repository slot.
 Create an empty flag at that path to start with one or more eligible branches.
 Lander removes the flag after claim preparation and leaves it in place if no branch is ready.
+Set `batch.wait_for_urgent: true` to use the urgent tag on a Task or its parent criterion.
+An urgent batch waits while a claimed urgent Task in the same repository is in `to_implement`.
+A manual flag bypasses this wait.
 The panel shows the pending queue total and each `batch.by` group from the selection reads.
 It counts distinct `batch.unit_field` values when configured. Otherwise, it counts selected objects.
 The queue refreshes at the configured polling interval, including while a batch runs.
