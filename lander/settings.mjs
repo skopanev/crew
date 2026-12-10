@@ -1,0 +1,83 @@
+import {read, require} from './git.mjs';
+import path from 'node:path';
+import {completionPolicy} from './ac-completion.mjs';
+import {doneTaskStage} from '../lane-launcher/joppa-nodes.mjs';
+const config = () => read(process.env.PLANNING_JOPPA_CONFIG);
+function repairBudget(value) {
+  if (value.repair_budget == null) return null;
+  require(typeof value.repair_budget === 'string' && path.isAbsolute(value.repair_budget), 'repair_budget needs an absolute Dolber config path');
+  const policy = read(value.repair_budget).repairDelivery;
+  require(policy && typeof policy.attemptField === 'string' && policy.attemptField.trim() &&
+    Number.isSafeInteger(policy.maxAttempts) && policy.maxAttempts > 0 &&
+    typeof policy.exhaustedTag === 'string' && value.exclude_tags?.includes(policy.exhaustedTag), 'Invalid shared repair budget');
+  return {field: policy.attemptField, max_attempts: policy.maxAttempts, exhausted_tag: policy.exhaustedTag};
+}
+export function settings(root) {
+  const value = config(), assignment = read(path.join(root, 'input.json'));
+  completionPolicy(value, assignment.schema);
+  const items = assignment.items || [assignment.selected], ids = new Set(items.map(item => item.document.data.repository));
+  require(ids.size === 1, 'The claimed batch must use one configured repository');
+  const repo = value.repositories?.find(item => item.id === [...ids][0]);
+  require(repo && path.isAbsolute(repo.path) && Array.isArray(repo.gateCommands) && repo.gateCommands.length &&
+    repo.gateCommands.every(command => typeof command === 'string' && command.trim()), 'Repository needs path and full gateCommands');
+  require(repo.preflight == null || typeof repo.preflight === 'string', 'Repository preflight must be a shell command');
+  require(repo.branchGateCommands == null || Array.isArray(repo.branchGateCommands) && repo.branchGateCommands.length > 0 &&
+    repo.branchGateCommands.every(command => typeof command === 'string' && command.trim()),
+  'Repository branchGateCommands must contain nonempty shell commands');
+  require(repo.failureSampleCommand === undefined || repo.testReport &&
+    Array.isArray(repo.failureSampleCommand) && repo.failureSampleCommand.length > 0 &&
+    repo.failureSampleCommand.every(arg => typeof arg === 'string' && arg && !arg.includes('\0')),
+    'failureSampleCommand requires a report and command arguments');
+  require(repo.cleanupCommand == null || typeof repo.cleanupCommand === 'string' && repo.cleanupCommand.trim(),
+    'Repository cleanupCommand must be a nonempty shell command');
+  require(repo.afterLanded == null || Array.isArray(repo.afterLanded) && repo.afterLanded.length > 0
+    && repo.afterLanded.every(arg => typeof arg === 'string' && arg && !arg.includes('\0')),
+    'Repository afterLanded must be command argv');
+  require(repo.gateTimeoutSeconds == null || Number.isSafeInteger(repo.gateTimeoutSeconds) && repo.gateTimeoutSeconds > 0,
+    'Repository gateTimeoutSeconds must be positive');
+  require(repo.resumeGates === undefined || typeof repo.resumeGates === 'boolean', 'resumeGates must be boolean');
+  require(repo.gateTimeouts === undefined || Array.isArray(repo.gateTimeouts) && repo.gateTimeouts.length === repo.gateCommands.length &&
+    new Set(repo.gateCommands).size === repo.gateCommands.length && repo.gateTimeouts.every(value => Number.isSafeInteger(value) && value > 0),
+  'gateTimeouts must give a positive timeout for each unique gate command');
+  require(repo.prepushTimeoutSeconds === undefined || Number.isSafeInteger(repo.prepushTimeoutSeconds) && repo.prepushTimeoutSeconds > 0,
+    'prepushTimeoutSeconds must be positive');
+  if (repo.compilerFailurePatterns !== undefined) require(Array.isArray(repo.compilerFailurePatterns) &&
+    repo.compilerFailurePatterns.length > 0 && repo.compilerFailurePatterns.every(pattern => {
+      try { return typeof pattern === 'string' && pattern.length > 0 && Boolean(new RegExp(pattern)); } catch { return false; }
+    }), 'compilerFailurePatterns must contain valid regular expressions');
+  require(repo.noNewRed == null || repo.noNewRed?.testCommand === repo.gateCommands.at(-1) &&
+    Object.keys(repo.noNewRed).length === 1 && repo.testReport && typeof repo.testReport === 'object',
+  'Repository noNewRed must name the last gate command as testCommand and needs testReport');
+  if (repo.notReproduced != null) require(repo.testReport && typeof repo.notReproduced === 'object' &&
+    !Array.isArray(repo.notReproduced) && Object.keys(repo.notReproduced).every(key => ['command', 'attempts'].includes(key)) &&
+    [1, 2].includes(repo.notReproduced.attempts) && Array.isArray(repo.notReproduced.command) &&
+    repo.notReproduced.command.length && repo.notReproduced.command.every(arg => typeof arg === 'string' && arg && !arg.includes('\0')),
+  'Repository notReproduced needs testReport, command argv and attempts 1 or 2');
+  const failedData = JSON.parse(process.env.FAILED_DATA || '{}');
+  require(failedData && typeof failedData === 'object' && !Array.isArray(failedData) && Object.keys(failedData).length &&
+    !Object.keys(failedData).some(key => ['assignee', 'commit', 'repository', 'delivery', 'acceptance'].includes(key)),
+  'FAILED_DATA must be a nonempty native patch without host-owned fields');
+  require(value.retain_failed_delivery == null || typeof value.retain_failed_delivery === 'boolean',
+    'retain_failed_delivery must be boolean');
+  if (value.retain_failed_delivery) require(Array.isArray(failedData.tags) && failedData.tags.length > 0 && failedData.tags.every(tag =>
+      typeof tag === 'string' && tag && value.exclude_tags?.includes(tag)),
+    'Retained failed delivery needs excluded failure tags');
+  require(value.retained_runs_folder == null || typeof value.retained_runs_folder === 'string' && path.isAbsolute(value.retained_runs_folder),
+    'retained_runs_folder must be an absolute path');
+  if (value.retained_runs_folder != null) require(value.retain_failed_delivery, 'retained_runs_folder needs retained failed delivery');
+  const budget = repairBudget(value);
+  if (value.retained_runs_folder != null && value.repair_budget != null) {
+    const folders = read(value.repair_budget).repairDelivery?.evidenceFolders;
+    require(Array.isArray(folders) && folders.includes(value.retained_runs_folder),
+      'retained_runs_folder must be in evidenceFolders of the repair budget');
+  }
+  if (budget != null) {
+    require(value.retain_failed_delivery, 'Repair budget needs retained delivery');
+    for (const item of items) if (item.document.data[budget.field] != null) require(
+      Number.isSafeInteger(item.document.data[budget.field].count) && item.document.data[budget.field].count >= 0,
+      'Invalid repair attempt count');
+  }
+  for (const item of items) require(doneTaskStage(value, assignment.schema, item) !== failedData.stage,
+    'DONE_TASK_STAGE must differ from FAILED_DATA.stage');
+  return {value, assignment, items, repo, failedData, budget};
+}

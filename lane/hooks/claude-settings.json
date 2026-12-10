@@ -1,0 +1,142 @@
+{
+  "language": "english",
+  "autoUpdatesChannel": "stable",
+  "disableAutoUpdates": true,
+  "includeCoAuthoredBy": false,
+  "permissions": {
+    "defaultMode": "auto",
+    "allow": [
+      "Bash(*git *)",
+      "Bash(*bun *)",
+      "Bash(*grep *)",
+      "Bash(*cd *)",
+      "Bash(*echo *)",
+      "Bash(*set -e*)",
+      "Bash(*command -v *)",
+      "Bash(*bash -n *)"
+    ],
+    "deny": [
+      "ScheduleWakeup",
+      "Monitor",
+      "Bash(*git push*)",
+      "Bash(*git push --force*)",
+      "Bash(*git push -f *)",
+      "Bash(*git push --force-with-lease*)",
+      "Bash(*git push --delete*)",
+      "Bash(*git push -d *)",
+      "Bash(*git push --mirror*)",
+      "Bash(*gcloud builds submit*)",
+      "Bash(*gcloud builds triggers run*)",
+      "Bash(*gcloud builds triggers create*)",
+      "Bash(*gcloud run deploy*)",
+      "Bash(*gcloud run services update*)",
+      "Bash(*gcloud run services replace*)",
+      "Bash(*gcloud run jobs execute*)",
+      "Bash(*deploy.sh*)",
+      "Bash(*cloudbuild-deploy*)",
+      "Bash(*cloudbuild-publish*)",
+      "Bash(*schema-cutover*)",
+      "Bash(*deploy-helpers.sh*)",
+      "Bash(*tofu*apply*)",
+      "Bash(*tofu*destroy*)",
+      "Bash(*tofu*refresh*)",
+      "Bash(*tofu*import*)",
+      "Bash(*tofu*state*)",
+      "Bash(*tofu*taint*)",
+      "Bash(*tofu*workspace*)",
+      "Bash(*tofu*force-unlock*)",
+      "Bash(*tofu*login*)",
+      "Bash(*tofu*logout*)",
+      "Bash(*terraform *)"
+    ]
+  },
+  "env": {
+    "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+    "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+    "DISABLE_AUTOUPDATER": "1"
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/env bash <TOOLING_ROOT>/lane/hooks/memory-hook.sh",
+            "timeout": 600,
+            "statusMessage": "Loading Joppa contract"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/env bash <TOOLING_ROOT>/lane/hooks/memory-hook.sh",
+            "timeout": 45,
+            "statusMessage": "Retrieving relevant Joppa memory"
+          }
+        ],
+        "matcher": "*"
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/env bash <TOOLING_ROOT>/lane/hooks/memory-hook.sh",
+            "timeout": 45,
+            "statusMessage": "Refreshing Joppa memory"
+          }
+        ],
+        "matcher": "*"
+      }
+    ],
+    "PostToolBatch": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/env bash <TOOLING_ROOT>/lane/hooks/memory-hook.sh",
+            "timeout": 45,
+            "statusMessage": "Refreshing Joppa memory"
+          }
+        ],
+        "matcher": "*"
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/env bash <TOOLING_ROOT>/lane/hooks/memory-hook.sh",
+            "timeout": 45,
+            "statusMessage": "Refreshing Joppa memory"
+          }
+        ],
+        "matcher": "*"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/env bash <TOOLING_ROOT>/lane/hooks/memory-hook.sh",
+            "timeout": 45
+          },
+          {
+            "type": "command",
+            "command": "rtk hook claude",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

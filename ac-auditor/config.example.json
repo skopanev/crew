@@ -1,0 +1,108 @@
+{
+  "workspace": "example",
+  "url": "https://joppa.example/mcp",
+  "mcp_command": [
+    "mcp-remote",
+    "https://joppa.example/mcp"
+  ],
+  "runs_folder": "/path/to/project/.crew/ac-auditor-runs",
+  "interval_seconds": 60,
+  "context": {
+    "url": "https://joppa.example/api/data",
+    "workspace": "example",
+    "token_file": "/path/to/example-read-key",
+    "roles": {
+      "finder": "ac-auditor",
+      "judge": "ac-auditor"
+    },
+    "filter_env": {
+      "role": "LANE_MEMORY_ROLE",
+      "name": "LANE_MEMORY_PROCESS",
+      "project": "LANE_MEMORY_PROJECT"
+    },
+    "session": {
+      "kind": [
+        "process",
+        "rule"
+      ],
+      "fields": [
+        "title",
+        "body",
+        "ends_when"
+      ],
+      "max_chars": 32768
+    }
+  },
+  "workflow": "/path/to/crew/ac-auditor/workflow.yaml",
+  "selection": {
+    "kind": "ac",
+    "depth": 4,
+    "data": {
+      "stage": "to_audit"
+    }
+  },
+  "exclude_children": {
+    "kind": "task",
+    "data": {
+      "stage": "to_implement"
+    }
+  },
+  "references": [
+    "sources",
+    "consumer"
+  ],
+  "publication": {
+    "file": "operations.json",
+    "allowed_operations": [
+      "save_object",
+      "note"
+    ],
+    "create_kinds": [],
+    "update_kinds": [
+      "ac"
+    ]
+  },
+  "vars": {
+    "DRY_RUN": "true",
+    "STAGE_WRITES": "true",
+    "FINDER_ONE_MODEL": "gpt-6.2-sol",
+    "FINDER_TWO_MODEL": "gpt-6.1-sol",
+    "FINDER_THREE_MODEL": "gemini-4-carbon-high",
+    "JUDGE_MODEL": "claude-opus-5-5",
+    "RETURNS_LIMIT": "3",
+    "STUCK_TAG": "stuck",
+    "PASS_STAGE": "to_prepare",
+    "FAIL_STAGE": "to_decide"
+  },
+  "concurrency": 6,
+  "execution": "detached",
+  "order": [
+    {
+      "field": "status",
+      "direction": "asc",
+      "values": [
+        "blue",
+        "orange",
+        "green"
+      ]
+    }
+  ],
+  "result_colors": {
+    "to_task": "ready",
+    "to_prepare": "ready",
+    "to_implement": "ready",
+    "done": "ready",
+    "to_decide": "red",
+    "REJECTED": "red",
+    "FAIL": "red",
+    "__failed__": "red",
+    "default": "yellow"
+  },
+  "exclude_tags": [
+    "manual-check",
+    "stuck",
+    "source-gap-cto",
+    "source-gap-ceo"
+  ],
+  "retry": "always"
+}

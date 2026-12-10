@@ -1,0 +1,339 @@
+# Lander
+
+After a red full gate, configured file samples check the failed files on the target and isolated branches.
+Every isolated failure leaves the candidate before one confirming full gate. That confirmation checks the reduced candidate.
+This focused path permits one full confirmation after a green combined sample. It does not start another full search after that confirmation fails.
+Before an additional full gate starts, its command time limits must fit the remaining budget, with 60 seconds reserved.
+Otherwise the run reports `GATE_BUDGET_LOW`. It does not publish an unchecked candidate.
+After Medulla exits with `E_DEADLINE`, the final result records `TIMEOUT` and the actual engine error.
+
+A compiler diagnostic stops the candidate with `BUILD_FAILED` before branch test isolation.
+`compilerFailurePatterns` can replace the default TypeScript and missing-export patterns for each repository.
+The result keeps the diagnostic output and the branches that changed the named source files.
+Ambiguous ownership remains unresolved. It never rejects a randomly selected branch.
+
+Each run keeps a compact JSON record in `<runs_folder>-history`.
+Set `history_folder` to choose another absolute folder outside `runs_folder`.
+The first record precedes the gate. Cleanup saves the final record before it removes the checkout.
+The launcher updates that record after Medulla exits, including deadline failures.
+The record keeps the repository, Task IDs, landed count, minutes, first error, and failed Tasks.
+Both dashboards read these records after detailed run folders disappear.
+Confirmed partial publication appears as `LANDED 9/10` and contributes nine Tasks to the landing rate.
+
+A gate command can write JSON to `$LANDER_GATE_METADATA` during execution:
+
+```json
+{"operation_id":"remote-operation-id","provider":"configured-runner","phases":{"queue":{"seconds":4},"upload":{"seconds":8},"build":{"seconds":32},"test":{"seconds":90}}}
+```
+
+Lander retains this data in the run history, including data written before a timeout.
+The configured runner supplies the measured values. Missing phase times remain unmeasured.
+
+A gate timeout or interruption always retains the candidate checkout.
+Before a full gate starts, Lander saves an incremental Git bundle under the persistent history folder.
+The saved record includes the exact commit, tree, base, Task heads, merge commits and renumber output.
+No remote recovery ref is needed.
+
+Set repository `resumeGates: true` to reuse a stopped candidate with the same base, heads, configuration and workflow digest.
+Lander verifies the bundle digest, candidate tree, completed command logs and confirmed process shutdown.
+Only the successful command prefix can be reused. A changed candidate or unresolved shutdown requires fresh checks.
+Each gate receipt records the original times and the source of reused evidence.
+The full gate must still pass before target publication.
+
+Use separate `gateCommands` for a full suite and prepush checks.
+Set `gateTimeouts` to their separate limits in seconds, for example `[7200, 1800]`.
+Set `prepushTimeoutSeconds` to bound the final Git push hook independently.
+Lander reserves that push budget before the full gate starts and refuses a late push with `PUBLISH_BUDGET_LOW`.
+The configured workflow deadline must cover setup, the remaining gate commands and the push budget.
+A single wrapper command cannot resume its internal phases from console text.
+
+A failed batch never marks each Task red merely because its candidate is not green.
+Only a merge conflict or a failed isolated branch check supplies a Task failure.
+After the target and every isolated branch pass, Lander samples the failed files once on the combined candidate.
+A green combined sample permits one new full gate, subject to the remaining budget.
+It does not permit publication by itself.
+If the combined sample remains red, Lander records `BATCH_INTERACTION` and samples the branch groups by halves.
+The diagnosis preserves the results without assigning an unproved failure to a Task.
+The optional red candidate cache skips the same interaction until its inputs change.
+
+Lander integrates checked Task branches through the existing configured dispatcher and Medulla.
+It uses no model, separate queue, or claim store.
+
+```sh
+sh lane-launcher/lander.sh /absolute/lander.json
+sh lane-launcher/lander.sh /absolute/lander.json --once
+```
+
+Start from `config.example.json`. Replace its native kinds, stages, filters, commands, and paths with your configuration.
+The example selects at most five pending Tasks from one repository every 30 minutes.
+Use the native `selection` filter to control eligibility. Crew adds no project or hold filter.
+
+## Input
+
+Use Dolber `delivery: branch`, explicit focused `reviewCommands`, and `pendingDeliveryData` for the waiting stage.
+A successful branch publication keeps the Task live, clears its assignee, and records its repository and checked commit.
+Its `data.delivery` contains `state: pending`, `branch`, `head`, `target`, the producer run ID, and `pushed_at`.
+The timestamp records the confirmed branch handoff and stays fixed across publication retries.
+Coder selection skips pending delivery. Only Lander archives a Task after target integration.
+Lander saves `DONE_TASK_STAGE` before the archive in the same guarded publication batch.
+The default is `done`. The Task schema must permit that editable value.
+
+The Lander config supplies repository paths, target branches, full gate commands, and an optional setup command.
+The commands select their runtime. Docker projects must supply Docker commands or a project wrapper.
+Git uses the launch environment. A configured `vars.GIT_SSH_COMMAND` can select an existing private key.
+No credentials belong in the public configuration example.
+
+## Flow
+
+1. The shared stage selects and claims the configured batch atomically.
+2. Lander pins each declared head and creates one private integration checkout.
+3. It merges the branches with commit ancestry preserved and runs the full configured checks once on a green batch.
+4. The shared stage checks the input revisions again. Lander rechecks the remote heads and pushes normally.
+5. Native publication archives only heads proven in target ancestry and releases every claim. Cleanup removes the integration checkout.
+
+The canonical source repository stays unchanged. Repository hooks remain enabled.
+Use `batch.min_size: 3` and `batch.unit_field: "data.delivery.branch"` to wait for three distinct branches.
+For a manual batch, set `batch.manual_start_file` to an absolute file path in the repository slot.
+Create an empty flag at that path to start with one or more eligible branches.
+Lander removes the flag after claim preparation and leaves it in place if no branch is ready.
+Set `urgent_tag` and `batch.wait_for_urgent: true` to put ready urgent Tasks first in a normal batch.
+Urgency can come from the Task or its direct parent.
+A claimed urgent Task holds every batch of its `batch.by` group.
+Tasks with a configured `exclude_tags` value do not hold a batch.
+The native `batch.urgent_in_progress` filter also identifies urgent work that has no claim yet.
+Define its stages in the project config. The engine has no implementation or review stage names.
+The hold applies to size, age, idle and manual starts.
+The engine checks it during queue selection and again before claim preparation.
+The second check excludes the current batch holder.
+After the hold clears, urgent and ordinary ready Tasks enter the same batch.
+Urgency does not bypass `min_size`. Normal age, idle and manual starts still apply.
+
+```json
+{
+  "urgent_tag": "rush",
+  "batch": {
+    "size": 10,
+    "min_size": 8,
+    "by": "data.repository",
+    "wait_for_urgent": true,
+    "urgent_in_progress": {"data_any": {"stage": ["implementation", "review"]}}
+  }
+}
+```
+
+Use the actual stage values from the workspace tree.
+With `unit_field`, both size limits count units, such as branches. Without it, they count Tasks.
+Keep `wait_for_urgent: false` for the older urgency behavior, including the early-start bypass.
+The panel shows the pending queue total and each `batch.by` group from the selection reads.
+It counts distinct `batch.unit_field` values when configured. Otherwise, it counts selected objects.
+The queue refreshes at the configured polling interval, including while a batch runs.
+Set `interval_seconds: 60` to check the queue every minute. All Tasks of each selected branch enter the same claim.
+Existing gate receipts and `lane/bin/land.sh` protect the push.
+Set `workflow_timeout_seconds` to configure the workflow deadline in seconds. The default is 3600.
+The launcher preserves the source workflow and applies the deadline to a temporary definition for that run.
+The shared timeout anchor also sets the shell budget. Source helpers keep their original directory.
+Only a workflow with `vars.CONFIGURED_TIMEOUT_PROTOCOL: '1'` accepts this override.
+This protocol requires source helper paths to use `CREW_FLOW_WORKFLOW_DIR` instead of the temporary definition directory.
+Native `on_timeout` runs `failed` once to release claims and clean the integration checkout.
+The configured gate timeout also bounds each command, including repository hooks.
+Set a repository `cleanupCommand` when Docker can create files that the host cannot remove.
+Lander uses it after `EACCES`, `EPERM` or `ENOTEMPTY` and a checkout identity check. The command receives `LANDER_CHECKOUT`.
+Node can report `ENOTEMPTY` after it encounters restricted contents on macOS.
+The command must remove the checkout or its contents. Lander removes an empty checkout after the command succeeds.
+
+## Failures
+
+Set repository `branchCheckCapacityCommand` to executable arguments to check isolated branches in parallel after a red full gate.
+The command reads the existing tooling capacity and returns JSON with a nonnegative integer `free`.
+It receives `LANDER_REPOSITORY`. The engine does not reserve tokens or replace the test runner lock.
+Each wave starts at most `free` branch units. Zero waits for the next capacity read.
+Set `branchCheckPollSeconds` to change the five-second polling interval.
+You must set `branchCheckTimeoutSeconds` with this command. It bounds each complete search, including capacity waits.
+This budget has no default. Each gate keeps its separate `gateTimeoutSeconds` limit.
+Each branch uses a private clone beside the main integration checkout, starting at the same target commit.
+The engine keeps the existing branch order and verdict rules when it combines the results.
+Existing commands continue to choose local execution, the cloud or the tooling queue.
+Omit `branchCheckCapacityCommand` to retain serial branch checks.
+
+Set repository `redCandidateCache` to an absolute file to remember a `BASELINE_RED` refusal.
+The cache key includes the target commit, selected heads and repository check settings.
+A changed key runs the checks again. Remove the configured file to repeat an unchanged candidate.
+Omit this option to disable the cache.
+
+The panel shows `full check`, `branch N/M`, `full check 2` and `landing` from existing local evidence.
+An optional root `progress_command` supplies an external percentage without project values in the engine.
+Set it to executable arguments. The command receives `CREW_PROGRESS_RUN_DIR` and returns JSON: `{"completed":3,"total":4}`.
+The panel starts at most one probe per run and check every 60 seconds. Each probe has a 30-second limit.
+Without this command, the panel reads local evidence only.
+
+With retained branches, `repair_budget` can name the absolute Dolber config path.
+Lander reads its `repairDelivery` policy. Include its exhausted tag in `exclude_tags`.
+A red branch at that budget receives the tag and an owner review note.
+
+A `MERGE_CONFLICT` excludes only that branch. Lander merges and checks the remaining branches.
+If all branches conflict, Lander returns `TASK_REJECTED` without a gate.
+
+A red combined check first applies the configured failed-file rerun policy, when present.
+Without a verified recovery, Lander reads failed paths from `native.log` and the configured JUnit report.
+It includes failed test paths and paths in their assertion messages.
+It compares these paths with each included Task's changes from its merge base to its declared head.
+If exactly one Task matches, Lander rejects the batch immediately without baseline or separate branch checks.
+A candidate with more than one included Task can use this fast path when `noNewRed` is absent.
+A candidate with one included Task or a `noNewRed` run first checks the baseline.
+Otherwise, it uses the existing baseline and branch checks.
+A red baseline leaves all branches pending. It does not identify a faulty Task.
+
+### Failed-file reruns (opt-in)
+
+Configure a repository's native test runner and report:
+
+```json
+"testReport": {"path": "results.xml", "format": "junit", "identity": "{name}"},
+"notReproduced": {"command": ["/absolute/file-test-runner"], "attempts": 2}
+```
+
+The last gate must finish with exit 1 only for test failures. Every non-test check must pass.
+The report must include each test's tracked file in the JUnit `file` attribute.
+Crew appends one literal file argument to `command`. The runner writes a fresh report to `$CREW_TEST_REPORT_DIR`.
+The rerun checks the same Git commit and tree. It must execute every original executed test in that file.
+Missing, skipped, ambiguous or failing cases refuse recovery. A repeated failure keeps the existing red path.
+At most two samples run per failed file. Every sample must pass before Crew accepts `not_reproduced`.
+The receipt preserves the initial red result, file names, rerun results and hashes of their reports and logs.
+`gates.py verify` validates this proof before `land.sh` can push. Assertions, test timeouts and repository hooks stay unchanged.
+Omit `notReproduced` to retain the existing behavior.
+
+### No new red (opt-in)
+
+A repository can allow landing on a red target when the candidate adds no test failure:
+
+```json
+"testReport": {"path": "junit/report.xml", "format": "junit", "identity": "{classname}.{name}"},
+"noNewRed": {"testCommand": "<the exact last entry of gateCommands>"}
+```
+
+The last gate command is the designated test command. Every earlier command must pass.
+Its runner must write a complete fresh JUnit report to `$CREW_TEST_REPORT_DIR/<path>`.
+Exit 0 means every test passed. Exit 1 means the run completed with test failures only.
+Any other exit, a timeout, a missing, stale or ambiguous report, or a report that disagrees with the exit refuses.
+
+`lane/bin/no_new_red.py` compares the candidate receipt with the red baseline receipt of the same target tree:
+the same commands, report settings and scope; every test executed on the baseline is executed on the candidate;
+no new skipped test; the candidate failures are a subset of the baseline failures.
+The batch, the separate branch checks, the combinations and a target rebuild use the same comparison.
+Before the push, `gates.py verify` compares both receipts again from a digest-bound proof,
+and `land.sh` refuses unless the target still equals the baseline target. Tests do not run again for the proof.
+Lander records nothing as an accepted test result. Without `noNewRed`, a red baseline stays `BASELINE_RED`.
+Lander can select focused tests from the failed test records of a full gate.
+It uses only a receipt that matches the checked commit. Each focused check records its own commit and test outcomes.
+
+For a green baseline, Lander checks each branch on the target alone.
+An isolated gate failure can mark the branch `BRANCH_GATE_FAIL`.
+A red combination without an isolated failure stays blocked with `CANDIDATE_NOT_GREEN`.
+Lander keeps the full gate receipt for that batch. The batch cannot push.
+
+Previously checked exact candidates reuse their receipts.
+After a cached candidate is restored, its configured setup restores ignored dependencies before the push. Full checks do not repeat.
+
+A failed branch receives `vars.FAILED_DATA`, a cleared delivery field, and an evidence note.
+The patch must use the project's native fields. It cannot override the assignee, commit, repository, or delivery metadata.
+Original remote branches remain available for repair.
+Set `retain_failed_delivery: true` to keep a failed branch pending for a separate repair claim.
+In this mode, `vars.FAILED_DATA` must preserve the stage and supply nonempty `tags` included in `exclude_tags`.
+Lander adds these tags to the existing tags. It preserves the delivery branch, checked head, commit and failure evidence.
+The ordinary Dolber still skips pending delivery. Repair must produce a new reviewed and checked head before resubmission.
+Medulla removes old run folders, and the Dolber repair needs the evidence of the failed run.
+Set `retained_runs_folder` to an absolute folder. A run that leaves a Task red copies `input.json`, `lander.json` and the gate logs under `checks/` to `<retained_runs_folder>/<run id>/artifacts/`. The `setup-*` folders stay out.
+The evidence of a Task stays while the Task is red. It goes when the Task lands.
+With `repair_budget`, the folder must be in `evidenceFolders` of that Dolber `repairDelivery` policy.
+A moved target permits one rebuild and a new full check.
+The rebuilt candidate replaces the previous failure map. A second move leaves the remaining work pending.
+A moved or unavailable branch stops the whole batch before the push.
+Its pending delivery stays unchanged with an evidence note.
+With `repeat: true`, Lander retries that pending head each interval until the producer records a current reviewed head.
+
+The backend can resolve migration number collisions with a private command:
+
+```json
+"migrationRenumber": "node /private/crew/scripts/lander-renumber-migrations.mjs"
+```
+
+Configure the command only for repositories that need it. The previous `migrationPaths` batch limit no longer applies.
+Lander processes branch tips in queue order. It merges each branch without a commit first.
+If a branch adds numbered SQL files under `packages/db/migrations/`, Lander calls the command in the candidate checkout.
+The environment supplies three pinned commits: `LANDER_MERGE_BASE`, `LANDER_MERGE_TARGET`, and `LANDER_MERGE_HEAD`.
+The target is the candidate before this branch. The base is its merge base with the branch head.
+The command resolves migration files and stages its changes. It must leave other conflicts unresolved.
+Exit 1 rejects that branch with `MERGE_CONFLICT`. Exit 125 or an interrupted command stops the batch with `GATE_INTERRUPTED`.
+Lander restores the candidate after a failed command. It commits a resolved merge with the message `Renumber migrations`.
+The merge preserves the original branch ancestry. All Tasks of the branch stay together.
+The command checks the journal and snapshot without package setup or test runs.
+Lander runs the existing setup and full gate after the final branch. That gate retains the complete migration lint.
+
+Tasks that share `delivery.branch` form one branch unit.
+Lander merges the descendant heads first and keeps every Task in that unit together.
+A merge conflict excludes the whole unit. A gate or interaction failure still rejects the batch.
+When some units land and every excluded Task has a failure reason, the publication reports `PARTIAL_LANDING`.
+After claim release confirms publication, that result routes to normal cleanup.
+An uncertain target, unresolved publication, or missing failure reason still fails the run.
+The hourly report counts `PARTIAL_LANDING` separately.
+
+The next run selects a fresh batch through the configured queue order and reads the current target again.
+The rejected Task retains its configured failure fields and repair evidence. Other Tasks remain pending.
+After confirmed rejection publication and claim release, `ac-completion.mjs` emits `TASK_REJECTED` and routes to normal cleanup.
+Successful cleanup ends the run successfully. The result stays blocked, and no Task receives a landing or acceptance result.
+An unresolved publication, another blocked reason, or a cleanup error still fails the run.
+An uncertain native write requires receipt recovery before another claim.
+A landed Task does not prove criterion acceptance. The workflow never writes a passing acceptance result.
+
+## Complete a criterion after landing
+
+Set `ac_completion` to enable the Lander completion step. Omit it to keep completion disabled.
+Configure the native type names, the Task relation and the terminal stages:
+
+```json
+{
+  "DONE_TASK_STAGE": "done",
+  "ac_completion": {
+    "kind": "ac",
+    "task_kinds": ["task"],
+    "test_kinds": ["test"],
+    "relation": "parent",
+    "done_stage": "done"
+  }
+}
+```
+
+Include the criterion kind in `publication.update_kinds` and permit `save_object`.
+Use `parent` for containment, or a configured native relation from each Task and Test to its criterion.
+Lander checks the current children after confirmed Task publication. Every live Task must be done and unassigned.
+Each AC reference to a native Source type needs a linked Source, even when the schema makes that reference optional.
+Tasker applies the same check before it plans work or completes the AC. An AC without Sources stays at its current stage.
+Every current Test must have a passing result and a full tested commit. The server criterion tone must be green.
+Archived landed Tasks remain archived. Lander preserves Test results and human acceptance.
+An atomic batch checks live child revisions with empty saves before the criterion stage save.
+Lander reads the children again after publication. A new unfinished Task or changed result restores the prior stage.
+A concurrent owner edit prevents that restoration. The existing `lander.json` retains requests and unresolved outcomes.
+After a lost response, Lander repeats the saved request ID before it checks completion or restores the prior stage.
+The completion step preserves the original Task publication signal when its files or service are unavailable.
+It emits `TASK_REJECTED` only for a confirmed rejection with released claims, no accepted heads, and no landing.
+The native 100-operation batch limit applies. An oversized completion remains deferred without a partial write.
+
+## Hourly report
+
+Run `node lander/report.mjs /absolute/lander.json` from an existing timer.
+The command only reads the pending queue and local run evidence.
+It prints pending branch counts, batch sizes, outcome codes, and measured push-to-landing seconds for the last hour.
+A missing timestamp remains unmeasured. An unconfirmed native publication remains explicit in the report.
+
+## Monitor
+
+```sh
+sh lane-launcher/lander-status.sh /absolute/lander.json /absolute/run-stats.jsonl
+```
+
+The optional JSONL file is the existing run collector output.
+The monitor shares Dolber's table renderer and reads native run files every five seconds.
+It shows the claim time, distinct branch count, Task IDs, current stage, outcome, and elapsed time.
+An active build shows `full check` when its gate artifacts exist.
+Green requires confirmed target ancestry and native publication. The monitor writes no data and takes no dispatcher lock.
+Use `--once` to print one snapshot without an interactive screen.

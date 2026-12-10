@@ -1,0 +1,102 @@
+#!/usr/bin/env node
+// Restore source changes, then obtain fresh checks and independent review.
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {createHash} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
+import {laneGit} from '../../lane-launcher/retained-checkout.mjs';
+const need = (ok, message) => { if (!ok) throw new Error('OVERTIME_RECOVERY: ' + message); };
+
+export function restoreOvertime(env = process.env) {
+  const artifacts = path.join(env.MEDULLA_RUN_DIR, 'artifacts');
+  const ticket = JSON.parse(fs.readFileSync(path.join(artifacts, 'ticket.json'), 'utf8'));
+  const recovery = ticket.overtimeRecovery;
+  if (!recovery) return false;
+  const report = {task: ticket.address, sha256: recovery.sha256, base: recovery.base};
+  let restored = false;
+  try {
+    const checkout = fs.realpathSync(env.LANE_WORKTREE);
+    const cleanEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith('GIT_')));
+    Object.assign(cleanEnv, {GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null'});
+    const git = laneGit(checkout, {env: cleanEnv});
+    const head = git('rev-parse', '--verify', 'HEAD^{commit}');
+    report.head = head;
+    need(!git('status', '--porcelain', '--untracked-files=all'), 'restore requires a clean checkout');
+    restored = restoreSource({artifacts, ticket, recovery, checkout, cleanEnv, git, head, report});
+    report.status = 'restored';
+  } catch (error) {
+    report.status = 'error';
+    report.error = String(error.stderr || error.stdout || error.message).trim().slice(0, 2000);
+    report.failure = {code: error.code ?? null, exit: error.status ?? null,
+      signal: error.signal ?? null, command: error.spawnargs ?? null, message: error.message};
+  }
+  fs.writeFileSync(path.join(artifacts, 'overtime-restored.json'), JSON.stringify(report, null, 2) + '\n', {mode: 0o600});
+  return report.status === 'error' ? 'error' : restored;
+}
+
+function restoreSource({artifacts, ticket, recovery, checkout, cleanEnv, git, head, report}) {
+  const {patch, sourcePatch, hostDirectory, instruction, ...proof} = recovery;
+  const directory = path.dirname(patch);
+  need(path.basename(patch) === 'recovery.patch' && fs.realpathSync(directory) === directory &&
+    fs.lstatSync(patch).isFile() && fs.realpathSync(patch) === patch, 'patch mount is not a plain file');
+  const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'recovery.json'), 'utf8'));
+  need(isDeepStrictEqual(manifest, {...proof, patch: sourcePatch}) && proof.task === ticket.address &&
+    /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(proof.base), 'patch identity differs from the host claim');
+  const bytes = fs.readFileSync(patch);
+  need(bytes.length === proof.bytes && createHash('sha256').update(bytes).digest('hex') === proof.sha256,
+    'patch hash differs from the host claim');
+  if (!bytes.length) return false;
+  git('merge-base', '--is-ancestor', proof.base, head);
+  const temp = fs.mkdtempSync(path.join(artifacts, '.overtime-restore-'));
+  try {
+    const indexEnv = {...cleanEnv, GIT_INDEX_FILE: path.join(temp, 'index')};
+    const index = laneGit(checkout, {env: indexEnv});
+    // Reconstruct the exact saved tree before Git merges it with the current target.
+    index('read-tree', proof.base);
+    index('apply', '--cached', '--binary', patch);
+    const files = index('diff', '--cached', '--no-renames', '--name-only', '-z', proof.base, '--').split('\0').filter(Boolean);
+    const roots = ticket.paths || [];
+    const writable = file => !path.isAbsolute(file) && !/[\r\n\\]/.test(file) &&
+      !file.split('/').includes('..') && roots.some(root => root === '.' || file === root || file.startsWith(root.replace(/\/+$/, '') + '/'));
+    need(roots.length > 0 && files.every(writable),
+    'saved work exceeds the Task writable paths');
+    const tree = index('write-tree');
+    const commit = git('-c', 'user.name=lane', '-c', 'user.email=lane@local', '-c', 'commit.gpgsign=false',
+      'commit-tree', tree, '-p', proof.base, '-m', 'Preserve source changes after a workflow deadline');
+    need(git('rev-parse', 'HEAD') === head && !git('status', '--porcelain', '--untracked-files=all'),
+      'checkout changed before restore');
+    Object.assign(report, {commit, files});
+    // Merge objects first. This does not create a stash or change HEAD, the real index or source files.
+    report.phase = 'merge-tree';
+    const merged = git('merge-tree', '--write-tree', head, commit).split('\n')[0];
+    need(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(merged), 'Git did not return a merged tree');
+    const changed = git('diff', '--no-renames', '--name-only', '-z', head, merged, '--').split('\0').filter(Boolean);
+    need(changed.every(writable), 'merged work exceeds the Task writable paths');
+    const delta = path.join(temp, 'merged.patch'), fd = fs.openSync(delta, 'wx', 0o600);
+    try { laneGit(checkout, {env: cleanEnv, stdio: ['ignore', fd, 'pipe']})(
+      'diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', head, merged, '--'); }
+    finally { fs.closeSync(fd); }
+    need(git('rev-parse', 'HEAD') === head && !git('status', '--porcelain', '--untracked-files=all'),
+      'checkout changed before merged changes could be applied');
+    report.phase = 'apply-merged-patch';
+    if (fs.statSync(delta).size) {
+      git('apply', '--binary', delta);
+      git('add', '--all', '--', ...changed);
+    }
+    need(git('write-tree') === merged && !git('diff', '--name-only'), 'restored source differs from the merged tree');
+    report.mergedTree = merged;
+    return true;
+  } finally { fs.rmSync(temp, {recursive: true, force: true}); }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const restored = restoreOvertime();
+    if (restored === 'error') {
+      console.error('RECOVERY_CONFLICT: source recovery failed. Requeue this Task without the patch. See overtime-restored.json.');
+      process.exitCode = 3;
+    } else if (restored) console.log('Saved source changes restored. Run fresh checks and review.');
+  }
+  catch (error) { console.error(error.message); process.exitCode = 1; }
+}

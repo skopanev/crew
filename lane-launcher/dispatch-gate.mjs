@@ -1,0 +1,49 @@
+// An optional host command controls selection and each claim mutation attempt.
+import fs from 'node:fs';
+import path from 'node:path';
+import {runHostHook} from './pre-launch.mjs';
+
+export function validateDispatchGate(config) {
+  const args = config.dispatchGate;
+  if (args != null && (!Array.isArray(args) || !args.length ||
+      args.some(arg => typeof arg !== 'string' || arg.includes('\0')) || !args[0].trim())) {
+    throw new Error('dispatchGate must be a command argument array');
+  }
+  const seconds = config.dispatchGateTimeoutSeconds ?? 60;
+  if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 2147483) {
+    throw new Error('dispatchGateTimeoutSeconds must be 1 to 2147483');
+  }
+}
+
+export async function runDispatchGate(config, {dir = config.stateDir, ...options} = {}) {
+  if (config.dispatchGate == null) return;
+  const log = path.join(dir, 'dispatch-gate.log');
+  const start = fs.statSync(log, {throwIfNoEntry: false})?.size || 0;
+  try {
+    validateDispatchGate(config);
+    fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+    await runHostHook(config, dir, {...options, args: config.dispatchGate,
+      seconds: config.dispatchGateTimeoutSeconds ?? 60, name: 'dispatch-gate', prefix: 'DISPATCH_GATE',
+      validate: () => validateDispatchGate(config)});
+  } catch (error) {
+    let fd;
+    try {
+      fd = fs.openSync(log, 'r');
+      const end = fs.fstatSync(fd).size, size = Math.min(16384, Math.max(0, end - start));
+      const buffer = Buffer.alloc(size);
+      fs.readSync(fd, buffer, 0, size, end - size);
+      for (const line of buffer.toString('utf8').trim().split('\n').reverse()) {
+        let value;
+        try { value = JSON.parse(line); } catch { continue; }
+        if (typeof value?.reason_code !== 'string' || !/^[A-Z][A-Z0-9_]{0,79}$/.test(value.reason_code) ||
+            ![value.reason_current, value.reason_limit].every(number => Number.isSafeInteger(number) && number >= 0)) continue;
+        error.reasonCode = value.reason_code;
+        error.threshold = {current: value.reason_current, limit: value.reason_limit};
+        break;
+      }
+    } catch { /* Missing diagnostic output never changes the gate result. */ }
+    finally { if (fd !== undefined) fs.closeSync(fd); }
+    if (String(error.code || '').startsWith('DISPATCH_GATE_')) throw error;
+    throw Object.assign(new Error('DISPATCH_GATE_FAILED: ' + error.message), {code: 'DISPATCH_GATE_FAILED'});
+  }
+}

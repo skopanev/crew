@@ -1,0 +1,53 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {randomUUID} from 'node:crypto';
+
+// Medulla keeps a few run folders. The repair of a red pending Task needs this evidence until the Task is no longer red.
+// The gate logs under checks/ are evidence too. The setup-* folders hold checkouts and stay out.
+const EVIDENCE_FILES = ['input.json', 'lander.json'];
+function copyEvidence(from, to) {
+  fs.mkdirSync(to, {recursive: true, mode: 0o700});
+  for (const entry of fs.readdirSync(from, {withFileTypes: true})) {
+    if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;
+    const source = path.join(from, entry.name), target = path.join(to, entry.name);
+    if (entry.isDirectory()) { if (!entry.name.startsWith('setup-')) copyEvidence(source, target); }
+    else if (entry.isFile()) fs.copyFileSync(source, target);
+  }
+}
+export function retainEvidence(value, state, items, artifactsRoot, run = process.env.MEDULLA_RUN_ID) {
+  const red = item => state.failed[item.address] && !['BRANCH_MOVED', 'BRANCH_UNAVAILABLE', 'MISSING_TASK_IMPLEMENTS'].includes(state.failed[item.address]);
+  if (!value.retained_runs_folder || !value.retain_failed_delivery || !items.some(red)) return null;
+  const kept = path.join(value.retained_runs_folder, run);
+  if (fs.existsSync(kept)) return kept;
+  const staging = path.join(value.retained_runs_folder, '.' + run + '.' + randomUUID());
+  try {
+    fs.mkdirSync(path.join(staging, 'artifacts'), {recursive: true, mode: 0o700});
+    fs.writeFileSync(path.join(staging, 'owner.json'), JSON.stringify({run: process.env.MEDULLA_RUN_DIR}), {mode: 0o600});
+    for (const name of EVIDENCE_FILES) fs.copyFileSync(path.join(artifactsRoot, name), path.join(staging, 'artifacts', name));
+    if (fs.existsSync(path.join(artifactsRoot, 'checks')))
+      copyEvidence(path.join(artifactsRoot, 'checks'), path.join(staging, 'artifacts', 'checks'));
+    fs.renameSync(staging, kept);
+  } finally { fs.rmSync(staging, {recursive: true, force: true}); }
+  return kept;
+}
+// A landed Task is no longer red: its entry goes. The evidence of the other red Tasks of the same run stays.
+export function releaseEvidence(folder, address) {
+  if (!folder || !fs.existsSync(folder)) return;
+  for (const entry of fs.readdirSync(folder, {withFileTypes: true})) {
+    if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
+    const run = path.join(folder, entry.name), stateFile = path.join(run, 'artifacts', 'lander.json');
+    let state;
+    try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); }
+    catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+    if (!state.failed?.[address]) continue;
+    delete state.failed[address];
+    try {
+      if (Object.keys(state.failed).length) {
+        const temporary = stateFile + '.' + randomUUID() + '.tmp';
+        try { fs.writeFileSync(temporary, JSON.stringify(state)); fs.renameSync(temporary, stateFile); }
+        finally { fs.rmSync(temporary, {force: true}); }
+      }
+      else fs.rmSync(run, {recursive: true, force: true});
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+}

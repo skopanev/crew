@@ -1,0 +1,1059 @@
+version: '2'
+start: prepare
+timeout: 3600
+defaults:
+  timeout: 300
+vars:
+  RETAINED_CHECKOUT_PROTOCOL: '1'
+  OVERTIME_RECOVERY_PROTOCOL: '1'
+  REJECT_ROUNDS: '2'
+  PUBLISH_RESERVE_SECONDS: '240'
+  ticket_title: ''
+  gate_commands: '[]'
+  review_commands: ''
+  gate_timeout_seconds: '900'
+  test_report: ''
+  LAUNCH_CLAIM_FILE: ''
+  TICKET_SOURCE: joppa
+  TARGET_BRANCH: ''
+  REPOSITORY_PREFLIGHT: ''
+  SCOUT_ENABLED: 'true'
+  REVIEWERS_JSON: '[{"harness":"codex","model":"gpt-6.1-sol","effort":"high","slug":"architecture","flag":"--dangerously-bypass-hook-trust"},{"harness":"agy","model":"gemini-4-carbon-high","effort":"high","slug":"codereview"},{"harness":"claude-code","model":"claude-sonnet-5-5","effort":"high","slug":"security","flag":"--settings","settings":"/tmp/lane-settings.json"}]'
+  DELIVERY: target
+  DELIVERY_BRANCH: ''
+  REQUIREMENT_READER_FILE: ''
+  JOPPA_READER_COMMAND_JSON: ''
+  LANE_MEMORY_CONFIG: ''
+  LANE_HOOKS_CONFIG: ''
+  LANE_MEMORY_scout_ROLE: ''
+  LANE_MEMORY_coder_ROLE: ''
+  LANE_MEMORY_qa_ROLE: ''
+  LANE_MEMORY_reviewer_ROLE: ''
+  LANE_MEMORY_gitfix_ROLE: ''
+  SCOUT_SOURCE: ''
+  VERIFY_ONLY: 'false'
+  REPAIR_BASELINE_ENABLED: 'false'
+  LANE_SHARED_LOCK_DIR: ''
+  ticket_test_command: '[]'
+  TICKET_CHECKS: '[]'
+  CBM_PROJECT: ''
+  TOOLING_ROOT: /workspace
+  LANE_PATH: /home/medulla/.bun/bin:/home/medulla/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+nodes:
+  prepare:
+    env:
+      LANE_MEMORY_SESSION: 'on'
+      LANE_HOOKS_CONFIG: '{{var:LANE_HOOKS_CONFIG}}'
+      LANE_MEMORY_CONFIG: '{{var:LANE_MEMORY_CONFIG}}'
+      LANE_MEMORY_ROLE: '{{var:LANE_MEMORY_scout_ROLE}}'
+      LANE_MEMORY_PROCESS: '{{var:LANE_MEMORY_scout_ROLE}}'
+      LANE_MEMORY_PROJECT: '{{var:project_name}}'
+      LANE_MEMORY_TICKET: '{{var:ticket_id}}'
+      LANE_PATH: '{{var:LANE_PATH}}'   # читает inject.sh, не тело узла
+      # codex-home.sh embeds the shared MCP connector in Codex configuration.
+      CBM_MCP_COMMAND: '{{var:CBM_MCP_COMMAND}}'
+      TOOLING_ROOT: '{{var:TOOLING_ROOT}}'
+      project_dir: '{{var:project_dir}}'
+      project_name: '{{var:project_name}}'
+      ticket_id: '{{var:ticket_id}}'
+      LAUNCH_CLAIM_FILE: '{{var:LAUNCH_CLAIM_FILE}}'
+    timeout: 120
+    on_signal:
+      READY: cbm_discovery
+      RESUME: create_worktree
+      SCOUT_SKIPPED: create_worktree
+      REPAIR_READY: create_worktree
+      DELIVERY_REPAIR: create_worktree
+      __failed__: notify_failure
+      __timeout__: notify_failure
+      __default__: notify_failure
+    shell: |
+      set -euo pipefail
+      mkdir -p "$MEDULLA_RUN_DIR/artifacts"
+      printf '<signal:var key=RUN_ARTIFACTS>%s/artifacts</signal:var>\n' "$MEDULLA_RUN_DIR"
+      rm -f "$MEDULLA_RUN_DIR/artifacts/claim.json"
+      # Adopt the host worker's confirmed claim. Never claim from the container.
+      claim="$MEDULLA_RUN_DIR/artifacts/claim.json"
+      jq -e -s --arg id "$ticket_id" --arg ws "$project_name" --arg run "$MEDULLA_RUN_DIR" '
+        select(length == 1) | .[0] |
+        select(.claimed == true and .status == "in_progress" and
+          (.id | ascii_downcase) == ($id | ascii_downcase) and
+          .workspace == $ws) |
+        . + {workspace: $ws, run_dir: $run}
+      ' "$LAUNCH_CLAIM_FILE" > "$claim.tmp"
+      mv "$claim.tmp" "$claim"
+      cd "${project_dir}"
+      bash "${TOOLING_ROOT}/lane/hooks/inject.sh" \
+        /tmp/lane-settings.json \
+        "${TOOLING_ROOT}/lane/hooks/claude-settings.json"
+      # Restrict write tools for the scout settings.
+      jq '.permissions.deny += ["Write","Edit","NotebookEdit"]' \
+        /tmp/lane-settings.json > /tmp/lane-settings-scout.json
+      # Generate Codex hooks and MCP configuration.
+      bash "${TOOLING_ROOT}/lane/hooks/codex-home.sh" \
+        /tmp/codex-home /tmp/lane-settings.json
+      # Prepare AGY only when the configured panel uses it.
+      if jq -e 'any(.[]; .harness == "agy")' <<<"$REVIEWERS_JSON" >/dev/null; then
+        bash "${TOOLING_ROOT}/lane/hooks/agy-home.sh" /tmp/lane-settings.json
+      fi
+      # Full Task contract and acceptance criteria, read from the host claim receipt.
+      node "${TOOLING_ROOT}/lane/bin/ticket-input.mjs"
+      if jq -e '.ticket.integrationRepair != null' "$claim" >/dev/null; then
+        echo '<signal:DELIVERY_REPAIR>Prepare the recorded integration repair branch.</signal:DELIVERY_REPAIR>'
+        exit 0
+      fi
+      if jq -e '.ticket.retained != null' "$claim" >/dev/null; then
+        inputs="$(dirname "$LAUNCH_CLAIM_FILE")/resume-inputs"
+        for name in scout.txt test-bindings.json; do
+          [ ! -f "$inputs/$name" ] || cp "$inputs/$name" "$MEDULLA_RUN_DIR/artifacts/$name"
+        done
+        [ ! -d "$inputs/prior" ] || cp -R "$inputs/prior" "$MEDULLA_RUN_DIR/artifacts/prior"
+        echo '<signal:RESUME>Continue the confirmed retained candidate for this Task.</signal:RESUME>'
+        exit 0
+      fi
+      if jq -e '.ticket.overtimeRecovery != null' "$claim" >/dev/null; then
+        echo '<signal:RESUME>Restore saved source changes and continue this Task.</signal:RESUME>'
+        exit 0
+      fi
+      if [ "$REPAIR_BASELINE_ENABLED" = true ] && jq -e '.repair.tests | type == "array"' "$MEDULLA_RUN_DIR/artifacts/ticket.json" >/dev/null; then
+        echo '<signal:REPAIR_READY>Check the recorded repair tests on the fresh target.</signal:REPAIR_READY>'
+        exit 0
+      fi
+      if [ "$SCOUT_ENABLED" = false ]; then
+        printf '%s\n' 'Separate scout disabled.' > "$MEDULLA_RUN_DIR/artifacts/scout.txt"
+        echo '<signal:SCOUT_SKIPPED>Prepare checkout for implementation.</signal:SCOUT_SKIPPED>'
+        exit 0
+      fi
+      # Publish only a complete, nonempty session contract.
+      mkdir -p "$MEDULLA_RUN_DIR/artifacts"
+      _sc="$MEDULLA_RUN_DIR/artifacts/scout-contract.txt"
+      rm -f "$_sc"
+      for attempt in 1 2 3; do
+        if timeout --kill-after=2s 35s bash "${TOOLING_ROOT}/lane/hooks/memory-hook.sh" \
+           <<<'{"hook_event_name":"SessionStart"}' >"$_sc.reply" 2>"$_sc.err" \
+          && jq -er 'select(.continue != false) | .hookSpecificOutput.additionalContext | select(type == "string" and test("\\S"))' "$_sc.reply" >"$_sc.tmp" 2>>"$_sc.err"; then
+          mv "$_sc.tmp" "$_sc"
+          break
+        fi
+        echo "Scout contract attempt $attempt failed; response: $_sc.reply; error: $_sc.err" >&2
+        [ "$attempt" -eq 3 ] || sleep 1
+      done
+      if [ ! -s "$_sc" ]; then
+        rm -f "$_sc.tmp"
+        printf '\nJoppa response:\n' >> "$_sc.err"
+        cat "$_sc.reply" >> "$_sc.err"
+        echo "Scout contract unavailable after 3 attempts; response: $_sc.reply; error: $_sc.err" >&2
+        cat "$_sc.err" >&2
+        exit 1
+      fi
+      rm -f "$_sc.err" "$_sc.reply"
+      printf '<signal:var key=SCOUT_SOURCE>%s</signal:var>\n' "$project_dir"
+      echo '<signal:READY>lane prepared</signal:READY>'
+  cbm_discovery:
+    timeout: 900
+    pre: 'node "$TOOLING_ROOT/lane/bin/prompt-context.mjs" scout'
+    env:
+      LANE_MEMORY_SESSION: 'off'
+      LANE_MEMORY_CONFIG: '{{var:LANE_MEMORY_CONFIG}}'
+      LANE_MEMORY_ROLE: '{{var:LANE_MEMORY_scout_ROLE}}'
+      CODEX_HOME: /tmp/codex-home
+      LANE_MEMORY_PROCESS: '{{var:LANE_MEMORY_scout_ROLE}}'
+      LANE_MEMORY_TICKET: '{{var:ticket_id}}'
+      LANE_MEMORY_PROJECT: '{{var:project_name}}'
+      CBM_MCP_COMMAND: '{{var:CBM_MCP_COMMAND}}'
+    on_signal:
+      OK: create_worktree          # закрытый набор скаута: OK, DUPLICATE, OUT_OF_MODULE, PREMISE_BROKEN
+      DUPLICATE: create_worktree
+      PREMISE_BROKEN: notify_failure
+      OUT_OF_MODULE: notify_failure
+      __failed__: notify_failure
+      __timeout__: notify_failure
+      __default__: notify_failure
+    agent:
+      harness: codex
+      model: gpt-6.1-sol
+      effort: high
+      sets: [TICKET_CHECKS]
+      args: [-s, read-only, --dangerously-bypass-hook-trust]
+    prompt: |
+      You are the scout for Task {{var:ticket_id}}.
+      Read and follow {{var:RUN_ARTIFACTS}}/scout-context.json.
+
+  create_worktree:
+    env:
+      TARGET_BRANCH: '{{var:TARGET_BRANCH}}'
+      REPOSITORY_PREFLIGHT: '{{var:REPOSITORY_PREFLIGHT}}'
+      TOOLING_ROOT: '{{var:TOOLING_ROOT}}'
+      TICKET_CHECKS: '{{var:TICKET_CHECKS}}'
+      GIT_SSH_COMMAND: '{{var:GIT_SSH_COMMAND}}'
+      project_dir: '{{var:project_dir}}'
+      ticket_id: '{{var:ticket_id}}'
+    timeout: 900
+    on_signal:
+      READY: implement_code
+      DELIVERY_REPAIR: delivery_repair
+      VERIFY_EXISTING: prepare_review
+      RESUME_REVIEW: prepare_review
+      NO_GIT_KEY: notify_failure
+      FETCH_FAILED: notify_failure
+      MERGE_CONFLICT: notify_failure
+      NO_TARGET_BRANCH: notify_failure
+      BRANCH_HAS_WORK: notify_failure
+      RETAINED_CHANGED: notify_failure
+      REPAIR_BASELINE_FAILED: notify_failure
+      __failed__: notify_failure
+      __timeout__: notify_failure
+      __default__: notify_failure
+    shell: |
+      set -euo pipefail
+      worktree_started=$SECONDS
+      if jq -e '.ticket.retained != null and .ticket.integrationRepair == null' "$MEDULLA_RUN_DIR/artifacts/claim.json" >/dev/null; then
+        bash "$TOOLING_ROOT/lane/bin/retained-worktree.sh"
+        exit 0
+      fi
+      restore_recovery() {
+        recovery_note=""
+        if jq -e '.recovery != null' "$MEDULLA_RUN_DIR/artifacts/ticket.json" >/dev/null 2>&1; then
+          recovery_ref="$(jq -r '.recovery.ref // empty' "$MEDULLA_RUN_DIR/artifacts/ticket.json")"
+          recovery_sha="$(jq -r '.recovery.sha // empty' "$MEDULLA_RUN_DIR/artifacts/ticket.json")"
+          recovery_tree="$(jq -r '.recovery.tree // empty' "$MEDULLA_RUN_DIR/artifacts/ticket.json")"
+          recovery_base="$(jq -r '.recovery.base // empty' "$MEDULLA_RUN_DIR/artifacts/ticket.json")"
+          recovery_instruction="$(jq -r '.recovery.instruction // empty' "$MEDULLA_RUN_DIR/artifacts/ticket.json")"
+          case "$recovery_ref" in
+            refs/heads/recovery/*) ;;
+            *) echo "RECOVERY_VERIFY_FAILED: invalid recovery ref ${recovery_ref}" >&2; exit 1 ;;
+          esac
+          remote_ref="refs/remotes/origin/${recovery_ref#refs/heads/}"
+          fetched_sha="$(git rev-parse --verify --quiet "${remote_ref}^{commit}" || true)"
+          if [ -z "$fetched_sha" ] || [ "$fetched_sha" != "$recovery_sha" ]; then
+            echo "RECOVERY_VERIFY_FAILED: ${recovery_ref} is ${fetched_sha:-missing}, expected ${recovery_sha}" >&2
+            exit 1
+          fi
+          recovery_source=false
+          git merge-base --is-ancestor "$recovery_base" "refs/remotes/origin/${target}" && recovery_source=true
+          if [ -z "$recovery_base" ] \
+             || ! git merge-base --is-ancestor "$recovery_base" "$recovery_sha" \
+             || [ "$recovery_source" != true ]; then
+            echo "RECOVERY_VERIFY_FAILED: recovery base ${recovery_base} is not an ancestor of ${recovery_sha} and origin/${target}" >&2
+            exit 1
+          fi
+          fetched_tree="$(git rev-parse --verify --quiet "${recovery_sha}^{tree}" || true)"
+          base_tree="$(git rev-parse --verify --quiet "${recovery_base}^{tree}" || true)"
+          if [ -z "$recovery_tree" ] || [ "$fetched_tree" != "$recovery_tree" ] || [ "$fetched_tree" = "$base_tree" ]; then
+            echo "RECOVERY_VERIFY_FAILED: ${recovery_sha} tree is ${fetched_tree:-missing}, expected ${recovery_tree} above ${base_tree:-missing}" >&2
+            exit 1
+          fi
+          if ! git diff -z --no-renames --name-only "${recovery_base}..${recovery_sha}" \
+             | jq -R -s -e --slurpfile ticket "$MEDULLA_RUN_DIR/artifacts/ticket.json" '
+               ($ticket[0].paths // []) as $roots |
+               split("\u0000") | (if length > 0 and .[-1] == "" then .[:-1] else . end) |
+               length > 0 and ($roots | length > 0) and all(.[]; . as $f |
+                 ($f | length > 0) and ($f | test("[\r\n]") | not) and ($f | split("/") | index("..") | not) and
+                 any($roots[]; . as $r | $r != "" and ($r == "." or $f == $r or ($f | startswith(($r | sub("/+$"; "")) + "/"))))
+               )
+             ' >/dev/null; then
+            echo "RECOVERY_VERIFY_FAILED: recovery diff ${recovery_base}..${recovery_sha} is empty or outside paths" >&2
+            exit 1
+          fi
+          if [ "${MEDULLA_LAST_SIGNAL:-}" != "DUPLICATE" ]; then
+            git checkout -B "ticket-${ticket_id}" "$recovery_sha"
+            printf '%s\n' "$recovery_base" > .git/lane-base
+            recovery_note=" ${recovery_instruction}"
+          fi
+        fi
+        node "$TOOLING_ROOT/lane/bin/overtime-restore.mjs"
+        if jq -e '.overtimeRecovery != null' "$MEDULLA_RUN_DIR/artifacts/ticket.json" >/dev/null; then
+          recovery_note=" Continue the restored source changes. Run all current checks and independent review."
+        fi
+      }
+      # Every Git write belongs to this checkout, including objects and refs.
+      if [ -n "$(ls -A "${LANE_WORKTREE}")" ]; then
+        echo "<signal:BRANCH_HAS_WORK>checkout retained at ${LANE_WORKTREE}; inspect before retrying</signal:BRANCH_HAS_WORK>"
+        exit 0
+      fi
+      origin="$(git -C "$project_dir" remote get-url origin)"
+      if [ -z "${GIT_SSH_COMMAND:-}" ] && printf '%s' "$origin" | grep -q '^ssh://\|^git@'; then
+        echo "<signal:NO_GIT_KEY>origin is ssh and no key was mounted; launch with --ssh-dir</signal:NO_GIT_KEY>"
+        exit 0
+      fi
+      # No shared objects, hardlinks, worktree registration or canonical Git writes.
+      git clone --no-local --no-checkout "$project_dir" "$LANE_WORKTREE"
+      cd "$LANE_WORKTREE"
+      if [ -f "$project_dir/.git/info/exclude" ]; then
+        mkdir -p .git/info
+        printf '\n' >> .git/info/exclude
+        cat "$project_dir/.git/info/exclude" >> .git/info/exclude
+      fi
+      git config user.name lane
+      git config user.email lane@local
+      git remote set-url origin "$origin"
+      timeout 120 git fetch origin > "$MEDULLA_RUN_DIR/artifacts/fetch.txt" 2>&1 && rc=0 || rc=$?
+      [ "$rc" -ne 124 ] || echo 'timeout: git fetch did not finish in 120s' >> "$MEDULLA_RUN_DIR/artifacts/fetch.txt"
+      cat "$MEDULLA_RUN_DIR/artifacts/fetch.txt"
+      if [ "$rc" -ne 0 ]; then
+        echo "<signal:FETCH_FAILED>git fetch origin exited ${rc}; full log: ${MEDULLA_RUN_DIR}/artifacts/fetch.txt</signal:FETCH_FAILED>"
+        exit 0
+      fi
+      target="$(bash "${TOOLING_ROOT}/lane/bin/target.sh" "$project_dir")"
+      if ! git rev-parse --verify --quiet "refs/remotes/origin/${target}" >/dev/null; then
+        echo "<signal:NO_TARGET_BRANCH>origin/${target} does not exist after fetch</signal:NO_TARGET_BRANCH>"
+        exit 0
+      fi
+      checkout_base="origin/${target}"
+      if jq -e '.integrationRepair != null' "$MEDULLA_RUN_DIR/artifacts/ticket.json" >/dev/null; then
+        TARGET_BRANCH="$target" node "$TOOLING_ROOT/lane/bin/delivery-repair-worktree.mjs"
+        node "$TOOLING_ROOT/lane/bin/overtime-restore.mjs"
+        if [ -z "$(git diff --name-only --diff-filter=U)" ]; then
+          LANE_SETUP_REQUIRED=true source "$TOOLING_ROOT/lane/bin/setup-worktree.sh"
+        else
+          touch "$MEDULLA_RUN_DIR/artifacts/setup-pending"
+          echo 'Integration repair setup waits for conflict resolution.'
+        fi
+        echo '<signal:DELIVERY_REPAIR>Repair existing work on the fresh target.</signal:DELIVERY_REPAIR>'
+        exit 0
+      fi
+      git checkout -B "ticket-${ticket_id}" "$checkout_base"
+      git rev-parse HEAD > .git/lane-base
+      task_base="$(git rev-parse HEAD)"
+      # This is the checkout base until land.sh replaces it with the pre-push target tip.
+      git rev-parse HEAD > .git/lane-base
+      if [ "$REPAIR_BASELINE_ENABLED" = true ] && jq -e '.repair.tests | type == "array"' "$MEDULLA_RUN_DIR/artifacts/ticket.json" >/dev/null; then
+        printf 'Repair baseline started.\n' > "$MEDULLA_RUN_DIR/artifacts/repair-baseline.txt"
+        repair_setup() {
+          if LANE_SETUP_REQUIRED=true bash -euo pipefail "$TOOLING_ROOT/lane/bin/setup-worktree.sh"; then return 0; fi
+          echo '<signal:REPAIR_BASELINE_FAILED>Repair dependencies are unavailable; see dependency setup logs.</signal:REPAIR_BASELINE_FAILED>'
+          return 1
+        }
+        repair_setup || exit 0
+        repair_node_seconds="${MEDULLA_TIMEOUT_S:-900}"
+        export REPAIR_BASELINE_TIMEOUT_S=$(( ${repair_node_seconds%%.*} - (SECONDS - worktree_started) - 10 ))
+        baseline_rc=0
+        node "$TOOLING_ROOT/lane/bin/repair-baseline.mjs" || baseline_rc=$?
+        [ "$baseline_rc" -ne 0 ] || exit 0
+        if [ "$baseline_rc" -ne 3 ]; then
+          echo '<signal:REPAIR_BASELINE_FAILED>Repair baseline did not complete; see artifacts/repair-baseline.txt.</signal:REPAIR_BASELINE_FAILED>'
+          exit 0
+        fi
+        MEDULLA_LAST_SIGNAL=REPAIR_READY
+        restore_recovery
+        if [ -n "${recovery_note:-}" ]; then repair_setup || exit 0; fi
+        printf '<signal:READY>Implement the recorded failing repair tests.%s</signal:READY>\n' "${recovery_note:-}"
+        exit 0
+      else
+        restore_recovery
+        source "$TOOLING_ROOT/lane/bin/setup-worktree.sh"
+      fi
+      # Preserve the scout report; use its signal as data only when the report is missing.
+      mkdir -p "$MEDULLA_RUN_DIR/artifacts"
+      if [ ! -s "$MEDULLA_RUN_DIR/artifacts/scout.txt" ]; then
+        printf 'РАЗВЕДЧИК НЕ ОСТАВИЛ ОТЧЁТА. Всё, что от него есть:\n%s\n' \
+          "${MEDULLA_LAST_MESSAGE:-}" > "$MEDULLA_RUN_DIR/artifacts/scout.txt"
+      fi
+      if [ "${MEDULLA_LAST_SIGNAL:-}" = "DUPLICATE" ]; then
+        printf '%s\n' "$TICKET_CHECKS" > "$MEDULLA_RUN_DIR/artifacts/ticket-checks.json"
+        echo '<signal:var key=VERIFY_ONLY>true</signal:var>'
+        echo "<signal:VERIFY_EXISTING>Check existing implementation at $(git rev-parse HEAD). ${deps:-}</signal:VERIFY_EXISTING>"
+        exit 0
+      fi
+      echo "<signal:READY>Worktree: ${LANE_WORKTREE}; branch ticket-${ticket_id}; base origin/${target}.${deps:-}${recovery_note:-}</signal:READY>"
+
+  delivery_repair:
+    env:
+      TOOLING_ROOT: '{{var:TOOLING_ROOT}}'
+      LANE_WORKTREE: '{{var:LANE_WORKTREE}}'
+    on_signal:
+      READY: implement_code
+      __failed__: notify_failure
+      __default__: notify_failure
+    shell: |
+      set -euo pipefail
+      node "$TOOLING_ROOT/lane/bin/delivery-repair-worktree.mjs" context
+      printf '<signal:var key=VERIFY_ONLY>false</signal:var>\n'
+      echo '<signal:READY>Continue the existing Task with integration failure evidence.</signal:READY>'
+
+  implement_code:
+    timeout: 2400
+    pre: 'node "$TOOLING_ROOT/lane/bin/prompt-context.mjs" coder'
+    env:
+      LANE_MEMORY_SESSION: 'on'
+      CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
+      BASH_MAX_TIMEOUT_MS: '900000'
+      LANE_MEMORY_CONFIG: '{{var:LANE_MEMORY_CONFIG}}'
+      LANE_MEMORY_ROLE: '{{var:LANE_MEMORY_coder_ROLE}}'
+      LANE_MEMORY_PROCESS: '{{var:LANE_MEMORY_coder_ROLE}}'
+      LANE_MEMORY_TICKET: '{{var:ticket_id}}'
+      LANE_MEMORY_PROJECT: '{{var:project_name}}'
+      CBM_MCP_COMMAND: '{{var:CBM_MCP_COMMAND}}'
+      LANE_WORKTREE: '{{var:LANE_WORKTREE}}'
+    on_signal:
+      OK: prepare_review
+      AC_DEFECT: notify_failure
+      GATE_FAIL: notify_failure
+      __failed__: notify_failure
+      __timeout__: notify_failure
+      __default__: notify_failure
+    agent:
+      harness: claude-code
+      model: claude-opus-5-5
+      effort: high
+      # Reuse the coder session across review rounds.
+      session: coder
+      args:
+      - --settings
+      - /tmp/lane-settings.json
+      - --mcp-config
+      - /tmp/codex-home/mcp.json
+      - --strict-mcp-config
+      - --setting-sources=
+    prompt: |
+      You are the coder for Task {{var:ticket_id}}.
+      Read and follow {{var:RUN_ARTIFACTS}}/coder-context.json.
+      When present, also read {{var:RUN_ARTIFACTS}}/integration-repair-context.json.
+
+  prepare_review:
+    env:
+      REPOSITORY_PREFLIGHT: '{{var:REPOSITORY_PREFLIGHT}}'
+      REJECT_ROUNDS: '{{var:REJECT_ROUNDS}}'
+      TARGET_BRANCH: '{{var:TARGET_BRANCH}}'
+      DELIVERY: '{{var:DELIVERY}}'
+      GIT_SSH_COMMAND: '{{var:GIT_SSH_COMMAND}}'
+      VERIFY_ONLY: '{{var:VERIFY_ONLY}}'
+      ticket_test_command: '{{var:ticket_test_command}}'
+      ticket_title: '{{var:ticket_title}}'
+      TOOLING_ROOT: '{{var:TOOLING_ROOT}}'
+      gate_commands: '{{var:gate_commands}}'
+      review_commands: '{{var:review_commands}}'
+      gate_timeout_seconds: '{{var:gate_timeout_seconds}}'
+      test_report: '{{var:test_report}}'
+      module_name: '{{var:module_name}}'
+      ticket_id: '{{var:ticket_id}}'
+      project_dir: '{{var:project_dir}}'
+      project_name: '{{var:project_name}}'
+      LANE_MEMORY_CONFIG: '{{var:LANE_MEMORY_CONFIG}}'
+      LANE_MEMORY_ROLE: '{{var:LANE_MEMORY_reviewer_ROLE}}'
+      LANE_MEMORY_PROCESS: '{{var:LANE_MEMORY_reviewer_ROLE}}'
+      LANE_MEMORY_SESSION: 'on'
+      LANE_MEMORY_PROJECT: '{{var:project_name}}'
+      LANE_MEMORY_TICKET: '{{var:ticket_id}}'
+    timeout: 1800
+    on_signal:
+      SNAPSHOT: expert_review
+      REVIEW_LOOP: notify_failure
+      CONFLICT: git_fix
+      LAND_FAILED: notify_failure
+      GATE_FAIL: reject_gate
+      NOTHING_DONE: notify_failure
+      __failed__: notify_failure
+      __timeout__: notify_failure
+      __default__: notify_failure
+    shell: |
+      set -euo pipefail
+      passes="$(jq -s '[.[] | select(.node=="expert_review")]|length' "$MEDULLA_RUN_DIR/journal.jsonl" 2>/dev/null || true)"
+      if [ "${passes:-0}" -ge "$(( ${REJECT_ROUNDS:-2} + 1 ))" ]; then
+        echo '<signal:REVIEW_LOOP>Three expert panels already ran. Preserve the candidate and reports for manual review.</signal:REVIEW_LOOP>'
+        exit 0
+      fi
+      cd "${LANE_WORKTREE}"
+      if [ -f "$MEDULLA_RUN_DIR/artifacts/setup-pending" ]; then
+        if [ -n "$(git diff --name-only --diff-filter=U)" ]; then
+          echo '<signal:GATE_FAIL>Resolve merge conflicts before dependency setup.</signal:GATE_FAIL>'
+          exit 0
+        fi
+        echo 'Prepare deferred repository dependencies before hooks and gates.'
+        LANE_SETUP_REQUIRED=true bash -euo pipefail "$TOOLING_ROOT/lane/bin/setup-worktree.sh"
+        rm "$MEDULLA_RUN_DIR/artifacts/setup-pending"
+      fi
+      git add -A
+      # Freeze the candidate checked before landing.
+      tree="$(git write-tree)"
+      base="$(git rev-parse HEAD)"
+      if [ "${VERIFY_ONLY}" = "true" ] && ! git diff --cached --quiet "$base"; then
+        echo '<signal:GATE_FAIL>verification checkout contains source changes</signal:GATE_FAIL>'
+        exit 0
+      fi
+      # A resolved rebase may have commits to land with an empty index.
+      target="$(bash "${TOOLING_ROOT}/lane/bin/target.sh" "$project_dir")"
+      change_base="origin/${target}"
+      if [ "${VERIFY_ONLY}" != "true" ] && git diff --cached --quiet "$base" -- 2>/dev/null \
+         && [ -z "$(git log --oneline "${change_base}..HEAD" 2>/dev/null)" ]; then
+        if ! verification="$(python3 "${TOOLING_ROOT}/lane/bin/gates.py" existing 2>&1)"; then
+          printf '%s\n' "$verification" >&2
+          echo '<signal:NOTHING_DONE>No source changes and no verified Task test files.</signal:NOTHING_DONE>'
+          exit 0
+        fi
+        printf '%s\n' "$verification"
+        export VERIFY_ONLY=true
+        echo '<signal:var key=VERIFY_ONLY>true</signal:var>'
+      fi
+      mkdir -p "$MEDULLA_RUN_DIR/artifacts"
+      export PATH="/home/medulla/.bun/bin:${PATH}"
+      # Native check receipts can bind to the commit reviewed and pushed.
+      if [ "${VERIFY_ONLY}" != "true" ] && ! git diff --cached --quiet; then
+        subject="${ticket_title:0:72}"
+        if ! git -c user.name=lane -c user.email=lane@local \
+            commit -m "$subject" -m "$ticket_title" -m "Joppa-Task: ${ticket_id}" > "$MEDULLA_RUN_DIR/artifacts/commit.txt" 2>&1; then
+          cat "$MEDULLA_RUN_DIR/artifacts/commit.txt" >&2
+          echo '<signal:GATE_FAIL>commit rejected; see artifacts/commit.txt</signal:GATE_FAIL>'
+          exit 0
+        fi
+      fi
+      if [ "${VERIFY_ONLY}" != true ] && [ "$DELIVERY" = target ]; then
+        rc=0
+        bash "${TOOLING_ROOT}/lane/bin/rebase.sh" "$target" || rc=$?
+        case "$rc" in
+          0) ;;
+          3) echo '<signal:CONFLICT>Target rebase conflicts; see artifacts/rebase-log.txt.</signal:CONFLICT>'; exit 0 ;;
+          *) echo '<signal:LAND_FAILED>Target refresh or rebase failed; see artifacts/fetch.txt and rebase-log.txt.</signal:LAND_FAILED>'; exit 0 ;;
+        esac
+      fi
+      tree="$(git write-tree)"
+      base="$(git rev-parse HEAD)"
+      review_base="origin/${target}"
+      git diff --binary "${review_base}...HEAD" > "$MEDULLA_RUN_DIR/artifacts/diff.patch"
+      export gate_commands="${review_commands:-$gate_commands}"
+      if ! gate_log="$(python3 "${TOOLING_ROOT}/lane/bin/gates.py" run 2>&1)"; then
+        printf '%s\n' "$gate_log" >&2
+        echo "<signal:GATE_FAIL>candidate checks failed: $(printf '%s' "$gate_log" | tail -n 1); see artifacts/gates for logs and receipts</signal:GATE_FAIL>"
+        exit 0
+      fi
+      printf '%s\n' "$gate_log" >&2
+      printf '%s\n%s\n' "$tree" "$base" > "$MEDULLA_RUN_DIR/artifacts/reviewed-tree.txt"
+      receipt="$(python3 "${TOOLING_ROOT}/lane/bin/gates.py" verify)"
+      # gates.py run already bound this receipt. Bind the current receipt again; no check runs again.
+      if ! bindings="$(python3 "${TOOLING_ROOT}/lane/bin/gates.py" bindings 2>&1)"; then
+        printf '%s\n' "$bindings" >&2
+        echo "<signal:GATE_FAIL>test bindings refused: $(printf '%s' "$bindings" | tail -n 1)</signal:GATE_FAIL>"
+        exit 0
+      fi
+      printf '%s\n' "$bindings"
+      # Share one session contract across all review harnesses and rounds.
+      qa="$MEDULLA_RUN_DIR/artifacts/reviewer-contract.txt"
+      # Extract content and publish atomically after a successful read.
+      if [ ! -s "$qa" ]; then
+        for attempt in 1 2 3; do
+          if timeout --kill-after=2s 35s bash "${TOOLING_ROOT}/lane/hooks/memory-hook.sh" \
+           <<<'{"hook_event_name":"SessionStart"}' >"$qa.reply" 2>"$qa.err" \
+            && jq -er 'select(.continue != false) | .hookSpecificOutput.additionalContext | select(type == "string" and test("\\S"))' "$qa.reply" >"$qa.tmp" 2>>"$qa.err"; then
+            mv "$qa.tmp" "$qa"
+            break
+          fi
+          echo "Reviewer contract attempt $attempt failed; response: $qa.reply; error: $qa.err" >&2
+          [ "$attempt" -eq 3 ] || sleep 1
+        done
+        if [ ! -s "$qa" ]; then
+          rm -f "$qa.tmp"
+          printf '\nJoppa response:\n' >> "$qa.err"
+          cat "$qa.reply" >> "$qa.err"
+          echo "Reviewer contract unavailable after 3 attempts; response: $qa.reply; error: $qa.err" >&2
+          cat "$qa.err" >&2
+          exit 1
+        fi
+        rm -f "$qa.err" "$qa.reply"
+      fi
+      echo "<signal:SNAPSHOT>snapshot: $tree. Declared checks passed on this tree; commands, exit codes and logs: $receipt</signal:SNAPSHOT>"
+  expert_review:
+    timeout: 480
+    pre: 'node "$TOOLING_ROOT/lane/bin/prompt-context.mjs" reviewer'
+    max_parallel: 3
+    # Retry a reviewer that returns no verdict.
+    max_attempts: 2
+    inputs:
+      shell: printf '%s\n' "$REVIEWERS_JSON"
+    env:
+      CODEX_HOME: /tmp/codex-home
+      LANE_MEMORY_CONFIG: '{{var:LANE_MEMORY_CONFIG}}'
+      LANE_MEMORY_ROLE: '{{var:LANE_MEMORY_reviewer_ROLE}}'
+      LANE_MEMORY_PROCESS: '{{var:LANE_MEMORY_reviewer_ROLE}}'
+      LANE_MEMORY_SESSION: 'off'
+      LANE_MEMORY_TICKET: '{{var:ticket_id}}'
+      LANE_MEMORY_PROJECT: '{{var:project_name}}'
+    on_signal:
+      __done__: expert_review_synthesis
+      __failed__: expert_review_synthesis
+      __timeout__: expert_review_synthesis
+    agent:
+      harness: '{{input.harness}}'
+      model: '{{input.model}}'
+      effort: '{{input.effort}}'
+      args:
+      - '{{input.flag:-}}'
+      - '{{input.settings:-}}'
+    post: |
+      [ "$MEDULLA_BODY_RC" = 0 ] || exit 1
+      case "$MEDULLA_BODY_SIGNAL" in
+        CLEAR|REJECT|SCOPE_MISMATCH) exit 0 ;;
+        *) echo 'Return CLEAR, REJECT or SCOPE_MISMATCH as a signal. A report with NONE does not supply a verdict.' >&2
+           exit 1 ;;
+      esac
+    prompt: |
+      You are the reviewer for Task {{var:ticket_id}}.
+      Read and follow {{var:RUN_ARTIFACTS}}/reviewer-{{input.slug}}-context.json.
+
+  expert_review_synthesis:
+    timeout: 60
+    on_signal:
+      CLEAR: git_landing
+      REJECT: reject_gate
+      SCOPE_MISMATCH: notify_failure
+      REVIEW_INCOMPLETE: notify_failure
+      __failed__: notify_failure
+      __timeout__: notify_failure
+      __default__: notify_failure
+    shell: |
+      python3 - <<'PY'
+      import json, os, pathlib, re, sys
+
+      VERDICTS = {"CLEAR", "REJECT", "SCOPE_MISMATCH"}
+      manifest = os.environ.get("MEDULLA_MANIFEST_EXPERT_REVIEW", "")
+      if not manifest or not os.path.isfile(manifest):
+          sys.exit("нет манифеста панели")
+
+      rows = [json.loads(l) for l in open(manifest) if l.strip()]
+
+      def verdict(row):
+          # Accept exactly one distinct verdict per reviewer.
+          names = [s.get("name") for s in row.get("signals") or []]
+          found = {n for n in names if n in VERDICTS}
+          return found.pop() if len(found) == 1 else ""
+
+      go, findings, notes, incomplete, scope = 0, [], [], [], []
+      art = pathlib.Path(os.environ["MEDULLA_RUN_DIR"]) / "artifacts"
+      art.mkdir(parents=True, exist_ok=True)
+      inputs = json.loads((pathlib.Path(manifest).parent / "inputs.json").read_text())
+      expected = [item["slug"] for item in inputs]
+      if (not expected or len(set(expected)) != len(expected)
+              or any(not isinstance(seat, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", seat) for seat in expected)):
+          sys.exit("Reviewer inputs need distinct valid slugs")
+      seats = [r.get("slug") or (r.get("input") or {}).get("slug") for r in rows]
+      if sorted(str(s) for s in seats) != sorted(expected):
+          incomplete.append("Expected one result from every configured reviewer seat.")
+      for r in rows:
+          v = verdict(r)
+          who = r.get("harness") or "?"
+          result = v or 'no verdict'
+          seat = r.get("slug") or (r.get("input") or {}).get("slug")
+          report = ""
+          if seat in expected:
+              try:
+                  report = (art / f"{seat}.md").read_text()
+              except OSError:
+                  pass
+          if not re.search(r"^COVERAGE:[ \t]*\S[^\r\n]*$", report, re.M):
+              incomplete.append(f"{who}: missing report or coverage statement")
+          high = re.findall(r"^[ \t]*[-*][ \t]+(?:\*\*|__)?HIGH(?![A-Za-z0-9])(?:\*\*|__)?[^\r\n]*", report, re.M)
+          if v == "SCOPE_MISMATCH":
+              try:
+                  proofs = re.findall(r"^SCOPE_MISMATCH:[ \t]*(.+)$", report, re.M)
+                  detail = json.loads(proofs[0]) if len(proofs) == 1 else None
+                  if (not isinstance(detail, dict) or set(detail) != {"restriction", "evidence", "required_change"}
+                          or not all(isinstance(value, str) and value.strip() for value in detail.values()) or not high):
+                      raise ValueError("Need an open HIGH and one scope proof with restriction, evidence and required_change")
+                  scope.append(f"{seat}: {json.dumps(detail, ensure_ascii=False)}")
+                  notes.append(scope[-1])
+              except (ValueError, TypeError) as error:
+                  incomplete.append(f"{who}: invalid SCOPE_MISMATCH proof: {error}")
+          if v == "CLEAR" and high:
+              v = "REJECT"
+              result = "REJECT: HIGH findings contradict CLEAR"
+          if r.get("timed_out"):
+              v = ""
+              result = f"TIMEOUT ({r.get('model') or '?'}, rc={r.get('rc')}, attempts={r.get('attempts')})"
+              print(f"[lane] {who}: {result}", file=sys.stderr)
+          if r.get("ok") is not True or r.get("rc") != 0 or r.get("timed_out") or not v:
+              incomplete.append(f"{who}: {result}; attempts={r.get('attempts')}")
+          line = f"- {who}: {result} {r.get('message') or ''}".strip()
+          # Keep every reviewer result, including nonblocking findings.
+          notes.append(line)
+          notes.extend(high)
+          if v == "CLEAR":
+              go += 1
+          else:
+              findings.append(line)
+
+      # Preserve full verdict history across rounds.
+      with (art / "panel-findings.txt").open("a") as fh:
+          fh.write("\n".join(notes) + "\n---\n")
+      print(f"панель: {go} из {len(rows)} сказали CLEAR", file=sys.stderr)
+
+      if incomplete:
+          detail = "; ".join(incomplete)
+          print(f"<signal:REVIEW_INCOMPLETE>{detail}; full results: {art / 'panel-findings.txt'}</signal:REVIEW_INCOMPLETE>")
+      elif scope:
+          detail = "; ".join(scope)
+          print(f"<signal:SCOPE_MISMATCH>{detail}; full results: {art / 'panel-findings.txt'}</signal:SCOPE_MISMATCH>")
+      elif go == len(rows):
+          print(f"<signal:CLEAR>все {len(rows)} ревьюера сказали CLEAR</signal:CLEAR>")
+      else:
+          print(f"<signal:REJECT>Reviewer blockers; full verdicts: {art / 'panel-findings.txt'}</signal:REJECT>")
+      PY
+  git_landing:
+    env:
+      PUBLISH_RESERVE_SECONDS: '{{var:PUBLISH_RESERVE_SECONDS}}'
+      JOPPA_READER_COMMAND_JSON: '{{var:JOPPA_READER_COMMAND_JSON}}'
+      REQUIREMENT_READER_FILE: '{{var:REQUIREMENT_READER_FILE}}'
+      TARGET_BRANCH: '{{var:TARGET_BRANCH}}'
+      DELIVERY: '{{var:DELIVERY}}'
+      DELIVERY_BRANCH: '{{var:DELIVERY_BRANCH}}'
+      VERIFY_ONLY: '{{var:VERIFY_ONLY}}'
+      ticket_test_command: '{{var:ticket_test_command}}'
+      ticket_title: '{{var:ticket_title}}'
+      gate_commands: '{{var:gate_commands}}'
+      review_commands: '{{var:review_commands}}'
+      gate_timeout_seconds: '{{var:gate_timeout_seconds}}'
+      test_report: '{{var:test_report}}'
+      LANE_SHARED_LOCK_DIR: '{{var:LANE_SHARED_LOCK_DIR}}'
+      module_name: '{{var:module_name}}'
+      GIT_SSH_COMMAND: '{{var:GIT_SSH_COMMAND}}'
+      project_name: '{{var:project_name}}'
+      TOOLING_ROOT: '{{var:TOOLING_ROOT}}'
+      project_dir: '{{var:project_dir}}'
+      ticket_id: '{{var:ticket_id}}'
+    # Bound final checks, target lock wait and integration retries.
+    timeout: 2400
+    on_signal:
+      JOPPA_UNAVAILABLE: notify_failure
+      PUBLISH_BUDGET_LOW: notify_failure
+      PUBLICATION_UNCERTAIN: notify_failure
+      PUSH_FAILED: notify_failure
+      TARGET_MOVED: notify_failure
+      VERIFIED: cleanup
+      ALREADY_LANDED: cleanup
+      LAND_FAILED: notify_failure
+      CONFLICT: git_fix
+      MERGE_CONFLICT: notify_failure
+      REQUIREMENT_CHANGED: notify_failure
+      GATE_FAIL: reject_gate
+      __failed__: notify_failure
+      __timeout__: notify_failure
+      __default__: cleanup
+    shell: |
+      set -euo pipefail
+      if [ -n "${MEDULLA_TIMEOUT_S:-}" ]; then
+        export LANE_LANDING_DEADLINE="$(( $(date +%s) + ${MEDULLA_TIMEOUT_S%%.*} - 1 ))"
+        if [ "${MEDULLA_TIMEOUT_S%%.*}" -lt "${PUBLISH_RESERVE_SECONDS:-240}" ]; then
+          echo '<signal:PUBLISH_BUDGET_LOW>No publication started; the workflow needs more time for landing and completion.</signal:PUBLISH_BUDGET_LOW>'
+          exit 0
+        fi
+      fi
+      cd "${LANE_WORKTREE}" || {
+        echo "<signal:LAND_FAILED>worktree is gone</signal:LAND_FAILED>"; exit 0; }
+      target="$(bash "${TOOLING_ROOT}/lane/bin/target.sh" "$project_dir")"
+
+      # Push the checked candidate. A clean rebase retains the panel approval.
+      snap="$MEDULLA_RUN_DIR/artifacts/reviewed-tree.txt"
+      [ -f "$snap" ] || { echo "<signal:LAND_FAILED>нет зафиксированного снимка панели</signal:LAND_FAILED>"; exit 0; }
+      want_tree="$(sed -n 1p "$snap")"
+      [ "$(git rev-parse HEAD)" = "$(sed -n 2p "$snap")" ] || {
+        echo '<signal:LAND_FAILED>HEAD changed after review</signal:LAND_FAILED>'; exit 0; }
+      git diff --quiet || { echo "<signal:LAND_FAILED>дерево изменилось после панели: есть неиндексированные правки</signal:LAND_FAILED>"; exit 0; }
+      # Новые файлы после проверок меняют среду кандидата: требуется новый gate.
+      new_files="$(git ls-files --others --exclude-standard | tr '\n' ' ')"
+      [ -z "$new_files" ] || {
+        echo "<signal:LAND_FAILED>untracked files appeared after review: ${new_files}</signal:LAND_FAILED>"; exit 0; }
+      have_tree="$(git write-tree)"
+      [ "$have_tree" = "$want_tree" ] || { echo "<signal:LAND_FAILED>сажаем не то, что смотрела панель: $have_tree против $want_tree</signal:LAND_FAILED>"; exit 0; }
+      gate_commands="${review_commands:-$gate_commands}" python3 "${TOOLING_ROOT}/lane/bin/gates.py" verify || {
+        echo "<signal:LAND_FAILED>no passing gates for this candidate</signal:LAND_FAILED>"; exit 0; }
+
+      if [ "${VERIFY_ONLY}" = "true" ]; then
+        if [ -n "${JOPPA_READER_COMMAND_JSON:-}${REQUIREMENT_READER_FILE:-}" ]; then
+          rc=0
+          timeout --kill-after=5s 60s node "$TOOLING_ROOT/lane/bin/requirement-current.mjs" --tasks || rc=$?
+          case "$rc" in
+            0) ;;
+            75|124) echo '<signal:JOPPA_UNAVAILABLE>Task read failed after transport retries.</signal:JOPPA_UNAVAILABLE>'; exit 0 ;;
+            *) echo '<signal:REQUIREMENT_CHANGED>Task context changed before verification publication.</signal:REQUIREMENT_CHANGED>'; exit 0 ;;
+          esac
+        fi
+        git diff --cached --quiet HEAD || {
+          echo '<signal:LAND_FAILED>verification changed source files</signal:LAND_FAILED>'; exit 0; }
+        git fetch origin
+        head="$(git rev-parse HEAD)"
+        [ "$head" = "$(sed -n 2p "$snap")" ] && [ "$head" = "$(git rev-parse "origin/${target}")" ] || {
+          echo '<signal:LAND_FAILED>target changed after verification; retry against the current target</signal:LAND_FAILED>'; exit 0; }
+        echo "<signal:VERIFIED>Existing implementation checked and reviewed at ${head} on ${target}; no commit or push.</signal:VERIFIED>"
+        exit 0
+      fi
+
+      [ -n "$(git log --oneline "origin/${target}..HEAD" 2>/dev/null)" ] || {
+        echo "<signal:LAND_FAILED>nothing to land: no commit above origin/${target}</signal:LAND_FAILED>"; exit 0; }
+
+      export PATH="/home/medulla/.bun/bin:${PATH}"
+      land() {
+        rc=0
+        "${TOOLING_ROOT}/lane/bin/land.sh" "$target" > "$MEDULLA_RUN_DIR/artifacts/landing-log.txt" 2>&1 || rc=$?
+        cat "$MEDULLA_RUN_DIR/artifacts/landing-log.txt"
+      }
+
+      if [ "$DELIVERY" = branch ]; then
+        export gate_commands="${review_commands:-$gate_commands}"
+        if ! python3 "${TOOLING_ROOT}/lane/bin/gates.py" verify >/dev/null 2>&1; then
+          if ! python3 "${TOOLING_ROOT}/lane/bin/gates.py" run; then
+            echo '<signal:GATE_FAIL>Final candidate checks failed; see artifacts/gates for logs and receipts.</signal:GATE_FAIL>'
+            exit 0
+          fi
+        fi
+        python3 "${TOOLING_ROOT}/lane/bin/gates.py" verify || {
+          echo '<signal:LAND_FAILED>Final gate receipt is invalid.</signal:LAND_FAILED>'; exit 0; }
+        target="${DELIVERY_BRANCH:-ticket-${ticket_id}}"
+        land
+        [ "$rc" -ne 76 ] || { echo '<signal:PUBLISH_BUDGET_LOW>No publication started; candidate preserved.</signal:PUBLISH_BUDGET_LOW>'; exit 0; }
+        case "$rc" in
+          75) echo '<signal:JOPPA_UNAVAILABLE>Task read failed after transport retries.</signal:JOPPA_UNAVAILABLE>'; exit 0 ;;
+          5) printf '<signal:PUSH_FAILED>%s</signal:PUSH_FAILED>\n' "$(tail -n 1 "$MEDULLA_RUN_DIR/artifacts/landing-log.txt")"; exit 0 ;;
+          3) echo '<signal:TARGET_MOVED>Git rejected the candidate branch update. Refresh and check the candidate.</signal:TARGET_MOVED>'; exit 0 ;;
+        esac
+        [ "$rc" -eq 0 ] || echo "<signal:LAND_FAILED>Candidate branch publication exited ${rc}; see artifacts/landing-log.txt</signal:LAND_FAILED>"
+        exit 0
+      fi
+      if [ -z "$LANE_SHARED_LOCK_DIR" ] || [ ! -d "$LANE_SHARED_LOCK_DIR" ]; then
+        echo '<signal:LAND_FAILED>Target landing requires a configured sharedLockDir.</signal:LAND_FAILED>'
+        exit 0
+      fi
+      key="$(printf '%s\n%s\n' "$(git remote get-url origin)" "$target" | sha256sum | cut -d ' ' -f 1)"
+      echo 'landing: waiting for the shared target lock' >&2
+      rc=0
+      flock --exclusive --wait 3600 --conflict-exit-code 75 --close \
+        "$LANE_SHARED_LOCK_DIR/landing-$key.lock" \
+        bash "$TOOLING_ROOT/lane/bin/integrate.sh" "$target" || rc=$?
+      if [ "$rc" -eq 75 ]; then
+        echo '<signal:LAND_FAILED>Target lock wait exceeded 3600 seconds.</signal:LAND_FAILED>'
+      elif [ "$rc" -ne 0 ]; then
+        echo "<signal:LAND_FAILED>Target integration exited $rc.</signal:LAND_FAILED>"
+      fi
+  cleanup:
+    env:
+      TARGET_BRANCH: '{{var:TARGET_BRANCH}}'
+      DELIVERY: '{{var:DELIVERY}}'
+      DELIVERY_BRANCH: '{{var:DELIVERY_BRANCH}}'
+      VERIFY_ONLY: '{{var:VERIFY_ONLY}}'
+      TOOLING_ROOT: '{{var:TOOLING_ROOT}}'
+      project_dir: '{{var:project_dir}}'
+      project_name: '{{var:project_name}}'
+      ticket_id: '{{var:ticket_id}}'
+    timeout: 30
+    on_signal:
+      LANDED: notify_success
+      VERIFIED: notify_success
+      LANDED_TICKET_STUCK: __exit_fail__
+      __failed__: __exit_fail__
+      __timeout__: __exit_fail__
+      __default__: __exit_fail__
+    shell: |
+      set -euo pipefail
+      mkdir -p "$MEDULLA_RUN_DIR/artifacts"
+      head_sha="$(git -C "${LANE_WORKTREE}" rev-parse HEAD)"
+      target="$(bash "${TOOLING_ROOT}/lane/bin/target.sh" "$project_dir")"
+      if [ "${VERIFY_ONLY}" != true ] && [ "$DELIVERY" = branch ]; then
+        target="${DELIVERY_BRANCH:-ticket-${ticket_id}}"
+      fi
+      cd "${project_dir}"
+      if [ "${VERIFY_ONLY}" = "true" ]; then
+        touch "${LANE_WORKTREE}/.git/lane-verified"
+        printf 'Ticket: %s\nVerified existing SHA: %s\nTarget: %s\nChecks and review passed; no commit or push.\n' \
+          "$ticket_id" "$head_sha" "$target" > "$MEDULLA_RUN_DIR/artifacts/verification.txt"
+      else
+        printf 'Ticket: %s\nLanded SHA: %s\nTarget: %s\n' "$ticket_id" "$head_sha" "$target" > "$MEDULLA_RUN_DIR/artifacts/landing.txt"
+      fi
+      # The host removes the private checkout after the workflow succeeds.
+      # Confirm the Joppa claim receipt before reporting success; the host records the Task outcome.
+      if ! node "${TOOLING_ROOT}/lane/bin/ticket-outcome.mjs" to-test; then
+        printf 'LANDED_TICKET_STUCK: %s checked at %s on %s; the Joppa claim receipt did not validate. Do not rerun work.\n' \
+          "$ticket_id" "$head_sha" "$target" > "$MEDULLA_RUN_DIR/artifacts/outcome.txt"
+        cat "$MEDULLA_RUN_DIR/artifacts/outcome.txt" >&2
+        exit 1
+      fi
+      if [ "${VERIFY_ONLY}" = "true" ]; then
+        echo "<signal:VERIFIED>Existing implementation verified at ${head_sha}; the host records the Task outcome.</signal:VERIFIED>"
+        exit 0
+      fi
+      printf '<signal:LANDED>Landed %s on %s.</signal:LANDED>\n' "$head_sha" "$target"
+  notify_failure:
+    env:
+      TOOLING_ROOT: '{{var:TOOLING_ROOT}}'
+      project_dir: '{{var:project_dir}}'
+      project_name: '{{var:project_name}}'
+      ticket_id: '{{var:ticket_id}}'
+    timeout: 180
+    on_signal:
+      __failed__: __exit_fail__
+      __timeout__: __exit_fail__
+      __default__: __exit_fail__
+    shell: |
+      msg="lane stopped on ${MEDULLA_LAST_NODE:-?} (${MEDULLA_LAST_SIGNAL:-none}) for ${ticket_id}. ${MEDULLA_LAST_MESSAGE:-}"
+      mkdir -p "$MEDULLA_RUN_DIR/artifacts"
+      jq -n --arg node "${MEDULLA_LAST_NODE:-?}" --arg signal "${MEDULLA_LAST_SIGNAL:-none}" \
+        --arg message "${MEDULLA_LAST_MESSAGE:-}" '{node: $node, signal: $signal, message: $message}' \
+        > "$MEDULLA_RUN_DIR/artifacts/origin.json"
+      if [ "${MEDULLA_LAST_SIGNAL:-}" = RETAINED_CHANGED ]; then
+        printf '%s\nCheckout preserved without Git writes.\n' "$msg" > "$MEDULLA_RUN_DIR/artifacts/failure.txt"
+        cat "$MEDULLA_RUN_DIR/artifacts/failure.txt" >&2
+        exit 1
+      fi
+      # Before a confirmed claim, never write the ticket or touch its worktree.
+      if [ "${MEDULLA_LAST_SIGNAL:-}" = "CLAIM_REFUSED" ] || ! jq -e \
+        --arg id "$ticket_id" --arg ws "$project_name" --arg run "$MEDULLA_RUN_DIR" \
+        '.claimed == true and .status == "in_progress" and
+         (.id | ascii_downcase) == ($id | ascii_downcase) and .workspace == $ws and .run_dir == $run' \
+        "$MEDULLA_RUN_DIR/artifacts/claim.json" >/dev/null 2>&1; then
+        printf '%s\nNo confirmed claim; Joppa was not modified.\n' "$msg" > "$MEDULLA_RUN_DIR/artifacts/failure.txt"
+        cat "$MEDULLA_RUN_DIR/artifacts/failure.txt" >&2
+        exit 1
+      fi
+      if jq -e '.integrationRepair != null' "$MEDULLA_RUN_DIR/artifacts/ticket.json" >/dev/null 2>&1; then
+        for operation in MERGE_HEAD rebase-merge rebase-apply CHERRY_PICK_HEAD REVERT_HEAD index.lock; do
+          if [ -e "$LANE_WORKTREE/.git/$operation" ]; then
+            printf '%s\nRepair checkout preserved with .git/%s; no Git writes.\n' "$msg" "$operation" > "$MEDULLA_RUN_DIR/artifacts/failure.txt"
+            cat "$MEDULLA_RUN_DIR/artifacts/failure.txt" >&2
+            exit 1
+          fi
+        done
+      fi
+      # The host retains failed checkouts with commits or changes.
+      export PATH="/home/medulla/.bun/bin:${PATH}"
+      saved=""
+      if [ -d "${LANE_WORKTREE}/.git" ]; then
+        if [ -n "$(git -C "${LANE_WORKTREE}" status --porcelain 2>/dev/null)" ]; then
+          # Recovery commits bypass hooks and stay local; landing still runs hooks.
+          if git -C "${LANE_WORKTREE}" add -A 2>&1 \
+             && git -C "${LANE_WORKTREE}" -c user.name=lane -c user.email=lane@local \
+                    commit -q --no-verify -m "SAVE STATE: ${MEDULLA_LAST_NODE:-?}" 2>&1; then
+            saved=" Local recovery commit $(git -C "${LANE_WORKTREE}" rev-parse --short HEAD) at ${LANE_WORKTREE}; not pushed; checkout retained."
+          else
+            saved=" Recovery commit failed; worktree retained at ${LANE_WORKTREE}."
+          fi
+        else
+          saved=" Clean worktree at ${LANE_WORKTREE}; existing HEAD $(git -C "${LANE_WORKTREE}" rev-parse HEAD 2>/dev/null || printf unknown). No additional recovery commit created."
+        fi
+      fi
+      msg="${msg}${saved}"
+      printf '%s\n' "$msg" > "$MEDULLA_RUN_DIR/artifacts/failure.txt"
+      # Attach the full failure report: ticket bodies have a size limit.
+      if ! upd="$(node "${TOOLING_ROOT}/lane/bin/ticket-outcome.mjs" blocked 2>&1)"; then
+        msg="${msg} Outcome check incomplete: ${upd}"
+      fi
+      # Ошибка записи статуса тоже остаётся в отчёте прогона.
+      printf '%s\n' "$msg" > "$MEDULLA_RUN_DIR/artifacts/failure.txt" || exit 1
+      printf '%s\n' "$msg" >&2
+  notify_success:
+    env:
+      TOOLING_ROOT: '{{var:TOOLING_ROOT}}'
+      project_name: '{{var:project_name}}'
+      module_name: '{{var:module_name}}'
+      ticket_id: '{{var:ticket_id}}'
+    timeout: 30
+    on_signal:
+      # Ошибка сохранения отчёта требует разбора уже состоявшейся посадки.
+      __failed__: __exit_fail__
+      __timeout__: __exit_fail__
+      __default__: __exit_ok__
+    shell: |
+      case "${MEDULLA_LAST_SIGNAL:-}" in
+        LANDED) msg="${ticket_id} landed: ${MEDULLA_LAST_MESSAGE:-}" ;;
+        VERIFIED) msg="${ticket_id} verified: ${MEDULLA_LAST_MESSAGE:-}" ;;
+        *) echo 'Success requires LANDED or VERIFIED and a validated claim receipt' >&2; exit 1 ;;
+      esac
+      mkdir -p "$MEDULLA_RUN_DIR/artifacts"
+      # Retain nonblocking findings in the run artifacts.
+      followups="$MEDULLA_RUN_DIR/artifacts/followups.txt"
+      grep -h -E '^- (MED|LOW) ' "$MEDULLA_RUN_DIR"/artifacts/*.md 2>/dev/null \
+        | sort -u > "$followups" || true
+      n_follow="$(wc -l < "$followups" 2>/dev/null | tr -d ' ')"
+      if [ "${n_follow:-0}" -gt 0 ]; then
+        if finding="$(node "${TOOLING_ROOT}/lane/bin/ticket-outcome.mjs" findings 2>&1)"; then
+          msg="${msg} ${finding}"
+        else
+          printf '%s\nFindings publication failed: %s\nThe Task outcome is unchanged; retry reporting only.\n' \
+            "$msg" "$finding" > "$MEDULLA_RUN_DIR/artifacts/outcome.txt"
+          cat "$MEDULLA_RUN_DIR/artifacts/outcome.txt" >&2
+          exit 1
+        fi
+      fi
+      printf '%s\n' "$msg" > "$MEDULLA_RUN_DIR/artifacts/outcome.txt" || exit 1
+      printf '%s\n' "$msg"
+  git_fix:
+    pre: 'node "$TOOLING_ROOT/lane/bin/prompt-context.mjs" gitfix'
+    timeout: 900
+    env:
+      FORCE_PROMPT_CACHING_5M: '1'
+      CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
+      TARGET_BRANCH: '{{var:TARGET_BRANCH}}'
+      LANE_MEMORY_CONFIG: '{{var:LANE_MEMORY_CONFIG}}'
+      LANE_MEMORY_ROLE: '{{var:LANE_MEMORY_gitfix_ROLE}}'
+      LANE_MEMORY_PROCESS: '{{var:LANE_MEMORY_gitfix_ROLE}}'
+      LANE_MEMORY_SESSION: 'on'
+      LANE_MEMORY_TICKET: '{{var:ticket_id}}'
+      LANE_MEMORY_PROJECT: '{{var:project_name}}'
+      CBM_MCP_COMMAND: '{{var:CBM_MCP_COMMAND}}'
+      LANE_WORKTREE: '{{var:LANE_WORKTREE}}'
+    on_signal:
+      OK: prepare_review
+      GATE_FAIL: notify_failure
+      __failed__: notify_failure
+      __timeout__: notify_failure
+      __default__: notify_failure
+    agent:
+      harness: claude-code
+      model: claude-sonnet-5-5
+      effort: medium
+      args:
+      - --settings
+      - /tmp/lane-settings.json
+      - --mcp-config
+      - /tmp/codex-home/mcp.json
+      - --strict-mcp-config
+      - --setting-sources=
+    prompt: |
+      You are the gitfix for Task {{var:ticket_id}}.
+      Read and follow {{var:RUN_ARTIFACTS}}/gitfix-context.json.
+
+  reject_gate:
+    env:
+      REJECT_ROUNDS: '{{var:REJECT_ROUNDS}}'
+      VERIFY_ONLY: '{{var:VERIFY_ONLY}}'
+    timeout: 60
+    on_signal:
+      VERIFICATION_FAILED: notify_failure
+      TOO_MANY_ROUNDS: notify_failure
+      REVIEW_LOOP: notify_failure
+      PANEL_REJECTED: implement_code
+      __failed__: notify_failure
+      __timeout__: notify_failure
+      __default__: notify_failure
+    shell: |
+      set -euo pipefail
+      if [ "${VERIFY_ONLY}" = "true" ]; then
+        printf '<signal:VERIFICATION_FAILED>Existing implementation failed checks or review: %s.</signal:VERIFICATION_FAILED>\n' "${MEDULLA_LAST_MESSAGE:-}"
+        exit 0
+      fi
+      limit="${REJECT_ROUNDS:-2}"
+      passes="$(jq -s '[.[] | select(.node=="expert_review")]|length' "$MEDULLA_RUN_DIR/journal.jsonl" 2>/dev/null || true)"
+      if [ "${passes:-0}" -ge "$((limit + 1))" ]; then
+        echo '<signal:REVIEW_LOOP>Three expert panels already ran. Preserve the candidate and reports for manual review.</signal:REVIEW_LOOP>'
+        exit 0
+      fi
+      # Share the repair limit across failed checks and review rounds.
+      since="$(jq -r 'select(.node=="git_fix")|.step' "$MEDULLA_RUN_DIR/journal.jsonl" 2>/dev/null | tail -1 || true)"
+      since="${since:-0}"
+      done_rounds="$(jq -r --argjson s "$since" 'select((.signal=="REJECT" or ((.node=="prepare_review" or .node=="git_landing") and .signal=="GATE_FAIL")) and (.step // 0) > $s)|1' "$MEDULLA_RUN_DIR/journal.jsonl" 2>/dev/null | grep -c 1 || true)"
+      done_rounds="${done_rounds:-0}"
+      finding="$(jq -r --argjson s "$since" 'select((.signal=="REJECT" or ((.node=="prepare_review" or .node=="git_landing") and .signal=="GATE_FAIL")) and (.step // 0) > $s)|.message' "$MEDULLA_RUN_DIR/journal.jsonl" 2>/dev/null | tail -1 || true)"
+
+      # Preserve the full repair history for the coder.
+      mkdir -p "$MEDULLA_RUN_DIR/artifacts"
+      {
+        printf 'Round %s of %s\n\nLatest blocker:\n%s\n\nRepair history:\n' \
+          "$done_rounds" "$limit" "$finding"
+        jq -r --argjson s "$since" 'select((.signal=="REJECT" or ((.node=="prepare_review" or .node=="git_landing") and .signal=="GATE_FAIL")) and (.step // 0) > $s)|"- "+.message' "$MEDULLA_RUN_DIR/journal.jsonl" 2>/dev/null || true
+      } > "$MEDULLA_RUN_DIR/artifacts/rejects.txt" 2>/dev/null || true
+
+      # Check the limit before emitting a repair signal.
+      if [ "$done_rounds" -gt "$limit" ]; then
+        echo "<signal:TOO_MANY_ROUNDS>Checks or review failed ${done_rounds} times. Latest blocker: ${finding}</signal:TOO_MANY_ROUNDS>"
+        exit 0
+      fi
+
+      # Pass full review paths without excerpts.
+      reviews="$(ls "$MEDULLA_RUN_DIR"/artifacts/*.md 2>/dev/null | tr '\n' ' ' || true)"
+      printf '<signal:PANEL_REJECTED>Repair round %s of %s. Blocker: %s. Read the named check logs and full reviews: %s. Resolve blocking findings. History: %s/artifacts/rejects.txt</signal:PANEL_REJECTED>\n' \
+        "$done_rounds" "$limit" "$finding" "${reviews:-none}" "$MEDULLA_RUN_DIR"

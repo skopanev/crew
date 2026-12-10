@@ -1,0 +1,102 @@
+// Joppa evaluates the filter. Crew keeps the workspace, node kinds and pagination under its control.
+import {urgentTag, selectionQuery, urgentMatches} from '../planning-joppa/urgent.mjs';
+import {taskPages, excludedNodeTag, coversFields} from './joppa-nodes.mjs';
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const keys = new Set(['data', 'data_any', 'parent', 'depth', 'status', 'owner', 'assignee', 'has_parent', 'no_parent']);
+
+export function validateNodeFilter(filter, label = 'joppa.filter') {
+  if (filter === undefined) return;
+  if (!object(filter) || Object.keys(filter).some(key => !keys.has(key)) ||
+      Object.hasOwn(filter, 'data') && !object(filter.data) ||
+      Object.hasOwn(filter, 'data_any') && !object(filter.data_any)) {
+    throw new Error(`${label} must contain only native data, data_any, parent, depth, status, owner, assignee, has_parent or no_parent filters; data filters must be objects`);
+  }
+  for (const key of ['has_parent', 'no_parent']) if (Object.hasOwn(filter, key) &&
+      (![filter[key]].flat().length || [filter[key]].flat().length > 10 || ![filter[key]].flat().every(object)))
+    throw new Error(`${label}.${key} needs one to ten native parent filters`);
+}
+
+export function validateTaskFilter(config) {
+  validateNodeFilter(config.joppa?.filter);
+  excludedNodeTag({}, config.joppa?.excludeTags);
+  acceptanceStages(config);
+  const stage = config.joppa?.filter?.data?.stage;
+  const values = Array.isArray(stage) ? stage : [stage];
+  if (!values.length || values.some(value => typeof value !== 'string' || !value.trim()) ||
+      values.includes(config.FAILED_TASK_STAGE)) {
+    throw new Error('joppa.filter.data.stage must select working stages and exclude FAILED_TASK_STAGE');
+  }
+}
+
+// Projects can use different stage names for Tasks and their acceptance parents.
+export function acceptanceStages(config) {
+  const stage = config.joppa?.parentStage;
+  if (stage === undefined) return null;
+  const values = Array.isArray(stage) ? stage : [stage];
+  if (!values.length || values.some(value => typeof value !== 'string' || !value || value.trim() !== value)) {
+    throw new Error('joppa.parentStage must name an acceptance stage or a nonempty list of stages');
+  }
+  return values;
+}
+
+// Selection and aggregate displays use the same native Task filter.
+export function taskQuery(config, {limit = 1} = {}) {
+  const tags = config.joppa.excludeTags || [];
+  const repositoryField = config.taskFields?.repository;
+  const repositoryProjection = repositoryField?.startsWith('data:') ? ['data.' + repositoryField.slice(5).split('.')[0]] : ['data.body', 'data.contract'];
+  const query = selectionQuery(config, {...config.joppa.filter, kind: 'task'}, {
+    fields: ['title', 'revision', 'parent', 'present', 'data.assignee', 'data.commit', 'data.priority',
+      'data.stage', 'data.delivery', 'data.tags', 'kind', ...repositoryProjection, ...coversFields(config)],
+    excludeTags: tags,
+    order: config.joppa.order ?? ['dependents desc', 'data.priority asc', 'age asc'], limit, candidate: true});
+  const stages = acceptanceStages(config);
+  if (stages) query.has_parent = [...[query.has_parent ?? []].flat(), {data_any: {stage: stages}}];
+  if (repositoryField?.startsWith('data:') && config.repositories?.length) {
+    const name = repositoryField.slice(5), allowed = config.joppa.filter?.data_any?.[name];
+    query.data_any = {...query.data_any, [name]: config.repositories.map(repo => repo.id)
+      .filter(id => !allowed || allowed.includes(id))};
+  }
+  if (config.repairDelivery) {
+    const policy = config.repairDelivery;
+    const parent = config.joppa.filter?.parent;
+    const urgent = (query.tiers || []).filter(tier => tier.data_any?.tags?.includes(urgentTag(config)));
+    const ordinary = (query.tiers || [{}]).filter(tier => !urgent.includes(tier));
+    // Joppa 0a9d540: a parent list is one native scope.
+    query.tiers = urgent.concat([parent].map(parent => ({...(parent === undefined ? {} : {parent}),
+      ...(config.joppa.filter?.depth === undefined ? {} : {depth: config.joppa.filter.depth}), data: {...config.joppa.filter.data, ...policy.redData},
+      data_any: {tags: [policy.redTag]},
+      data_none: {tags: (config.joppa.excludeTags || []).filter(tag => tag !== policy.redTag)}})), ordinary);
+  }
+  return query;
+}
+
+// One server call returns urgent work or the first normal item in the configured scope.
+export async function taskCandidate(config, read, {limit = 1, cursor, page: fullPage = false} = {}) {
+  const page = await read('joppa_objects', {...taskQuery(config, {limit}), ...(cursor ? {cursor} : {})});
+  if (!Array.isArray(page?.items)) throw new Error('Task selection returned no items');
+  return fullPage ? page : page.items;
+}
+
+// The revision from the filtered list must match the revision used by the claim save.
+export async function filteredTasks(config, read, wanted, current) {
+  validateTaskFilter(config);
+  const filter = config.joppa?.filter;
+  if (!filter || !Object.keys(filter).length) return null;
+  const urgent = current && urgentTag(config) !== undefined && acceptanceStages(config) === null ? current.filter(node => urgentMatches(config, node))
+    .map(node => ({address: node.address, revision: node.current_revision})) : await taskCandidate(config, read);
+  const found = new Map((urgent || []).map(row => [row.address, row.revision]));
+  if (wanted?.every(address => found.has(address))) return found;
+  const listed = new Set();
+  const parentFilter = taskQuery(config).has_parent;
+  for await (const page of taskPages(read, {...filter, ...(parentFilter ? {has_parent: parentFilter} : {}), fields: ['revision']})) {
+    for (const row of page.items) {
+      if (!Number.isSafeInteger(row.revision) || row.revision < 1 || listed.has(row.address) || found.has(row.address) && found.get(row.address) !== row.revision) {
+        throw new Error('TASK_FILTER_INVALID: filtered Task list has an invalid or duplicate revision');
+      }
+      listed.add(row.address);
+      found.set(row.address, row.revision);
+    }
+    if (wanted?.every(address => found.has(address))) break;
+  }
+  return found;
+}

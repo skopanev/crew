@@ -1,0 +1,57 @@
+{
+  "run": "2026-01-01_00-00-00-example",
+  "base": "0000000000000000000000000000000000000001",
+  "culprit": "task:sample-e",
+  "tasks": [
+    {
+      "address": "task:sample-a",
+      "head": "0000000000000000000000000000000000000002",
+      "mergeBase": "0000000000000000000000000000000000000003",
+      "files": [
+        "packages/module-1/src/example-1.test.ts"
+      ]
+    },
+    {
+      "address": "task:sample-b",
+      "head": "0000000000000000000000000000000000000004",
+      "mergeBase": "0000000000000000000000000000000000000003",
+      "files": [
+        "packages/module-2/src/example-1.test.ts",
+        "packages/module-2/src/example-2.test.ts"
+      ]
+    },
+    {
+      "address": "task:sample-c",
+      "head": "0000000000000000000000000000000000000005",
+      "mergeBase": "0000000000000000000000000000000000000003",
+      "files": [
+        "packages/module-3/src/example-1.test.ts"
+      ]
+    },
+    {
+      "address": "task:sample-d",
+      "head": "0000000000000000000000000000000000000006",
+      "mergeBase": "0000000000000000000000000000000000000003",
+      "files": [
+        "packages/module-4/src/example-1.test.ts",
+        "packages/module-4/src/example-2.test.ts",
+        "packages/module-4/src/example-3.test.ts",
+        "packages/module-4/src/example-4.test.ts",
+        "packages/module-4/src/example-5.test.ts",
+        "packages/module-4/src/example-6.test.ts",
+        "packages/module-4/src/example-7.test.ts"
+      ]
+    },
+    {
+      "address": "task:sample-e",
+      "head": "0000000000000000000000000000000000000007",
+      "mergeBase": "0000000000000000000000000000000000000003",
+      "files": [
+        "packages/storage/src/example-1.test.ts",
+        "packages/storage/src/example-2.test.ts",
+        "packages/storage/src/update-item.ts",
+        "packages/storage/src/legacy-update.ts"
+      ]
+    }
+  ]
+}

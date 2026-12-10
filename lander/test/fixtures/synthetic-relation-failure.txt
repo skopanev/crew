@@ -1,0 +1,3 @@
+✖ failing tests:
+test at packages/service/src/item-list.itest.ts:1:1
+  Error: relation "sample.item_labels" does not exist

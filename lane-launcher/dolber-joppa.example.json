@@ -1,0 +1,112 @@
+{
+  "id": "my-project-joppa",
+  "workspace": "my-workspace",
+  "joppa": {
+    "url": "https://joppa.example.com/mcp",
+    "filter": {"data": {"stage": "to_implement"}},
+    "claimRetryDelaysSeconds": [],
+    "mcpCommand": [
+      "node",
+      "/absolute/private/broker-joppa-host.cjs"
+    ],
+    "workers": [
+      {
+        "actor": "existing-user-id"
+      }
+    ]
+  },
+  "limit": 1,
+  "FAILED_TASK_STAGE": "to_review",
+  "vars": {},
+  "gateTimeoutSeconds": 900,
+  "intervalSeconds": 60,
+  "launchLanes": false,
+  "lanes": "herdr",
+  "closeTabOnExit": true,
+  "discardFailedWorktree": false,
+  "delivery": "branch",
+  "pendingDeliveryData": {"stage": "awaiting_target"},
+  "branchSuccessStatus": "DONE",
+  "sourceRoot": "/absolute/source-workspace",
+  "worktreeRoot": "/absolute/source-workspace/.worktrees",
+  "stateDir": "/absolute/project-runs/lane-launcher",
+  "image": "medulla-crew:latest",
+  "dockerEngine": false,
+  "cbmMcpCommand": "/absolute/bin/codebase-memory",
+  "cbmCacheDir": "/absolute/shared-cbm-store",
+  "sshDir": "/absolute/lane-git-key",
+  "readOnlyRepos": [],
+  "readWriteDirs": [],
+  "repositories": [
+    {
+      "id": "application",
+      "path": "/absolute/source-workspace/application",
+      "targetBranch": "develop",
+      "cbmProject": "application",
+      "paths": ["src", "tests", "migrations"],
+      "preflight": null,
+      "gateCommands": [
+        "bun run typecheck",
+        "bun run test"
+      ],
+      "reviewCommands": [
+        "bun run lint",
+        "bun run test:changed"
+      ],
+      "testCommand": [
+        "bun",
+        "run",
+        "test"
+      ],
+      "testReport": {
+        "path": "junit/report.xml",
+        "format": "junit",
+        "identity": "{file} > {name}"
+      }
+    }
+  ],
+  "notify": null,
+  "context": {
+    "url": "https://joppa.example.com/api/data",
+    "workspace": "context-workspace",
+    "root": "memory:configured-root",
+    "token_file": "/absolute/private/context-read-key",
+    "roles": {
+      "scout": "crew-lane-scout",
+      "coder": "crew-lane-coder",
+      "qa": "crew-lane-qa",
+      "reviewer": "crew-lane-reviewer",
+      "gitfix": "crew-lane-gitfix"
+    },
+    "filter_env": {
+      "role": "LANE_MEMORY_ROLE",
+      "name": "LANE_MEMORY_PROCESS",
+      "project": "LANE_MEMORY_PROJECT"
+    },
+    "session": {
+      "kind": [
+        "guide",
+        "process",
+        "rule"
+      ],
+      "fields": [
+        "title",
+        "body",
+        "ends_when"
+      ],
+      "max_chars": 32768
+    },
+    "stop": {
+      "kind": "process",
+      "field": "ends_when"
+    },
+    "query": {
+      "kind": "lesson",
+      "filter": {"role": "lane"},
+      "filter_env": {"project": "LANE_MEMORY_PROJECT"},
+      "fields": ["title", "body"],
+      "limit": 10,
+      "max_chars": 32768
+    }
+  }
+}
