@@ -5,6 +5,8 @@ import os from 'node:os';
 import {randomUUID, createHash} from 'node:crypto';
 import {save, command} from './runtime.mjs';
 import {checkoutPath, laneGit, writerGone, consolidateAlternates, alternateSources} from './retained-checkout.mjs';
+import {terminalRun} from './run-outcome.mjs';
+import {branchOutcome} from './branch-outcome.mjs';
 
 const stat = file => { try { return fs.lstatSync(file); } catch (error) { if (error.code === 'ENOENT') return null; throw error; } };
 const require = (condition, message) => { if (!condition) throw new Error(message); };
@@ -15,7 +17,7 @@ const matches = (record, file) => {
 
 // An atomic mkdir proves ownership. A pre-existing directory is left for run.sh to refuse.
 export function prepareDiscardCheckout(run, persist) {
-  if (run.config.discardFailedWorktree !== true || run.finalizeOnly) return '';
+  if (run.config.discardFailedWorktree !== true) return '';
   const checkout = checkoutPath(run), root = path.resolve(run.config.worktreeRoot);
   require(path.dirname(checkout) === root, 'Discard checkout escapes worktreeRoot');
   fs.mkdirSync(root, {recursive: true});
@@ -31,7 +33,10 @@ export function prepareDiscardCheckout(run, persist) {
 // An early startup exit can precede run.sh's trap. rmdir cannot remove implementation files.
 export function removeEmptyDiscardCheckout(run, announce) {
   const record = run.discardCheckout;
-  if (!record || run.config.discardFailedWorktree !== true) return;
+  if (!record || run.config.discardFailedWorktree !== true ||
+      !run.result || run.result.held || run.result.needs_recovery || run.result.retain_failed_delivery ||
+      run.config.retain_failed_delivery || run.result.code === 73 ||
+      !terminalRun(run.runFolder, Date.parse(run.worker?.startedAt || run.createdAt))) return;
   try {
     if (record.path !== checkoutPath(run) || !matches(record, record.path) || fs.readdirSync(record.path).length ||
         run.launchPgid && !writerGone(run, record.path)) return;
@@ -101,24 +106,38 @@ export function saveRecovery(run, checkout, artifacts, {details = false} = {}) {
   }
 }
 
-// Called only after the worker saved the outcome. Never discard an uncertain or foreign checkout.
+// Called only after the worker saved the outcome. Keep uncertain source and resumable runs.
 export function discardFailedCheckout(run, stateFile, announce, artifacts = null) {
   const record = run.discardCheckout, result = run.result;
-  if (run.config.discardFailedWorktree !== true || !record || record.removed || result?.status !== 'failed' || result.code === 73) return;
+  const delivered = result?.completed === true || Boolean(branchOutcome(run, result));
+  if (run.config.discardFailedWorktree !== true || !record || record.removed ||
+      !delivered && result?.status !== 'failed' || result?.code === 73) return;
+  if (!terminalRun(run.runFolder, Date.parse(run.worker?.startedAt || run.createdAt)) ||
+      result.needs_recovery || result.retain_failed_delivery || run.config.retain_failed_delivery || result.postLandWarning) {
+    announce('[lane] Checkout retained for resume or recovery');
+    return;
+  }
   if (run.retained?.landing && ['PUSH_FAILED', 'PUBLISH_BUDGET_LOW'].includes(run.retained.signal)) {
     announce('[lane] Reviewed candidate retained; the next matching claim can retry publication');
     return;
   }
   try {
     if (!stat(record.path)) return;
-    require(result.held !== true && (result.blockConfirmed === true ||
+    require(result.held !== true && (delivered || result.blockConfirmed === true ||
       result.released === true && run.releaseConfirmed === true), 'Joppa outcome is not confirmed');
     require(record.path === checkoutPath(run) && fs.realpathSync(path.dirname(record.path)) === path.dirname(record.path),
       'Discard checkout path changed');
     require(matches(record, record.path), 'Discard checkout identity changed');
     require(writerGone(run, record.path), 'A lane process or container can still write the checkout');
-    const patch = saveRecovery(run, record.path, artifacts);
-    announce(`[lane] Recovery patch saved: ${patch}`);
+    if (delivered) {
+      const git = laneGit(record.path);
+      const target = branchOutcome(run, result) ? run.deliveryBranch || `ticket-${run.executionId}` : run.repository.targetBranch;
+      require(!git('status', '--porcelain', '--untracked-files=all'), 'Delivered checkout contains unsaved source');
+      git('merge-base', '--is-ancestor', 'HEAD', `refs/remotes/origin/${target}`);
+    } else {
+      const patch = saveRecovery(run, record.path, artifacts);
+      announce(`[lane] Recovery patch saved: ${patch}`);
+    }
     if (result.publicationUncertain) {
       announce('[lane] Target publication is uncertain; checkout retained for manual inspection');
       return;
@@ -133,7 +152,8 @@ export function discardFailedCheckout(run, stateFile, announce, artifacts = null
     }
     fs.rmSync(discarded, {recursive: true});
     record.removed = true;
-    announce('[lane] DISCARDED failed checkout; recovery patch preserved');
+    announce(delivered ? '[lane] Removed the confirmed delivered checkout' :
+      '[lane] DISCARDED failed checkout; recovery patch preserved');
   } catch (error) {
     record.error = error.message;
     announce(`[lane] CHECKOUT_DISCARD_FAILED: ${error.message}`);

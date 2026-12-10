@@ -1,9 +1,14 @@
 # Sourced by lane/run.sh: EXIT cleanup of the private worktree and connectors. Uses run.sh variables.
+cleanup_started_ms="$(node -e 'console.log(Date.now())')"
 cleanup() {
   local code=$? base head changes cleanup_target hook hook_rc retry land_base retain_worktree=false
   if [[ "${worktree_created:-false}" == true && -d "$worktree" && ! -L "$worktree" ]]; then
-    if [[ -z "$(ls -A "$worktree")" ]]; then
-      rmdir "$worktree" && printf 'run.sh: removed unused worktree: %s\r\n' "$worktree"
+    if ! node "$TOOLING_ROOT/lane-launcher/run-outcome.mjs" "$RUNS_FOLDER" "$cleanup_started_ms"; then
+      say "run.sh: retained resumable or unfinished worktree: $worktree"
+    elif [[ -z "$(ls -A "$worktree")" ]]; then
+      if [[ "${LANE_DEFER_CHECKOUT_CLEANUP:-false}" != true ]]; then
+        rmdir "$worktree" && printf 'run.sh: removed unused worktree: %s\r\n' "$worktree"
+      fi
     elif [[ "$code" -eq 0 ]]; then
       cleanup_target="$target"
       if [[ "${LANE_DELIVERY:-branch}" == branch ]] \
@@ -40,7 +45,7 @@ cleanup() {
             retain_worktree=true
           fi
         fi
-        if [[ "$retain_worktree" == false ]]; then
+        if [[ "$retain_worktree" == false && "${LANE_DEFER_CHECKOUT_CLEANUP:-false}" != true ]]; then
           if rm -rf -- "$worktree"; then
             printf 'run.sh: removed completed worktree: %s\r\n' "$worktree"
           else
@@ -54,13 +59,13 @@ cleanup() {
       && changes="$(git --no-optional-locks -C "$worktree" status --porcelain --untracked-files=all 2>/dev/null)" \
       && [[ -z "$changes" ]]; then
       # No agent writes in a finalizer. Its clean source comes from published inputs.
-      rm -rf -- "$worktree"
+      [[ "${LANE_DEFER_CHECKOUT_CLEANUP:-false}" == true ]] || rm -rf -- "$worktree"
     elif [[ -d "$worktree/.git" && -f "$worktree/.git/lane-base" ]]; then
       if base="$(cat "$worktree/.git/lane-base" 2>/dev/null)" \
         && head="$(git --no-optional-locks -C "$worktree" rev-parse HEAD 2>/dev/null)" \
         && changes="$(git --no-optional-locks -C "$worktree" status --porcelain --untracked-files=all 2>/dev/null)" \
         && [[ -n "$base" && "$head" == "$base" && -z "$changes" ]]; then
-        if rm -rf -- "$worktree"; then
+        if [[ "${LANE_DEFER_CHECKOUT_CLEANUP:-false}" != true ]] && rm -rf -- "$worktree"; then
           printf 'run.sh: removed unchanged worktree: %s\r\n' "$worktree"
         fi
       fi

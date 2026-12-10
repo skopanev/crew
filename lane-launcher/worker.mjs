@@ -20,7 +20,7 @@ import {prepareHooks} from './hooks-config.mjs';
 import {workflowFile, workflowDigest, defaultWorkflow} from './workflow-config.mjs';
 import {prepareReuse} from './retained-checkout.mjs';
 import {clearPreviousCheckout} from './prelaunch-checkout.mjs';
-import {prepareDiscardCheckout, discardFailedCheckout} from './failed-checkout.mjs';
+import {prepareDiscardCheckout, discardFailedCheckout, removeEmptyDiscardCheckout} from './failed-checkout.mjs';
 import {laneOptionsEnv} from './lane-options.mjs';
 import {runPreLaunch} from './pre-launch.mjs';
 import {prepareRunSecrets} from './run-secrets.mjs';
@@ -144,7 +144,8 @@ try {
       LANE_HOOKS_DIR: hooksDir || '',
       LANE_WORKFLOW_FILE: laneWorkflow,
       LANE_RESUME_RUN: run.resume?.run || '', LANE_RESUME_NODE: run.resume?.node || '',
-      LANE_CLAIM_FILE: claimFile, LANE_REUSE_HEAD: reuseHead, LANE_OWNED_CHECKOUT: ownedCheckout}, detached: true,
+      LANE_CLAIM_FILE: claimFile, LANE_REUSE_HEAD: reuseHead, LANE_OWNED_CHECKOUT: ownedCheckout,
+      LANE_DEFER_CHECKOUT_CLEANUP: ownedCheckout ? 'true' : 'false'}, detached: true,
     stdio: ['ignore', 'pipe', 'pipe']});
   run.launchPgid = child.pid;
   save(stateFile, run);
@@ -190,6 +191,7 @@ try {
   process.exitCode = result.code || (result.status === 'exited' || branchOutcome(run, result) ? 0 : 2);
   save(stateFile, run);
   // Opt-in test evidence after the completed result is durable. It never changes that result.
+  removeEmptyDiscardCheckout(run, announce);
   discardFailedCheckout(run, stateFile, announce, artifacts);
   if (result.completed) {
     await publishLandedResults({run, stateFile, result, artifacts, announce});

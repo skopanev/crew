@@ -44,6 +44,10 @@ def configuration(path, raw=None, input_index=None):
             "config.selection needs a native kind filter")
     require(config.get("mcp_command"), "configure the Joppa OAuth mcp_command")
     require(isinstance(config.get("vars", {}), dict), "config.vars must be an object")
+    cleanup = config.get("after_run")
+    require(cleanup is None or isinstance(cleanup, list) and cleanup and all(
+        isinstance(arg, str) and arg.strip() and "\0" not in arg for arg in cleanup),
+        "after_run must be a nonempty command array")
     deadline = config.get("workflow_timeout_seconds")
     require(deadline is None or type(deadline) is int and deadline > 0,
             "workflow_timeout_seconds must be a positive integer")
@@ -131,6 +135,8 @@ def launch(path, raw, item, dry_run):
         "CREW_FLOW_WORKFLOW_DIR": str(Path(config["workflow"]).parent),
         "CREW_FLOW_STAGES": str(Path(__file__).with_name("flow_stages.py").resolve()),
         "FLOW_PUBLICATION": config["publication"]}
+    if config.get("after_run"):
+        variables["CREW_FLOW_HOST_CLEANUP"] = "1"
     claim = os.environ.get("PLANNING_JOPPA_CLAIM")
     if claim:
         variables["PLANNING_JOPPA_CLAIM"] = claim

@@ -127,3 +127,17 @@ Dry-run validates configuration without MCP calls, claims, agents, or writes.
 
 `run-files.lock` holds a process OS mutex through a pipe. The OS releases it when the dispatcher exits or dies.
 Lock files can remain after a crash. Keep them in place so all processes lock the same inode.
+## Host cleanup after a run
+
+Set `after_run` to a nonempty command array to configure host cleanup.
+The host calls that command after Medulla stops and Joppa confirms claim release.
+The command receives one JSON object on standard input, with `run_dir`, `config`, `result`, and `outcome`.
+It has a 60-second timeout.
+Cleanup errors do not change the recorded workflow outcome.
+
+The host skips cleanup for missing, invalid, interrupted, crashed, and timed-out native outcomes.
+It also skips cleanup for pending release, `needs_recovery`, or `retain_failed_delivery`.
+Only `succeeded` and `failed` native outcomes permit cleanup.
+The launcher supplies `CREW_FLOW_HOST_CLEANUP=1` when this command exists.
+Workflows can use that marker to leave resource deletion to the host.
+Keep business publication and failure evidence in their existing workflow paths.

@@ -90,6 +90,26 @@ def release(config, folder, reason, stopped):
         print("flow claim needs recovery: " + str(error), file=sys.stderr)
 
 
+def cleanup(config, folder, stopped):
+    """Call the configured host cleanup after a terminal run and claim resolution."""
+    command = config.get("after_run")
+    if not command or not stopped:
+        return
+    try:
+        outcome = read(folder / "outcome.json")
+        result = read(folder / "artifacts/result.json")
+        if not isinstance(outcome, dict) or not isinstance(result, dict):
+            return
+        if (outcome.get("outcome") not in ("succeeded", "failed") or result.get("needs_recovery") or
+                result.get("release_pending") or result.get("claim_released") is not True or
+                result.get("retain_failed_delivery") or config.get("retain_failed_delivery")):
+            return
+        subprocess.run(command, input=json.dumps({"run_dir": str(folder), "config": config,
+                       "result": result, "outcome": outcome}), text=True, check=True, timeout=60)
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
+        print("Flow cleanup retained resources: " + str(error), file=sys.stderr)
+
+
 def execute(command, env, cwd, config):
     child, folder, timer = None, None, None
     stopped, finished = 0, False
@@ -188,6 +208,7 @@ def execute(command, env, cwd, config):
                 record_history(config, folder, finished=True)
             except (OSError, ValueError, TypeError) as error:
                 print("Workflow history could not be saved: " + str(error), file=sys.stderr)
+            cleanup(config, folder, child is not None and child.poll() is not None and not group_alive(child.pid))
             helper = Path(__file__).resolve().parent.parent / "lane-launcher/run-retention.mjs"
             try:
                 janitor = subprocess.Popen(["node", str(helper), "--stdin"], stdin=subprocess.PIPE,

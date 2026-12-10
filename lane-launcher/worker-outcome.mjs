@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {save, read} from './runtime.mjs';
 import {finishTask, noteHeldTask} from './joppa.mjs';
-import {removeEmptyDiscardCheckout} from './failed-checkout.mjs';
 import {stopRunContainers} from './container-cleanup.mjs';
 import {branchOutcome} from './branch-outcome.mjs';
 import {releaseTerminalClaims} from './terminal-claims.mjs';
@@ -104,7 +103,6 @@ export function failureDetails(run, announce) {
 }
 
 export async function recordTaskOutcome({run, stateFile, result, artifacts, announce}) {
-  removeEmptyDiscardCheckout(run, announce);
   if (artifacts) {
     const file = path.join(artifacts, 'origin.json');
     const origin = fs.existsSync(file) ? read(file) : {};

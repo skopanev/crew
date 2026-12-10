@@ -8,6 +8,7 @@ import {checkoutPath, laneGit, writerGone} from './retained-checkout.mjs';
 import {runHoldsTasks} from './joppa-selection.mjs';
 import {saveRecovery} from './failed-checkout.mjs';
 import {ownedLaneClaims} from './terminal-claims.mjs';
+import {terminalRun} from './run-outcome.mjs';
 
 const need = (ok, message) => { if (!ok) throw new Error(message); };
 const exists = file => fs.existsSync(file);
@@ -15,11 +16,8 @@ const exists = file => fs.existsSync(file);
 function endedOwner(run) {
   if (!run.result?.finishedAt || !exists(run.runFolder)) return false;
   const started = Date.parse(run.worker?.startedAt || run.createdAt);
-  return fs.readdirSync(run.runFolder, {withFileTypes: true}).some(entry => {
-    if (!entry.isDirectory()) return false;
-    const file = path.join(run.runFolder, entry.name, 'outcome.json');
-    return exists(file) && fs.statSync(file).mtimeMs >= started && Number.isInteger(readRun(file).exit_code);
-  });
+  return Number.isFinite(started) && terminalRun(run.runFolder, started) !== null &&
+    !run.result.needs_recovery && !run.result.retain_failed_delivery && !run.config.retain_failed_delivery;
 }
 
 export async function clearPreviousCheckout(run, dir, persist, announce) {
