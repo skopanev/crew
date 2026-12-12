@@ -22,13 +22,17 @@ Pass a local JSON file to Dolber. Start from
 Local configuration files are ignored by Git.
 
 ```sh
-sh lane-launcher/dolber-joppa.sh /path/to/config.json --dry-run
-sh lane-launcher/dolber-joppa.sh /path/to/config.json --once
+bun run dolber /path/to/config.json --dry-run
+bun run dolber /path/to/config.json --once
 ```
 
 `--dry-run` previews one selection without claiming or opening a tab.
 `--once` starts at most one lane when `launchLanes` is true. Without either flag,
 Dolber repeats at the configured interval until Ctrl+C.
+
+Run all panel commands from the Crew directory through `bun run`.
+Use `bun run planner`, `bun run auditor`, `bun run lander`, or `bun run start`
+with the same configuration arguments as the corresponding panel.
 
 The config supplies the Joppa workspace and project, workers, source root,
 repositories with their target branches and checks, shared CBM connector,

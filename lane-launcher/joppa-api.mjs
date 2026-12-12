@@ -108,7 +108,7 @@ export async function readDetails(url, tokenFile, arguments_, addresses, options
   return found;
 }
 
-async function rawCall(url, tokenFile, tool, arguments_, {signal, mcpCommand} = {}) {
+async function rawCall(url, tokenFile, tool, arguments_, {signal, mcpCommand, method = 'tools/call'} = {}) {
   signal = joppaBudgetSignal(signal);
   const endpoint = new URL(url);
   const local = endpoint.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname);
@@ -124,7 +124,8 @@ async function rawCall(url, tokenFile, tool, arguments_, {signal, mcpCommand} = 
     if (!clients.has(key)) clients.set(key, new McpClient(mcpCommand, {initializeParams: {contract_revision: 1}}));
     const client = clients.get(key);
     try {
-      return toolValue(await client.request('tools/call', {name: tool, arguments: arguments_}, {signal}), tool);
+      const result = await client.request(method, method === 'tools/call' ? {name: tool, arguments: arguments_} : arguments_, {signal});
+      return method === 'tools/call' ? toolValue(result, tool) : result;
     } catch (error) {
       error.tool ??= tool;
       if (!error.rejected) { client.close(); clients.delete(key); }
@@ -152,7 +153,9 @@ async function rawCall(url, tokenFile, tool, arguments_, {signal, mcpCommand} = 
           ...(method === 'tools/call' ? [] : [AbortSignal.timeout(30_000)]), ...(signal ? [signal] : [])])});
       if (!response.ok) {
         await response.body?.cancel();
-        throw new Error(`Joppa MCP HTTP ${response.status}`);
+        const error = new Error(`Joppa MCP HTTP ${response.status}`);
+        error.maintenance = response.status === 503 && Boolean(response.headers.get('Retry-After'));
+        throw error;
       }
       session = response.headers.get('Mcp-Session-Id') || session;
       if (notification) { await response.body?.cancel(); return; }
@@ -177,8 +180,8 @@ async function rawCall(url, tokenFile, tool, arguments_, {signal, mcpCommand} = 
     if (!object(initialized)) throw new Error('Joppa returned an invalid initialization');
     protocol = initialized.protocolVersion || '2025-03-26';
     await rpc('notifications/initialized', {}, true);
-    const result = await rpc('tools/call', {name: tool, arguments: arguments_});
-    return toolValue(result, tool, token);
+    const result = await rpc(method, method === 'tools/call' ? {name: tool, arguments: arguments_} : arguments_);
+    return method === 'tools/call' ? toolValue(result, tool, token) : result;
   } finally {
     if (session) {
       try {
@@ -263,3 +266,5 @@ async function completeDetail(args, value, readPage) {
   delete result.comments;
   return result;
 }
+
+export {rawCall as requestJoppa, normalizeDetail, completeDetail};

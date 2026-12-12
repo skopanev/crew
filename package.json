@@ -1,0 +1,15 @@
+{
+  "name": "crew",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dolber": "bun lane-launcher/launcher.mjs --source joppa",
+    "planner": "bun planning-joppa/dashboard.mjs",
+    "auditor": "bun audit-joppa/run.mjs",
+    "lander": "bun planning-joppa/dashboard.mjs",
+    "start": "bun lane-launcher/start.mjs",
+    "test-author": "bun test-author-joppa/preview.mjs",
+    "check:public": "bun scripts/public-check.mjs",
+    "check:mcp": "node --test lane-launcher/test/mcp-lifecycle.test.mjs lane-launcher/test/joppa-stdio.test.mjs"
+  }
+}
