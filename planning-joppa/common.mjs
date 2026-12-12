@@ -54,6 +54,13 @@ export function digestJson(value) {
 
 export const digest = value => createHash('sha256').update(digestJson(value)).digest('hex');
 
+export function jsonText(value) {
+  if (Array.isArray(value)) return '[' + value.map(jsonText).join(', ') + ']';
+  if (value !== null && typeof value === 'object') return '{' + Object.entries(value)
+    .map(([key, item]) => JSON.stringify(key) + ': ' + jsonText(item)).join(', ') + '}';
+  return JSON.stringify(value);
+}
+
 export function run(argv, timeout = 45, options = {}) {
   const result = spawnSync(argv[0], argv.slice(1), {
     encoding: 'utf8', timeout: timeout * 1000, maxBuffer: 64 * 1024 * 1024, ...options,

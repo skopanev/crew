@@ -8,9 +8,31 @@ async function flock() {
     const {dlopen, FFIType} = await import('bun:ffi');
     library = dlopen(process.platform === 'darwin' ? '/usr/lib/libSystem.B.dylib' : 'libc.so.6', {
       flock: {args: [FFIType.i32, FFIType.i32], returns: FFIType.i32},
+      openat: {args: [FFIType.i32, FFIType.ptr, FFIType.i32], returns: FFIType.i32},
     });
   }
   return library.symbols.flock;
+}
+
+export async function readFileWithoutSymlinks(filename) {
+  await flock();
+  const flags = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW;
+  let descriptor = fs.openSync('/', flags | fs.constants.O_DIRECTORY);
+  try {
+    const parts = filename.split('/').filter(Boolean);
+    for (const [index, part] of parts.entries()) {
+      const next = library.symbols.openat(descriptor, Buffer.from(part + '\0'),
+        flags | (index < parts.length - 1 ? fs.constants.O_DIRECTORY : 0));
+      if (next < 0) {
+        const error = new Error('The granted file changed or is unavailable during its read');
+        if (!fs.existsSync(filename)) error.code = 'ENOENT';
+        throw error;
+      }
+      fs.closeSync(descriptor);
+      descriptor = next;
+    }
+    return fs.readFileSync(descriptor);
+  } finally { fs.closeSync(descriptor); }
 }
 
 // Use the existing inode lock. The kernel releases it when a reader stops.

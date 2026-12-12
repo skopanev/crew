@@ -3,6 +3,9 @@ import {DETAIL_FIELDS, completeDetail, requestJoppa} from '../lane-launcher/jopp
 import {joppaBudgetSignal} from '../lane-launcher/joppa-budget.mjs';
 import {JoppaTransportError} from '../lane-launcher/mcp-client.mjs';
 
+export {Reader} from './reader.mjs';
+export {serve} from './reader-server.mjs';
+
 export {DETAIL_FIELDS};
 export const READ_TOOLS = new Set(['joppa_search', 'joppa_tree', 'joppa_objects', 'joppa_help']);
 export class MCPError extends Error {}

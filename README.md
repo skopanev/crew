@@ -22,6 +22,7 @@ Each panel reads its project, filters, repositories and limits from its configur
 
 | Command | Action |
 | --- | --- |
+| `bun run deps` | Install the exact dependencies from the lockfile. |
 | `bun run dolber /path/to/config.json --dry-run` | Preview available work without claims or new tabs. |
 | `bun run dolber /path/to/config.json --once` | Start at most one available lane. |
 | `bun run dolber /path/to/config.json` | Select and launch work continuously. |
@@ -37,6 +38,7 @@ Each panel reads its project, filters, repositories and limits from its configur
 | `bun run environment /path/to/environment.json --run` | Install the environment and start its configured command. |
 | `bun run check:public --tree HEAD` | Check the committed source and Git identity before publication. |
 | `bun run check:mcp` | Run the existing MCP transport and lifecycle checks. |
+| `bun run mcp --url https://service.example/mcp --workspace sample --mcp-command '["connector", "mcp"]'` | Serve workspace reads to an agent through MCP stdio. |
 
 Dolber and planner write claims and results when they start work.
 The auditor publishes confirmed findings to the configured inbox.
