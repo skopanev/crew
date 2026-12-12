@@ -51,9 +51,9 @@ export async function readJoppa(url, tokenFile, tool, arguments_, options = {}) 
         return {address: arguments_.address, archived: true};
       if (error.rejected || !(error instanceof JoppaTransportError) && ![-32000, -32603].includes(error.rpcError?.code) &&
           !/^Joppa MCP HTTP (408|429|5\d\d)$/.test(error.message)) throw error;
-      if (attempt === 1) { error.code = 'JOPPA_UNAVAILABLE'; throw error; }
-      console.error(`JOPPA_READ_RETRY: ${tool}, attempt 2 of 2`);
-      await sleep(2000, undefined, {signal: options.signal});
+      if (attempt === 2) { error.code = 'JOPPA_UNAVAILABLE'; throw error; }
+      console.error(`JOPPA_READ_RETRY: ${tool}, attempt ${attempt + 2} of 3`);
+      await sleep([2000, 5000][attempt], undefined, {signal: options.signal});
     }
   }
 }

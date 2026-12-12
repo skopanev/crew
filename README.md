@@ -15,7 +15,34 @@ Medulla workflows for planning Joppa Tasks, implementing them and auditing code 
 - [Auditor](audit/README.md): send confirmed code and specification deviations to an inbox.
   Missing implementation does not produce findings.
 
-## Configuration
+## Commands
+
+Run these commands from the Crew directory. Run `bun run` to list the available scripts.
+Each panel reads its project, filters, repositories and limits from its configuration file.
+
+| Command | Action |
+| --- | --- |
+| `bun run dolber /path/to/config.json --dry-run` | Preview available work without claims or new tabs. |
+| `bun run dolber /path/to/config.json --once` | Start at most one available lane. |
+| `bun run dolber /path/to/config.json` | Select and launch work continuously. |
+| `bun run planner /path/to/config.json` | Show the planning dashboard and run configured planning workflows. |
+| `bun run planner /path/to/config.json --once` | Run one planning selection. |
+| `bun run lander /path/to/config.json` | Run the configured integration workflow through the shared dashboard. |
+| `bun run lander:status /path/to/config.json` | Show retained integration evidence. |
+| `bun run auditor /path/to/config.json` | Audit code against the configured specification and publish confirmed findings. |
+| `bun run start /path/to/panels.json --dry-run` | Preview the three panel tabs and their commands. |
+| `bun run start /path/to/panels.json` | Open the auditor, Dolber and planner tabs in Herdr. |
+| `bun run test-author /path/to/config.json --dry-run` | Preview the configured test-author selection. |
+| `bun run environment /path/to/environment.json` | Install a versioned panel environment and print its manifest. |
+| `bun run environment /path/to/environment.json --run` | Install the environment and start its configured command. |
+| `bun run check:public --tree HEAD` | Check the committed source and Git identity before publication. |
+| `bun run check:mcp` | Run the existing MCP transport and lifecycle checks. |
+
+Dolber and planner write claims and results when they start work.
+The auditor publishes confirmed findings to the configured inbox.
+Use Ctrl+C to stop a continuous panel.
+
+## Panel configuration
 
 Pass a local JSON file to Dolber. Start from
 [lane-launcher/dolber-joppa.example.json](lane-launcher/dolber-joppa.example.json).
@@ -44,7 +71,7 @@ See [lane-launcher/dolber-joppa.md](lane-launcher/dolber-joppa.md).
 Start a panel in a versioned environment with:
 
 ```sh
-node lane-launcher/environment.mjs /path/to/environment.json --run
+bun run environment /path/to/environment.json --run
 ```
 
 The environment specification declares the code sources and path bindings:
@@ -62,7 +89,7 @@ The environment specification declares the code sources and path bindings:
     "vars.CODE_DIR": "{role}/workflow"
   },
   "external": ["context.token_file"],
-  "command": ["sh", "{engine}/lane-launcher/planner-joppa.sh", "{config}"]
+  "command": ["bun", "run", "--cwd", "{engine}", "planner", "{config}"]
 }
 ```
 

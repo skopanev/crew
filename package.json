@@ -9,6 +9,8 @@
     "lander": "bun planning-joppa/dashboard.mjs",
     "start": "bun lane-launcher/start.mjs",
     "test-author": "bun test-author-joppa/preview.mjs",
+    "environment": "bun lane-launcher/environment.mjs",
+    "lander:status": "bun lander/status.mjs",
     "check:public": "bun scripts/public-check.mjs",
     "check:mcp": "node --test lane-launcher/test/mcp-lifecycle.test.mjs lane-launcher/test/joppa-stdio.test.mjs"
   }
