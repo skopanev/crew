@@ -22,10 +22,14 @@ export function connect(args) {
     throw new Error('MCP command needs executable arguments');
   const filename = path.resolve(output);
   const result = spawnSync('broker', ['box', 'connect', joppa ? 'joppa' : 'codebase-memory', '--out', filename,
-    '--lang', 'js', '--target', 'container', ...options, '--', ...command], {stdio: ['ignore', 'pipe', 'inherit']});
-  if (result.error || result.status !== 0 || !fs.statSync(filename, {throwIfNoEntry: false})?.isFile())
-    throw result.error || new Error('Broker returned no MCP connector');
-  console.log(filename);
+    '--lang', 'js', '--target', 'container', ...options, '--', ...command], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit']});
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error('Broker connect failed: ' + (result.signal || result.status));
+  // Broker can add a unique suffix to the requested filename.
+  const connector = result.stdout.trimEnd().split('\n').at(-1).trim();
+  if (!path.isAbsolute(connector) || !fs.statSync(connector, {throwIfNoEntry: false})?.isFile())
+    throw new Error('Broker returned no MCP connector');
+  console.log(connector);
   console.error('run.sh: shared ' + (joppa ? 'Joppa reader' : 'CBM bridge') + ' ready (broker)');
 }
 
