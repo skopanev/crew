@@ -148,7 +148,13 @@ export function verify(name, receipt) {
   const root = path.dirname(resolvePath(name)), original = confined(root, proof.initial.path);
   require(original === path.join(root, 'initial.json') && digest(original) === proof.initial.sha256, 'initial snapshot changed');
   const raw = read(original);
-  require(equal(raw, {...rest, passed: false}), 'original gate checks or results changed');
+  // The snapshot precedes the reruns. Only a passing final receipt can mark execution complete.
+  const expected = {...rest, passed: false};
+  if ('execution_finished' in raw) {
+    require(rest.execution_finished === rest.passed, 'retry completion state differs');
+    expected.execution_finished = false;
+  }
+  require(equal(raw, expected), 'original gate checks or results changed');
   const {context, rows, files} = initial(name, raw);
   require(equal(proof.scope, context) && equal(proof.filenames, files), 'retry scope or failed-file set changed');
   require(Array.isArray(proof.reruns) && proof.reruns.length === files.length * config.attempts,

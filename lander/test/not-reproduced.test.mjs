@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {createHash} from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
@@ -47,6 +48,31 @@ sys.exit(1 if failed else 0)
 
 const verify = (f, checked) => spawnSync('bun', ['run', path.join(tooling, 'lane/bin/gates.mjs'), 'verify'],
   {cwd: f.checkout, env: environment(f.state, f.repo, checked.attempt), encoding: 'utf8'});
+
+test('a completed retry verifies only with the original checks', t => {
+  const f = fixture(t), attempt = path.join(f.root, 'attempt');
+  const env = environment(f.state, f.repo, attempt);
+  const run = spawnSync('bun', ['run', path.join(tooling, 'lane/bin/gates.mjs'), 'run'],
+    {cwd: f.checkout, env, encoding: 'utf8'});
+  assert.equal(run.status, 0, run.stderr);
+  const current = path.join(attempt, 'artifacts/gates/current.json');
+  const pointer = JSON.parse(fs.readFileSync(current));
+  const result = JSON.parse(fs.readFileSync(pointer.receipt));
+  assert.equal(result.execution_finished, true);
+  assert.equal(JSON.parse(fs.readFileSync(result.not_reproduced.initial.path)).execution_finished, false);
+  assert.equal(verify(f, {attempt}).status, 0);
+  assert.equal(f.calls(), 'FRR');
+
+  // Update the pointer too. The initial snapshot must still detect a changed command.
+  result.checks[0].command = 'different';
+  const data = JSON.stringify(result);
+  fs.writeFileSync(pointer.receipt, data);
+  pointer.sha256 = createHash('sha256').update(data).digest('hex');
+  fs.writeFileSync(current, JSON.stringify(pointer));
+  const changed = verify(f, {attempt});
+  assert.equal(changed.status, 1);
+  assert.match(changed.stderr, /original gate checks or results changed/);
+});
 
 test('a test-only red batch uses two file samples, skips the baseline and can pass the normal push verifier', t => {
   const f = fixture(t), result = candidate(f.state, f.repo, f.heads, f.root);
