@@ -21,3 +21,7 @@ export async function mutate(api, target, name, arguments_, {retainClaim = false
   write(target, {...record, status: 'confirmed', result});
   return result;
 }
+
+export function savedRevision(result, command, index = 0) {
+  return (result.results ?? [result])[index].object?.revision ?? command.revision + 1;
+}

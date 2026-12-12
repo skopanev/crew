@@ -13,6 +13,7 @@
     "lander:status": "bun lander/status.mjs",
     "mcp": "bun planning-joppa/mcp-main.mjs",
     "deps": "bun install --frozen-lockfile",
+    "flow": "bun planning-joppa/flow-stages.mjs",
     "check:public": "bun scripts/public-check.mjs",
     "check:mcp": "node --test lane-launcher/test/mcp-lifecycle.test.mjs lane-launcher/test/joppa-stdio.test.mjs"
   },

@@ -130,6 +130,7 @@ def launch(path, raw, item, dry_run):
         "PLANNING_PYTHON": sys.executable,
         "CREW_FLOW_WORKFLOW_DIR": str(Path(config["workflow"]).parent),
         "CREW_FLOW_STAGES": str(Path(__file__).with_name("flow_stages.py").resolve()),
+        "CREW_FLOW_STAGES_NODE": str(Path(__file__).with_name("flow-stages.mjs").resolve()),
         "FLOW_PUBLICATION": config["publication"]}
     claim = os.environ.get("PLANNING_JOPPA_CLAIM")
     if claim:

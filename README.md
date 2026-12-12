@@ -39,10 +39,17 @@ Each panel reads its project, filters, repositories and limits from its configur
 | `bun run check:public --tree HEAD` | Check the committed source and Git identity before publication. |
 | `bun run check:mcp` | Run the existing MCP transport and lifecycle checks. |
 | `bun run mcp --url https://service.example/mcp --workspace sample --mcp-command '["connector", "mcp"]'` | Serve workspace reads to an agent through MCP stdio. |
+| `bun run flow prepare` | Read configured inputs and take their planning claims. |
+| `bun run flow capture NAME` | Save the completed agent response as an artifact. |
+| `bun run flow verify` | Check claimed revisions, context membership and schema compatibility. |
+| `bun run flow publish` | Publish reviewed operations and release the claims in one native batch. |
+| `bun run flow fail` | Record the failure and release this run's current claims. |
+| `bun run flow prepare_critic` | Prepare the configured critic's reader and tool access. |
 
 Dolber and planner write claims and results when they start work.
 The auditor publishes confirmed findings to the configured inbox.
 Use Ctrl+C to stop a continuous panel.
+The `flow` commands run inside Medulla. They read the run directory and frozen configuration from its environment.
 
 ## Panel configuration
 
