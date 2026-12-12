@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "gates": "bun lane/bin/gates.mjs",
     "dolber": "bun lane-launcher/launcher.mjs --source joppa",
     "planner": "bun planning-joppa/dashboard.mjs",
     "auditor": "bun audit-joppa/run.mjs",

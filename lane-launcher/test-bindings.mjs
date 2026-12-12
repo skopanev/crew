@@ -57,20 +57,22 @@ export function parseBindings(value) {
 }
 
 // Each (task, AC, check) needs at least one test. The bound pairs equal the package data.acceptance_checks union.
-export function checkBindings(rows, required, report) {
+export function checkBindings(rows, required, report, formatPairs = null) {
   const expected = new Set(required.map(row => key(row.task, row.ac, row.check)));
   const actual = new Set(rows.map(row => key(row.task, row.ac, row.check)));
   const missing = [...expected].filter(item => !actual.has(item)), extra = [...actual].filter(item => !expected.has(item));
   if (missing.length || extra.length) {
+    if (formatPairs) fail('BINDING_INVALID', 'bindings differ from data.acceptance_checks: missing ' +
+      formatPairs(missing.map(JSON.parse)) + '; extra ' + formatPairs(extra.map(JSON.parse)));
     fail('BINDING_INVALID', `bindings differ from data.acceptance_checks: missing ${missing.join(', ') || 'none'}; ` +
       `extra ${extra.join(', ') || 'none'}`);
   }
   if (!report || report.error || !Array.isArray(report.results)) {
-    fail('BINDING_NO_REPORT', `the reviewed gate receipt has no usable test report${report?.error ? `: ${report.error}` : ''}`);
+    fail('BINDING_NO_REPORT', `the ${formatPairs ? '' : 'reviewed '}gate receipt has no usable test report${report?.error ? `: ${report.error}` : ''}`);
   }
   const outcomes = new Map(report.results.map(item => [item.test, item.outcome]));
   for (const row of rows) {
-    if (!outcomes.has(row.test)) fail('BINDING_NOT_IN_REPORT', `${row.test} is not in the reviewed test report`);
+    if (!outcomes.has(row.test)) fail('BINDING_NOT_IN_REPORT', `${row.test} is not in the ${formatPairs ? 'gate' : 'reviewed'} test report`);
     if (outcomes.get(row.test) !== 'pass') fail('BINDING_NOT_PASSED', `${row.test} has outcome ${outcomes.get(row.test)}`);
   }
 }
