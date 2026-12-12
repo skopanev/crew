@@ -38,6 +38,7 @@ Each panel reads its project, filters, repositories and limits from its configur
 | `bun run environment /path/to/environment.json --run` | Install the environment and start its configured command. |
 | `bun run check:public --tree HEAD` | Check the committed source and Git identity before publication. |
 | `bun run check:mcp` | Run the existing MCP transport and lifecycle checks. |
+| `bun run check:planner` | Run the existing reader, concurrency, detached worker and shutdown checks. |
 | `bun run mcp --url https://service.example/mcp --workspace sample --mcp-command '["connector", "mcp"]'` | Serve workspace reads to an agent through MCP stdio. |
 | `bun run flow prepare` | Read configured inputs and take their planning claims. |
 | `bun run flow capture NAME` | Save the completed agent response as an artifact. |
@@ -45,6 +46,9 @@ Each panel reads its project, filters, repositories and limits from its configur
 | `bun run flow publish` | Publish reviewed operations and release the claims in one native batch. |
 | `bun run flow fail` | Record the failure and release this run's current claims. |
 | `bun run flow prepare_critic` | Prepare the configured critic's reader and tool access. |
+| `bun run flow:launch --config /path/to/config.json --item-id criterion:sample --dry-run` | Validate one workflow launch without claims or model calls. |
+| `bun run flow:claim acquire /path/to/config.json /path/to/run criterion:sample 3` | Take a revision-checked dispatcher claim. |
+| `bun run flow:claim release /path/to/config.json /path/to/run` | Release a selected worker's claim after it stops. |
 
 Dolber and planner write claims and results when they start work.
 The auditor publishes confirmed findings to the configured inbox.

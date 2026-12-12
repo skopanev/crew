@@ -1,3 +1,3 @@
 #!/bin/sh
 set -eu
-exec sh "$(dirname "$0")/planner-joppa.sh" "$@"
+exec bun run --cwd "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)" lander "$@"

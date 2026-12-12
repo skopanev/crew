@@ -34,11 +34,10 @@ export async function selectionClaim(mode, root, args, env, address = '', revisi
     path.join(root, '.config-snapshots', name);
   const file = path.join(folder, 'artifacts', 'claim.json');
   const config = args[args.indexOf('--config') + 1];
-  const script = env.CREW_ENGINE_ROOT ? path.join(env.CREW_ENGINE_ROOT, 'planning-joppa/planning_claims.py') :
-    fileURLToPath(new URL('./planning_claims.py', import.meta.url));
+  const engineRoot = env.CREW_ENGINE_ROOT || fileURLToPath(new URL('../', import.meta.url));
   let errors = '';
   const code = await new Promise((resolve, reject) => {
-    const child = spawn(env.PLANNING_PYTHON || 'python3', [script, mode, config, folder, address, String(revision)],
+    const child = spawn('bun', ['run', '--cwd', engineRoot, 'flow:claim', mode, config, folder, address, String(revision)],
       {env: {...env, PLANNING_JOPPA_CLAIM: ''}, stdio: ['ignore', 'ignore', 'pipe']});
     child.stderr.on('data', data => { errors = (errors + data).slice(-4096); });
     child.once('error', reject);

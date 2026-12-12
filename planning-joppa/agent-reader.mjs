@@ -29,7 +29,7 @@ export function prepare(name, files, existing, env = process.env) {
   if (!source) {
     const config = read(env.PLANNING_JOPPA_CONFIG);
     source = {
-    command: env.PLANNING_PYTHON ?? 'python3', args: [path.join(here, 'mcp.py'),
+    command: 'bun', args: ['run', '--cwd', path.dirname(here), 'mcp',
       '--url', config.url, '--workspace', config.workspace,
       ...(config.mcp_command ? ['--mcp-command', JSON.stringify(config.mcp_command)]
         : ['--token-file', config.reader_token_file ?? config.token_file])]};

@@ -3,8 +3,8 @@ import {fileURLToPath} from 'node:url';
 import {command, herdr, quote, read} from './runtime.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const usage = 'sh lane-launcher/start.sh CONFIG.json [--dry-run]';
-const scripts = {auditor: 'auditor-joppa.sh', dolber: 'dolber-joppa.sh', planner: 'planner-joppa.sh'};
+const usage = 'bun run start CONFIG.json [--dry-run]';
+const scripts = {auditor: 'auditor', dolber: 'dolber', planner: 'planner'};
 
 try {
   const [file, ...options] = process.argv.slice(2);
@@ -32,7 +32,7 @@ try {
       throw new Error(`${action}.config must contain a JSON object`);
     }
     return {label: `${action}|${config.name}`,
-      command: ['sh', path.join(here, script), target, ...args].map(quote).join(' ')};
+      command: ['bun', 'run', '--cwd', path.dirname(here), script, target, ...args].map(quote).join(' ')};
   });
   if (dryRun) {
     if (prepare) console.log(`prepare\n  ${prepare.map(quote).join(' ')}`);
