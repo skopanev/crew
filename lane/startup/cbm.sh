@@ -3,7 +3,7 @@ cbm_optional=false
 [[ "${LANE_CBM_REQUIRED:-true}" != false ]] || cbm_optional=true
 cbm_ready=true
 cbm_connector_dir="$(mktemp -d "$MEDULLA_BRIDGE/cbm-connector.XXXXXX")"
-if ! cbm_connector="$(python3 "$WORKFLOW_DIR/bridge/cbm-connect.py" "$cbm_command" "$source_root" "$cbm_cache" "$cbm_connector_dir/mcp.py")" || [[ ! -f "$cbm_connector" ]]; then
+if ! cbm_connector="$(bun run --cwd "$TOOLING_ROOT" cbm:connect "$cbm_command" "$source_root" "$cbm_cache" "$cbm_connector_dir/mcp.cjs")" || [[ ! -f "$cbm_connector" ]]; then
   if ! $cbm_optional; then say 'run.sh: broker returned no CBM connector'; exit 2; fi
   cbm_connector=""
 fi
@@ -13,7 +13,7 @@ for arg in ${passthrough[@]+"${passthrough[@]}"}; do
   case "$arg" in --dry-run|--validate|--graph) sync_sources=false ;; esac
 done
 if $sync_sources; then
-  if python3 "$TOOLING_ROOT/lane-launcher/safe-sync.py" "$source_root" "$cbm_connector" "$MEDULLA_IMAGE"; then
+  if bun run --cwd "$TOOLING_ROOT" sources:sync "$source_root" "$cbm_connector" "$MEDULLA_IMAGE"; then
     cbm_ready=true
   else
     status=$?
@@ -21,11 +21,7 @@ if $sync_sources; then
   fi
 elif [[ -z "$cbm_connector" ]]; then
   cbm_ready=false
-elif ! docker run --rm --entrypoint python3 \
-    --add-host=host.docker.internal:host-gateway \
-    -v "$cbm_connector_dir:$cbm_connector_dir:ro" \
-    -v "$WORKFLOW_DIR/bridge/cbm-probe.py:/tmp/cbm-probe.py:ro" \
-    "$MEDULLA_IMAGE" /tmp/cbm-probe.py "$cbm_connector" "$cbm_project"; then
+elif ! bun run --cwd "$TOOLING_ROOT" cbm:probe "$cbm_connector" "$cbm_project" --image "$MEDULLA_IMAGE"; then
   if ! $cbm_optional; then exit 2; fi
   cbm_ready=false
 fi

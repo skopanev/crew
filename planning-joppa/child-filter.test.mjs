@@ -31,25 +31,3 @@ test('selection defers child checks while prepare retain the red pending excepti
     assert.equal(result.stdout.trim(), expected ? '' : task.address);
   }
 });
-
-test('Python fresh child guards preserve full evidence and refuse an assigned red pending child', () => {
-  const script = `import sys
-from pathlib import Path
-root=Path(sys.argv[1])
-sys.path[:0]=[str(root/'planning-joppa'),str(root/'planning-joppa/tests'),str(root/'planning')]
-from test_configured_flow import Tracker
-from flow_context import children
-api=Tracker()
-task=api.nodes['work:t']
-task['document']['data'].update(stage='review',tags=['red'],delivery={'state':'pending'})
-config={'workspace':'example'}
-selected=api.nodes['criterion:a']
-query={'kind':'work','data':{'stage':'review'},'except_pending_tag':'red'}
-assert children(api,config,selected,query,excluding=True)==[]
-assert len(children(api,config,selected,{'kind':'work'}))==1
-task['document']['data']['assignee']='worker'
-assert len(children(api,config,selected,query,excluding=True))==1
-`;
-  const result = spawnSync('python3', ['-c', script, root], {encoding: 'utf8'});
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-});

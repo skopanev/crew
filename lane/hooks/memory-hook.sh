@@ -151,14 +151,7 @@ fi
 
 # One agent session: every node shares the run and the config, and the caller filters
 # tell the nodes apart. Tool calls and delivered lessons are both remembered per session.
-session_key="$(python3 -c '
-import hashlib, json, os, sys
-data = json.load(sys.stdin)
-scope = [os.environ.get(k, "") for k in ("MEDULLA_RUN_DIR", "LANE_MEMORY_CONFIG", "LANE_MEMORY_ROLE",
-                                         "LANE_MEMORY_PROCESS", "LANE_MEMORY_TICKET")]
-scope.append(data.get("session_id") or data.get("transcript_path") or "")
-print(hashlib.sha256(json.dumps(scope).encode()).hexdigest())
-' <<<"$input")"
+session_key="$(bun run --cwd "$here/../.." hook:state session <<<"$input")"
 [[ "$session_key" =~ ^[0-9a-f]{64}$ ]] || { emit "$event" "" "lane memory: cannot identify the agent session"; exit 0; }
 seen_file="${TMPDIR:-/tmp}/lane-memory-seen.$session_key"
 lessons_file="${TMPDIR:-/tmp}/lane-memory-lessons.$session_key"
@@ -174,30 +167,7 @@ if [[ "$event" == PostToolUse || "$event" == PreToolUse ]]; then
 fi
 
 if [[ "$event" == PreToolUse || "$event" == PostToolUse || "$event" == PostToolBatch ]]; then
-  input="$(SEEN_FILE="$seen_file" PHASE="${event%%ToolUse*}" python3 -c '
-import fcntl, hashlib, json, os, sys
-data = json.load(sys.stdin)
-# The same call is seen once before and once after it runs: the result is new information.
-phase = "pre:" if os.environ["PHASE"] == "Pre" else ""
-with open(os.environ["SEEN_FILE"], "a+", encoding="utf-8") as cache:
-    fcntl.flock(cache, fcntl.LOCK_EX)
-    cache.seek(0)
-    try: seen = json.load(cache)
-    except (ValueError, OSError): seen = []
-    fresh = []
-    for tool in data.get("tool_calls", []):
-        identity = tool.get("tool_use_id") or tool.get("tool_call_id") or tool.get("id")
-        payload = [tool.get("tool_name", ""), tool.get("tool_input", {}), tool.get("tool_response", "")]
-        item = phase + ("id:" + str(identity) if identity else "content:" + hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest())
-        if item not in seen:
-            fresh.append(tool)
-            seen.append(item)
-    cache.seek(0)
-    cache.truncate()
-    json.dump(seen[-256:], cache)
-data["tool_calls"] = fresh
-print(json.dumps(data))
-' <<<"$input")" || { emit "$event" "" "lane memory: cannot deduplicate tool events"; exit 0; }
+  input="$(SEEN_FILE="$seen_file" PHASE="${event%%ToolUse*}" bun run --cwd "$here/../.." hook:state events <<<"$input")" || { emit "$event" "" "lane memory: cannot deduplicate tool events"; exit 0; }
   [[ "$("$jq_bin" '.tool_calls | length' <<<"$input")" != 0 ]] || quiet
 fi
 
@@ -295,28 +265,6 @@ reply="$(bash "$data" query "$query" 2>"$err")" \
 # revision is a new lesson. An item without address and revision cannot be counted
 # and is always shown. Filter, render and record run under one exclusive lock, so two
 # events cannot deliver the same lesson; nothing is recorded unless the text rendered.
-text="$(LESSONS_FILE="$lessons_file" FIELDS="$(block_fields query)" DATA="$data" python3 -c '
-import fcntl, json, os, subprocess, sys
-reply = json.load(sys.stdin)
-key = lambda item: "%s@%s" % (item["address"], item["revision"]) if item.get("address") and item.get("revision") is not None else None
-with open(os.environ["LESSONS_FILE"], "a+", encoding="utf-8") as cache:
-    fcntl.flock(cache, fcntl.LOCK_EX)
-    cache.seek(0)
-    try: seen = json.load(cache)
-    except ValueError: seen = []
-    reply["items"] = [item for item in reply["items"] if key(item) is None or key(item) not in seen]
-    if not reply["items"]:
-        sys.exit(0)
-    shown = subprocess.run(["bash", os.environ["DATA"], "render", os.environ["FIELDS"]],
-                           input=json.dumps(reply), capture_output=True, text=True)
-    if shown.returncode != 0:
-        sys.exit("cannot render lessons")
-    seen += [key(item) for item in reply["items"] if key(item)]
-    cache.seek(0)
-    cache.truncate()
-    json.dump(list(dict.fromkeys(seen))[-1024:], cache)
-    cache.flush()
-    sys.stdout.write(shown.stdout)
-' <<<"$reply" 2>"$err")" || { emit "$event" "" "lane memory: $(cat "$err")"; exit 0; }
+text="$(LESSONS_FILE="$lessons_file" FIELDS="$(block_fields query)" DATA="$data" bun run --cwd "$here/../.." hook:state lessons <<<"$reply" 2>"$err")" || { emit "$event" "" "lane memory: $(cat "$err")"; exit 0; }
 [[ -n "$text" ]] || quiet
 emit "$event" "${text%$'\n'}"

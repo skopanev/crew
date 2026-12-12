@@ -204,7 +204,7 @@ joppa_reader_command=""
 after_land_mcp_command="${LANE_JOPPA_MCP_COMMAND_JSON:-}"
 if [[ -n "${LANE_JOPPA_MCP_COMMAND_JSON:-}" ]]; then
   joppa_connector_dir="$(mktemp -d "$MEDULLA_BRIDGE/joppa-connector.XXXXXX")"
-  joppa_connector="$(python3 "$WORKFLOW_DIR/bridge/cbm-connect.py" --joppa "$joppa_connector_dir/mcp.cjs")"
+  joppa_connector="$(bun run --cwd "$TOOLING_ROOT" cbm:connect --joppa "$joppa_connector_dir/mcp.cjs")"
   [[ -f "$joppa_connector" ]] || { say 'run.sh: broker returned no Joppa connector'; exit 2; }
   joppa_reader_command="$(jq -cn --arg file "$joppa_connector" '["node", $file]')"
 fi

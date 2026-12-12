@@ -5,7 +5,7 @@ Medulla workflows for planning Joppa Tasks, implementing them and auditing code 
 ## Workflows
 
 - [Joppa planning](planning-joppa/README.md): plan one acceptance criterion or Requirement
-  and publish scoped Joppa Tasks. [planning](planning/README.md) holds its shared graph.
+  and publish scoped Joppa Tasks. [planning](planning/README.md) describes the graph configuration.
   Project repositories supply their role workflows and prompts.
 - [Lane](lane/README.md): implement one claimed Joppa Task, check it, review it and
   deliver it. The host worker records the outcome in Joppa.
@@ -23,6 +23,14 @@ Each panel reads its project, filters, repositories and limits from its configur
 | Command | Action |
 | --- | --- |
 | `bun run deps` | Install the exact dependencies from the lockfile. |
+| `bun run gates run\|verify\|bindings\|existing` | Run checks or verify their evidence in the current checkout. |
+| `bun run sources:sync SOURCE_ROOT CONNECTOR [IMAGE]` | Refresh the configured canonical repositories and shared CBM. |
+| `bun run cbm:connect COMMAND SOURCE_ROOT CACHE_DIR OUTPUT` | Ask Broker to create the lane's CBM connector. |
+| `bun run cbm:connect --joppa OUTPUT` | Create the Joppa connector from the configured command environment. |
+| `bun run cbm:probe CONNECTOR [PROJECT...] [--image IMAGE]` | Check the connector and required CBM tools. |
+| `bun run auditor:context` | Read the claimed criterion's parent and siblings for an audit. |
+| `bun run review:synthesis` | Combine the configured reviewers' reports and verdicts. |
+| `bun run hook:state MODE [HOME]` | Manage internal hook state or configure the agent's MCP connector. |
 | `bun run dolber /path/to/config.json --dry-run` | Preview available work without claims or new tabs. |
 | `bun run dolber /path/to/config.json --once` | Start at most one available lane. |
 | `bun run dolber /path/to/config.json` | Select and launch work continuously. |
@@ -30,6 +38,8 @@ Each panel reads its project, filters, repositories and limits from its configur
 | `bun run planner /path/to/config.json --once` | Run one planning selection. |
 | `bun run lander /path/to/config.json` | Run the configured integration workflow through the shared dashboard. |
 | `bun run lander:status /path/to/config.json` | Show retained integration evidence. |
+| `bun run lander:stage build\|push\|cleanup` | Run an internal integration stage with the current run environment. |
+| `bun run lander:complete-ac` | Apply the configured acceptance policy after Task publication. |
 | `bun run auditor /path/to/config.json` | Audit code against the configured specification and publish confirmed findings. |
 | `bun run start /path/to/panels.json --dry-run` | Preview the three panel tabs and their commands. |
 | `bun run start /path/to/panels.json` | Open the auditor, Dolber and planner tabs in Herdr. |
@@ -147,7 +157,7 @@ The default runtime user is `501:501`. Browser downloads remain part of the proj
 Each lane uses the broker's on-demand private Docker engine for integration tests.
 Its Docker storage is removed with the lane container. No host Docker socket is mounted.
 Host Medulla, Docker, curl, jq, Git credentials, and the shared CBM connector
-must be available. Startup runs `lane-launcher/safe-sync.py`: each configured
+must be available. Startup runs `bun run sources:sync`: each configured
 canonical repository is locked, fetched, fast-forwarded to its
 configured branch, and reindexed through the shared CBM connector. Up to four
 repositories refresh Git in parallel. Their CBM calls use one shared MCP session. Each repository

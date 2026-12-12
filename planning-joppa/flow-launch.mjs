@@ -15,6 +15,7 @@ export async function launch(filename, raw, item, dryRun = false) {
   const executable = process.env.MEDULLA_BIN || 'medulla', stages = fileURLToPath(new URL('./flow-stages.mjs', import.meta.url));
   const vars = {...config.vars, PLANNING_JOPPA_CONFIG: filename, PLANNING_JOPPA_CONFIG_DIGEST: digest(config),
     PLANNING_JOPPA_ITEM: item, CREW_FLOW_WORKFLOW_DIR: path.dirname(config.workflow),
+    CREW_ENGINE_ROOT: fileURLToPath(new URL('../', import.meta.url)),
     CREW_FLOW_STAGES: stages, CREW_FLOW_STAGES_NODE: stages, FLOW_PUBLICATION: config.publication};
   const claim = process.env.PLANNING_JOPPA_CLAIM;
   if (claim) vars.PLANNING_JOPPA_CLAIM = claim;

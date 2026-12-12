@@ -10,6 +10,11 @@ import {candidate, environment, git, tooling} from '../git.mjs';
 function fixture(t, mode = 'green') {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lander-rerun-')));
   t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const config = path.join(root, 'config.json'), previous = process.env.PLANNING_JOPPA_CONFIG;
+  fs.writeFileSync(config, JSON.stringify({history_folder: path.join(root, 'history')}));
+  process.env.PLANNING_JOPPA_CONFIG = config;
+  t.after(() => { if (previous === undefined) delete process.env.PLANNING_JOPPA_CONFIG;
+    else process.env.PLANNING_JOPPA_CONFIG = previous; });
   const checkout = path.join(root, 'checkout'), origin = path.join(root, 'origin.git');
   fs.mkdirSync(checkout);
   git(root, 'init', '--bare', origin);

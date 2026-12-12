@@ -6,6 +6,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 function send(pid, signal) {
   try { process.kill(-pid, signal); return true; }
   catch (error) {
+    if (signal === 0 && error.code === 'EPERM') return true;
     if (error.code === 'ESRCH') return false;
     throw error;
   }
@@ -31,12 +32,13 @@ export async function execute(argv, log, seconds, {structured = false, sample = 
     if (structured) errorFd = fs.openSync(log + '.stderr', 'wx+', 0o600);
     const child = spawn(argv[0], argv.slice(1), {detached: true, stdio: ['inherit', fd, errorFd ?? fd],
       env: structured ? {...process.env, GIT_LITERAL_PATHSPECS: '1'} : process.env});
+    const pid = child.pid;
     const exited = new Promise((resolve, reject) => {
       child.once('error', reject);
       child.once('exit', (code, name) => resolve(code ?? -constants.signals[name]));
     });
     let stopping, timedOut = false;
-    abort = () => { stopping ??= stopGroup(child.pid); };
+    abort = () => { stopping ??= stopGroup(pid); };
     signal?.addEventListener('abort', abort, {once: true});
     const deadline = performance.now() + seconds * 1000;
     const schedule = () => {

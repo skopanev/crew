@@ -9,8 +9,7 @@ defaults:
   timeout: *workflow_timeout
 vars:
   CONFIGURED_TIMEOUT_PROTOCOL: '1'
-  PLANNING_PYTHON: python3
-  CREW_FLOW_STAGES: ''
+  CREW_ENGINE_ROOT: ''
   FLOW_ASSIGNMENT_INLINE: 'false'
   WORKTREE_ROOT: ''
   FAILED_DATA: ''
@@ -19,40 +18,40 @@ nodes:
     shell: |
       set -eu
       [ -n "$WORKTREE_ROOT" ] && [ -n "$FAILED_DATA" ]
-      exec "$PLANNING_PYTHON" "$CREW_FLOW_STAGES" prepare
+      exec bun run --cwd "$CREW_ENGINE_ROOT" flow prepare
     on_signal:
       SKIPPED: __exit_ok__
       PREPARED: build
       __failed__: failed
       __default__: failed
   build:
-    shell: 'node "${CREW_FLOW_WORKFLOW_DIR:-$MEDULLA_WORKFLOW_DIR}/lander.mjs" build'
+    shell: 'bun run --cwd "$CREW_ENGINE_ROOT" lander:stage build'
     on_signal:
       BUILT: verify
       REPORT: publish
       __failed__: failed
       __default__: failed
   verify:
-    shell: '"$PLANNING_PYTHON" "$CREW_FLOW_STAGES" verify'
+    shell: 'bun run --cwd "$CREW_ENGINE_ROOT" flow verify'
     on_signal:
       VERIFIED: push
       __failed__: failed
       __default__: failed
   push:
-    shell: 'node "${CREW_FLOW_WORKFLOW_DIR:-$MEDULLA_WORKFLOW_DIR}/lander.mjs" push'
+    shell: 'bun run --cwd "$CREW_ENGINE_ROOT" lander:stage push'
     on_signal:
       REPORT: publish
       __failed__: failed
       __default__: failed
   publish:
-    shell: '"$PLANNING_PYTHON" "$CREW_FLOW_STAGES" publish'
+    shell: 'bun run --cwd "$CREW_ENGINE_ROOT" flow publish'
     on_signal:
       READY: complete_ac
       BLOCKED: complete_ac
       __failed__: failed
       __default__: failed
   complete_ac:
-    shell: 'node "${CREW_FLOW_WORKFLOW_DIR:-$MEDULLA_WORKFLOW_DIR}/ac-completion.mjs"'
+    shell: 'bun run --cwd "$CREW_ENGINE_ROOT" lander:complete-ac'
     on_signal:
       READY: clean_success
       TASK_REJECTED: clean_success
@@ -63,21 +62,21 @@ nodes:
   failed:
     shell: |
       set -eu
-      "$PLANNING_PYTHON" "$CREW_FLOW_STAGES" fail
-      node "${CREW_FLOW_WORKFLOW_DIR:-$MEDULLA_WORKFLOW_DIR}/lander.mjs" cleanup
+      bun run --cwd "$CREW_ENGINE_ROOT" flow fail
+      bun run --cwd "$CREW_ENGINE_ROOT" lander:stage cleanup
     on_signal:
       BLOCKED: __exit_fail__
       CLEANED: __exit_fail__
       __default__: __exit_fail__
       __failed__: __exit_fail__
   clean_success:
-    shell: 'node "${CREW_FLOW_WORKFLOW_DIR:-$MEDULLA_WORKFLOW_DIR}/lander.mjs" cleanup'
+    shell: 'bun run --cwd "$CREW_ENGINE_ROOT" lander:stage cleanup'
     on_signal:
       CLEANED: __exit_ok__
       __default__: __exit_ok__
       __failed__: __exit_fail__
   clean_failure:
-    shell: 'node "${CREW_FLOW_WORKFLOW_DIR:-$MEDULLA_WORKFLOW_DIR}/lander.mjs" cleanup'
+    shell: 'bun run --cwd "$CREW_ENGINE_ROOT" lander:stage cleanup'
     on_signal:
       CLEANED: __exit_fail__
       __default__: __exit_fail__

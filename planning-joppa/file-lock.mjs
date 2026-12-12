@@ -47,10 +47,10 @@ export async function readFileWithoutSymlinks(filename) {
 }
 
 // Use the existing inode lock. The kernel releases it when a reader stops.
-export async function withFileLock(filename, action) {
+export async function withFileLock(filename, action, {timeoutMs = 30_000} = {}) {
   const lock = await flock(), descriptor = fs.openSync(filename, 'r+');
   try {
-    const deadline = AbortSignal.timeout(30_000);
+    const deadline = timeoutMs === null ? undefined : AbortSignal.timeout(timeoutMs);
     const signal = joppaBudgetSignal(deadline);
     while (lock(descriptor, 2 | 4) !== 0) await sleep(25, undefined, {signal});
     return await action(descriptor);

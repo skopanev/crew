@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFileSync, spawnSync} from 'node:child_process';
-import {callJoppa} from '../joppa-api.mjs';
+import {callJoppa, closeJoppaClients} from '../joppa-api.mjs';
+import {Joppa, Reader} from '../../planning-joppa/mcp.mjs';
 import {contractDigest, latestRecovery, taskInput} from '../joppa.mjs';
 import {taskContract} from '../task-contract.mjs';
 
@@ -74,24 +75,16 @@ test('sparse iter49 detail keeps archived state, remote links and test result ev
   assert.deepEqual(detail.files, []);
   assert.equal(detail.annotations.comments.n1.text, 'Evidence');
   assert.equal(Object.hasOwn(detail, 'status.label'), false);
-  const folder = fileURLToPath(new URL('../../planning-joppa/', import.meta.url));
-  const code = `import sys,json
-sys.path.insert(0,sys.argv[1])
-from pathlib import Path
-sys.path.insert(0,str(Path(sys.argv[1]).parent/'planning'))
-from mcp import Joppa
-api=Joppa('https://service.invalid/mcp',mcp_command=json.loads(sys.argv[2]))
-detail=api.call('joppa_objects',{'workspace':'sample','address':'check:one'})
-assert detail['document']['present'] is False
-assert detail['result']['status']=='passed' and detail['result']['commit']=='a'*40
-assert detail['remote_links'][0]['target']=='ac:x' and detail['remote_links_revision']==3
-assert detail['status']=={'tone':'purple','label':'Archived'} and detail['files']==[] and detail['references']==[]
-assert detail['annotations']['comments']['n1']['text']=='Evidence'
-api.stdio.close()
-`;
-  const python = spawnSync(process.env.PLANNING_PYTHON || 'python3', ['-c', code, folder, JSON.stringify(calls)],
-    {encoding: 'utf8', timeout: 10_000});
-  assert.equal(python.status, 0, python.stderr);
+  const api = new Joppa('https://service.invalid/mcp', null, calls);
+  const shared = await api.call('joppa_objects', {workspace: 'sample', address: 'check:one'});
+  assert.equal(shared.document.present, false);
+  assert.deepEqual(shared.result, result);
+  assert.deepEqual(shared.remote_links, remote);
+  assert.equal(shared.remote_links_revision, 3);
+  assert.deepEqual(shared.status, {tone: 'purple', label: 'Archived'});
+  assert.deepEqual(shared.files, []);
+  assert.deepEqual(shared.references, []);
+  assert.equal(shared.annotations.comments.n1.text, 'Evidence');
   const reads = fs.readFileSync(f.calls, 'utf8').trim().split('\n').map(JSON.parse);
   assert(reads.every(call => call.arguments.fields?.includes('present') && call.arguments.fields.includes('result')));
 });
@@ -245,26 +238,15 @@ exec '${realTimeout}' "$@"
     .every(call => ['joppa_tree', 'joppa_objects'].includes(call.name)));
 });
 
-test('the planner reader uses native MCP for authorized workspaces and refuses mutations', t => {
+test('the planner reader uses native MCP for authorized workspaces and refuses mutations', async t => {
   const f = fixture(t);
-  const folder = fileURLToPath(new URL('../../planning-joppa/', import.meta.url));
-  const code = `import json,sys
-sys.path.insert(0,sys.argv[1])
-from mcp import Joppa,Reader,MCPError
-api=Joppa('https://service.invalid/mcp',mcp_command=json.loads(sys.argv[2]))
-reader=Reader(api,'sample')
-assert [tool['name'] for tool in reader.tools()]==['joppa_tree','read_attachment']
-assert reader.call('joppa_tree',{})['actor']=='existing-user'
-assert reader.call('joppa_tree',{'workspace':'other'})['workspace']=='other'
-for name,args in [('joppa_command',{})]:
- try: reader.call(name,args)
- except MCPError: pass
- else: raise AssertionError('Reader accepted a forbidden call')
-api.stdio.close()
-`;
-  const result = spawnSync(process.env.PLANNING_PYTHON || 'python3', ['-c', code, folder, JSON.stringify(f.command)],
-    {encoding: 'utf8', timeout: 10_000});
-  assert.equal(result.status, 0, result.stderr);
+  t.after(closeJoppaClients);
+  const api = new Joppa('https://service.invalid/mcp', null, f.command);
+  const reader = new Reader(api, 'sample');
+  assert.deepEqual((await reader.tools()).map(tool => tool.name), ['joppa_tree', 'read_attachment']);
+  assert.equal((await reader.call('joppa_tree', {})).actor, 'existing-user');
+  assert.equal((await reader.call('joppa_tree', {workspace: 'other'})).workspace, 'other');
+  await assert.rejects(reader.call('joppa_command', {}));
   const calls = fs.readFileSync(f.calls, 'utf8').trim().split('\n').map(JSON.parse);
   assert.deepEqual(calls.map(call => [call.name, call.arguments.workspace]),
     [['joppa_tree', 'sample'], ['joppa_tree', 'other']]);

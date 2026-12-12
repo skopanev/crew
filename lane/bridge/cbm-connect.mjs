@@ -1,0 +1,35 @@
+// Ask the broker to create the connector. Keep listener details inside the broker.
+import fs from 'node:fs';
+import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+
+export function connect(args) {
+  const joppa = args[0] === '--joppa';
+  let output, command, options = [];
+  if (joppa) {
+    if (args.length !== 2) throw new Error('Use cbm:connect --joppa OUTPUT');
+    output = args[1];
+    command = JSON.parse(process.env.LANE_JOPPA_MCP_COMMAND_JSON);
+  } else {
+    if (args.length !== 4) throw new Error('Use cbm:connect COMMAND SOURCE_ROOT CACHE_DIR OUTPUT');
+    const [executable, source, cache, out] = args;
+    output = out;
+    command = [executable];
+    const root = fs.realpathSync(source), directory = fs.realpathSync(cache);
+    options = ['--env', 'CBM_ALLOWED_ROOT=' + root, '--env', 'CBM_CACHE_DIR=' + directory, '--root', root];
+  }
+  if (!Array.isArray(command) || !command.length || command.some(arg => typeof arg !== 'string' || !arg))
+    throw new Error('MCP command needs executable arguments');
+  const filename = path.resolve(output);
+  const result = spawnSync('broker', ['box', 'connect', joppa ? 'joppa' : 'codebase-memory', '--out', filename,
+    '--lang', 'js', '--target', 'container', ...options, '--', ...command], {stdio: ['ignore', 'pipe', 'inherit']});
+  if (result.error || result.status !== 0 || !fs.statSync(filename, {throwIfNoEntry: false})?.isFile())
+    throw result.error || new Error('Broker returned no MCP connector');
+  console.log(filename);
+  console.error('run.sh: shared ' + (joppa ? 'Joppa reader' : 'CBM bridge') + ' ready (broker)');
+}
+
+if (import.meta.main) {
+  try { connect(process.argv.slice(2)); }
+  catch (error) { console.error('MCP bridge: failed: ' + error.message); process.exitCode = 2; }
+}

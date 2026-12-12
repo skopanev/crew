@@ -14,7 +14,7 @@ const stat = file => {
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 };
 
-// Return the lane runs folders from lane_runs_folder or lane_runs_folders. context.py uses the same rule.
+// Return the configured lane run folders.
 export function laneRunsFolders(config) {
   const single = config.lane_runs_folder != null, many = config.lane_runs_folders != null;
   require(!(single && many), 'Set config.lane_runs_folder or config.lane_runs_folders, not both');

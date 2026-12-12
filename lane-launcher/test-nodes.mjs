@@ -1,5 +1,5 @@
 // Criterion test nodes for lane bindings. A node binds one test name to one criterion; the title is the name.
-// The shapes follow planning-joppa/test_nodes.py bind_missing and node_results.
+// Bind missing test nodes and preserve their recorded results.
 import {nodePages} from './joppa-nodes.mjs';
 import {nameProblem} from './test-results.mjs';
 const fail = (code, message) => { throw Object.assign(new Error(`${code}: ${message}`), {code}); };

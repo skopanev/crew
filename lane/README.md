@@ -46,7 +46,7 @@ It stages only the retained Task changes for a new commit through native hooks.
 Known blockers return to the coder. A missing reviewer without known blockers returns to `prepare_review`.
 Each retry runs current gates and all reviewers. Old gate receipts never prove the new candidate.
 
-Startup uses Crew's `lane-launcher/safe-sync.py` for the configured canonical
+Startup uses Crew's `bun run sources:sync` for the configured canonical
 repositories under the source root. Up to four repositories refresh in parallel,
 each with its own MCP connection. A per-repository `flock` covers fetch,
 fast-forward, and shared CBM refresh. Detached HEAD is switched to the configured

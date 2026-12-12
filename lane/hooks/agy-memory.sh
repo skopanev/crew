@@ -23,34 +23,12 @@ reply() {
 
 conversation="$("$jq_bin" -r '.conversationId // empty' <<<"$input" 2>/dev/null || true)"
 [[ -n "$conversation" ]] || { reply; exit 0; }
-key="$(CONVERSATION="$conversation" python3 -c '
-import hashlib, json, os
-scope = [os.environ.get(k, "") for k in ("MEDULLA_RUN_DIR", "LANE_MEMORY_CONFIG", "LANE_MEMORY_ROLE",
-                                         "LANE_MEMORY_PROCESS", "LANE_MEMORY_TICKET", "CONVERSATION")]
-print(hashlib.sha256(json.dumps(scope).encode()).hexdigest())')"
+key="$(CONVERSATION="$conversation" bun run --cwd "$here/../.." hook:state agy-key)"
 calls="${TMPDIR:-/tmp}/lane-agy-calls.$key"
 
 # One locked file per conversation holds at most the last 10 calls. take empties it.
 record() {
-  ACTION="$1" CALLS="$calls" python3 -c '
-import fcntl, json, os, sys
-os.umask(0o077)
-with open(os.environ["CALLS"], "a+", encoding="utf-8") as cache:
-    fcntl.flock(cache, fcntl.LOCK_EX)
-    cache.seek(0)
-    try: kept = json.load(cache)
-    except ValueError: kept = []
-    if os.environ["ACTION"] == "add":
-        call = json.load(sys.stdin).get("toolCall") or {}
-        kept = (kept + [{"tool_use_id": call.get("id"), "tool_name": call.get("name", ""),
-                         "tool_input": call.get("args") or {}}])[-10:]
-    else:
-        print(json.dumps(kept))
-        kept = []
-    cache.seek(0)
-    cache.truncate()
-    json.dump(kept, cache)
-'
+  CALLS="$calls" bun run --cwd "$here/../.." hook:state "calls-$1"
 }
 
 case "$event" in
