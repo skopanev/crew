@@ -9,7 +9,11 @@ import {responseMessage} from './mcp-response.mjs';
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const clients = new Map();
-process.once('beforeExit', () => { for (const client of clients.values()) client.close(); });
+export function closeJoppaClients() {
+  for (const client of clients.values()) client.close();
+  clients.clear();
+}
+process.once('beforeExit', closeJoppaClients);
 
 function toolValue(result, tool, token = '') {
   if (!object(result)) throw new Error('Joppa returned an invalid tool result');

@@ -13,7 +13,7 @@ const stop = signal => {
   if (stopped) return;
   stopped = signal;
   if (child?.pid) {
-    // The configured Python launcher stops Medulla and releases its own claim.
+    // The configured launcher stops Medulla and releases its own claim.
     child.kill('SIGTERM');
     stopTimer = setTimeout(() => {
       try { process.kill(-child.pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; }

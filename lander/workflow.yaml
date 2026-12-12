@@ -67,15 +67,18 @@ nodes:
       node "${CREW_FLOW_WORKFLOW_DIR:-$MEDULLA_WORKFLOW_DIR}/lander.mjs" cleanup
     on_signal:
       BLOCKED: __exit_fail__
+      CLEANED: __exit_fail__
       __default__: __exit_fail__
       __failed__: __exit_fail__
   clean_success:
     shell: 'node "${CREW_FLOW_WORKFLOW_DIR:-$MEDULLA_WORKFLOW_DIR}/lander.mjs" cleanup'
     on_signal:
+      CLEANED: __exit_ok__
       __default__: __exit_ok__
       __failed__: __exit_fail__
   clean_failure:
     shell: 'node "${CREW_FLOW_WORKFLOW_DIR:-$MEDULLA_WORKFLOW_DIR}/lander.mjs" cleanup'
     on_signal:
+      CLEANED: __exit_fail__
       __default__: __exit_fail__
       __failed__: __exit_fail__

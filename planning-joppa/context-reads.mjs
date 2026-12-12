@@ -63,7 +63,7 @@ export async function verifyRemote(api, remote, expected) {
 export async function captureObject(target, workspace, object, api = null) {
   const filename = path.join(target, 'joppa-snapshot.json');
   return withFileLock(filename, async descriptor => {
-    const snapshot = read(filename), assignment = read(path.join(target, 'input.json'));
+    const snapshot = JSON.parse(fs.readFileSync(descriptor, 'utf8')), assignment = read(path.join(target, 'input.json'));
     require(object.document?.present === true && object.historical === false, 'reader requires a full current object');
     const address = text(object.address, 'object.address');
     let scope = snapshot, key = address, types = snapshot.schema.types;
@@ -81,7 +81,8 @@ export async function captureObject(target, workspace, object, api = null) {
     if (Object.hasOwn(scope.objects, key)) { unchanged(scope.objects[key], current); return; }
     scope.objects[key] = current;
     const bytes = Buffer.from(JSON.stringify(snapshot, null, 2) + '\n');
-    fs.writeFileSync(descriptor, bytes);
+    let offset = 0;
+    while (offset < bytes.length) offset += fs.writeSync(descriptor, bytes, offset, bytes.length - offset, offset);
     fs.ftruncateSync(descriptor, bytes.length);
     fs.fsyncSync(descriptor);
   });

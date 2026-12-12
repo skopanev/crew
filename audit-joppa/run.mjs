@@ -127,7 +127,7 @@ try {
   require(config.mcp_command || fs.existsSync(config.token_file), 'Configured user token file is unavailable');
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-audit-'));
   try {
-    const reader = {command: process.env.PLANNING_PYTHON || 'python3', args: [path.join(here, '../planning-joppa/mcp.py'),
+    const reader = {command: 'bun', args: ['run', '--cwd', path.resolve(here, '..'), 'mcp',
       '--url', config.url, '--workspace', config.workspace,
       ...(config.mcp_command ? ['--mcp-command', JSON.stringify(config.mcp_command)] : ['--token-file', config.token_file])]};
     // TOML inline tables use equals; JSON string and array scalars remain valid.

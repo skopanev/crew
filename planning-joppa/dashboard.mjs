@@ -18,6 +18,7 @@ import {avgPace} from '../lane-launcher/avg-pace.mjs';
 import {dashboardHeader, reasonCounts} from '../lane-launcher/dashboard-header.mjs';
 import {queueDiagnostics} from '../lane-launcher/queue-diagnostics.mjs';
 import {api} from '../lane-launcher/joppa.mjs';
+import {closeJoppaClients} from '../lane-launcher/joppa-api.mjs';
 export {plannerRows, titleCell} from './run-rows.mjs';
 export {nextConfiguredItem} from './queue.mjs';
 
@@ -40,7 +41,7 @@ export async function main(argv) {
     console.log(`Stopping ${stopDetachedRun(root, owner, stopRun)}`);
     return;
   }
-  // launch.py compares the bytes it parses with this digest before it claims or starts Medulla.
+  // The launcher checks these exact config bytes before it claims inputs or starts Medulla.
   const handoff = () => ({...process.env, PLANNING_JOPPA_HANDOFF_DIGEST: digest});
   const args = [path.join(here, 'run.sh'), '--config', configFile, ...(ac ? ['--ac-id', ac] : []),
     ...(item ? ['--item-id', item] : []), ...(dryRun ? ['--dry-run'] : [])];
@@ -234,6 +235,7 @@ export async function main(argv) {
       process.off('SIGTERM', terminate);
       lock?.();
       screen?.close();
+      closeJoppaClients();
     }
   }
 }

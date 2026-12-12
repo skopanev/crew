@@ -59,6 +59,7 @@ async function packageFixture(t, mode = 'success') {
     let value, rejected = false;
     if (batch.unavailable && args.address?.includes(',')) { res.writeHead(503).end(); return; }
     if (name === 'joppa_tree') value = {schema: structuredClone(schema)};
+    else if (name === 'joppa_help') value = {operation: 'save_object'};
     // A read of 2 to 25 addresses gives items in request order. One unknown address or a reply
     // over the size cap refuses the whole call, as the live server does.
     else if (name === 'joppa_objects' && args.address?.includes(',')) {

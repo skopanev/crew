@@ -46,6 +46,7 @@ export async function plannerFixture(t, values = {}, passSeconds = 0, pass = rec
   const configFile = path.join(f.root, 'planner.json');
   const workflow = path.join(f.root, 'workflow.yaml'); fs.writeFileSync(workflow, 'nodes: {}\n');
   const config = {workflow, selection: {kind: 'ac'}, urgent_tag: 'urgent', mcp_command: f.mcpCommand, FAILED_TASK_STAGE: 'review', workspace: 'fixture', url: f.run.config.joppa.url, token_file: path.join(f.root, 'token'),
+    publication: {file: 'operations.json', allowed_operations: [], create_kinds: [], update_kinds: []},
     runs_folder: path.join(f.root, 'planning-runs'), interval_seconds: 1, ...values};
   // Replace the file in one step: a reader never sees a partly written config.
   const write = value => {

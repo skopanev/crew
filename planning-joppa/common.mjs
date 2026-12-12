@@ -48,6 +48,9 @@ export function digestJson(value) {
     return '{' + Object.keys(value).sort(compareKeys).map(key => digestJson(key) + ': ' + digestJson(value[key])).join(', ') + '}';
   }
   require(value !== undefined && (typeof value !== 'number' || Number.isFinite(value)), 'digest needs a JSON value');
+  if (typeof value === 'number' && !Number.isInteger(value) && Math.abs(value) < 0.0001) {
+    return value.toExponential().replace(/e([+-])(\d)$/, 'e$10$2');
+  }
   return JSON.stringify(value).replace(/[\u007f-\uffff]/g, character =>
     '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'));
 }
@@ -71,14 +74,21 @@ export function run(argv, timeout = 45, options = {}) {
 }
 
 export function resolvePath(filename) {
-  const absolute = path.resolve(filename);
-  try { return fs.realpathSync(absolute); }
-  catch (error) {
-    if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error;
+  function resolve(absolute, links = 0) {
+    try { return fs.realpathSync(absolute); }
+    catch (error) { if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error; }
+    let stat;
+    try { stat = fs.lstatSync(absolute, {throwIfNoEntry: false}); }
+    catch (error) { if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error; }
     const parent = path.dirname(absolute);
+    if (stat?.isSymbolicLink()) {
+      require(links < 40, `symbolic link cycle: ${filename}`);
+      return resolve(path.resolve(parent, fs.readlinkSync(absolute)), links + 1);
+    }
     require(parent !== absolute, `cannot resolve path: ${filename}`);
-    return path.join(resolvePath(parent), path.basename(absolute));
+    return path.join(resolve(parent, links), path.basename(absolute));
   }
+  return resolve(path.resolve(filename));
 }
 
 export function inside(root, relative) {

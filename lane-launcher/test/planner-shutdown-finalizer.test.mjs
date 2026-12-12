@@ -5,12 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import {main} from '../../planning-joppa/dashboard.mjs';
 import {PlannerRuns} from '../../planning-joppa/planner-runs.mjs';
+import {lock} from '../../planning-joppa/run-files.mjs';
 
-test('a rejected stop cleans the real dashboard and retains its unconfirmed lock', async () => {
+test('a rejected stop after the last worker ends cleans the dashboard and releases its OS lock', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'planner-finalizer-'));
   const workflow = path.join(root, 'workflow.yaml'); fs.writeFileSync(workflow, 'nodes: {}\n');
   const config = path.join(root, 'config.json');
   fs.writeFileSync(config, JSON.stringify({workflow, selection: {kind: 'ac'}, workspace: 'fixture', runs_folder: root,
+    publication: {file: 'operations.json', allowed_operations: [], create_kinds: [], update_kinds: []},
     mcp_command: ['unused-fixture'], concurrency: 1, interval_seconds: 60}));
   const failure = Object.assign(new Error('kill EPERM'), {code: 'EPERM'});
   const size = Object.getOwnPropertyDescriptor(PlannerRuns.prototype, 'size');
@@ -35,7 +37,7 @@ test('a rejected stop cleans the real dashboard and retains its unconfirmed lock
     await assert.rejects(main([config]), error => error === failure);
     assert.equal(intervals.size, 0, 'The dashboard ticker must stop even when termination rejects');
     for (const signal of ['SIGINT', 'SIGTERM']) assert.deepEqual(process.listeners(signal), originalHandlers[signal]);
-    assert.equal(fs.readFileSync(path.join(root, 'dispatch.lock'), 'utf8'), String(process.pid));
+    (await lock(root))();
   } finally {
     for (const timer of intervals) clear(timer);
     globalThis.setInterval = set;

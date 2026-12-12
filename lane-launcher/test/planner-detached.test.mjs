@@ -27,8 +27,11 @@ fs.writeFileSync(path.join(folder,'artifacts/input.json'),JSON.stringify({worksp
 console.log(folder);
 fs.appendFileSync(process.env.TEST_PASSES,JSON.stringify({address,folder,version:config.vars.VERSION,pid:process.pid})+'\\n');
 const finish=()=>{
+  const {spawnSync}=require('node:child_process');
+  const released=spawnSync(process.execPath,['run','--cwd',process.env.CREW_ENGINE_ROOT,'flow:claim','release',process.env.CREW_CONFIG_SNAPSHOT,path.dirname(path.dirname(process.env.PLANNING_JOPPA_CLAIM))],{stdio:'inherit'});
+  if(released.status!==0)process.exit(2);
   const version=JSON.parse(fs.readFileSync(configFile)).vars.VERSION;
-  fs.writeFileSync(path.join(folder,'artifacts/result.json'),JSON.stringify({status:'published',selected_revision:3,version}));
+  fs.writeFileSync(path.join(folder,'artifacts/result.json'),JSON.stringify({status:'published',selected_revision:5,version}));
   process.exit(0);
 };
 process.on('SIGTERM',finish);
@@ -53,14 +56,15 @@ test('detached passes survive dispatcher restart, keep capacity, and reload conf
   const before = f.runs()[0];
   assert.equal(before.active, true);
   assert.equal(before.input, 0, 'The launch record retains the selected profile before prepare');
-  const row = plannerRows(f.config.runs_folder).find(row => row.active);
+  const current = () => f.runs().map(run => ({folder: run.folder, pid: run.pid, ended: !run.active}));
+  const row = plannerRows(f.config.runs_folder, current()).find(row => row.active);
   assert.equal(row.ac, 'ac:a1');
-  assert.equal(plannerRows(f.config.runs_folder).filter(row => row.active).length, 1,
+  assert.equal(plannerRows(f.config.runs_folder, current()).filter(row => row.active).length, 1,
     'The worker and its Medulla run occupy one slot');
   assert.equal(await first.stop(), 130);
   assert.equal(alive(before.pid), true);
   const second = f.start();
-  await second.until(output => /1 running · concurrency 1/.test(output));
+  await second.until(output => /1\/1 running/.test(output));
   await pause(1100);
   assert.equal(f.passes().length, 1, 'The existing pass occupies the only slot after restart');
   f.write({...f.config, concurrency: 2, vars: {VERSION: 'second'}});
@@ -114,6 +118,8 @@ test('Ctrl+C detaches a waiting --once dashboard without stopping its pass', asy
 test('a saved nonzero profile keeps its old context after detached config reload', async t => {
   const inputs = [{selection: {kind: 'ac', data: {stage: 'absent'}}}, {selection: {kind: 'ac'}}];
   const f = await fixture(t, {inputs}), run = f.start();
+  f.objects.set('req:r2', {...structuredClone(f.objects.get('req:r')), address: 'req:r2'});
+  f.objects.get('ac:a2').document.parent = 'req:r2';
   try {
     await run.until(() => f.passes().length === 1);
     await run.until(() => f.runs().some(row => row.active && row.medullaRun));

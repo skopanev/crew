@@ -6,6 +6,7 @@ import os from 'node:os';
 import {plannerConfig} from '../../planning-joppa/planner-config.mjs';
 import {plannerRows} from '../../planning-joppa/run-rows.mjs';
 import {PlannerRuns} from '../../planning-joppa/planner-runs.mjs';
+import {lock} from '../../planning-joppa/run-files.mjs';
 import {pause, planner, plannerFixture, watch} from '../test-support/config-reload.fixture.mjs';
 
 async function fixture(t, values = {}) {
@@ -27,7 +28,10 @@ console.log(folder);
 console.log('stdout '+address); console.error('stderr '+address);
 fs.appendFileSync(process.env.TEST_PASSES,JSON.stringify({address,pid:process.pid,folder,time:Date.now()})+'\\n');
 const finish=()=>{const code=process.env.TEST_FAIL===address?2:0;
-  fs.writeFileSync(path.join(folder,'artifacts/result.json'),JSON.stringify({status:code?'blocked':'published',selected_revision:4}));
+  const {spawnSync}=require('node:child_process');
+  const released=spawnSync(process.execPath,['run','--cwd',process.env.CREW_ENGINE_ROOT,'flow:claim','release',process.env.CREW_CONFIG_SNAPSHOT,path.dirname(path.dirname(process.env.PLANNING_JOPPA_CLAIM))],{stdio:'inherit'});
+  if(released.status!==0)process.exit(2);
+  fs.writeFileSync(path.join(folder,'artifacts/result.json'),JSON.stringify({status:code?'blocked':'published',selected_revision:5}));
   console.log('end '+address); process.exit(code);};
 if(process.env.TEST_AUTO_RELEASE) setTimeout(finish,100);
 else setInterval(()=>{if(fs.existsSync(path.join(process.env.TEST_RELEASE,address)))finish();},30);
@@ -62,7 +66,7 @@ test('three independent passes keep their slots and logs across claim revision c
   assert.deepEqual(f.starts().map(row => row.address).sort(), ['ac:a1', 'ac:a2', 'ac:a3']);
   assert.equal(new Set(f.starts().map(row => row.pid)).size, 3);
   assert.equal(new Set(f.starts().map(row => row.folder)).size, 3);
-  assert.match(run.output(), /3 running · concurrency 3/);
+  assert.match(run.output(), /3\/3 running/);
   for (const {address} of f.starts()) f.objects.get(address).current_revision = 4;
   await pause(150);
   assert.equal(f.starts().length, 3, 'The fourth item waits for capacity');
@@ -72,12 +76,11 @@ test('three independent passes keep their slots and logs across claim revision c
   assert.match(run.output(), /Planning exited 2/);
   assert.equal(f.starts().filter(row => row.address === 'ac:a1').length, 1, 'A claim revision cannot duplicate an active AC');
   assert.equal(f.starts().filter(row => row.address === 'ac:a3').length, 1);
-  const first = f.starts().find(row => row.address === 'ac:a1'), third = f.starts().find(row => row.address === 'ac:a3');
-  const rows = plannerRows(f.config.runs_folder, [
-    {folder: first.folder, ended: false}, {folder: third.folder, ended: false}]);
+  const rows = plannerRows(f.config.runs_folder, f.starts().filter(row => row.address !== 'ac:a2')
+    .map(({folder, pid}) => ({folder, pid, ended: false})));
   assert.equal(rows.filter(row => row.active).length, 3);
-  assert.equal(await run.stop(), 130);
-  assert.equal(fs.existsSync(path.join(f.config.runs_folder, 'dispatch.lock')), false);
+  assert.equal(await run.stop(), 130, run.output());
+  (await lock(f.config.runs_folder))();
   for (const {address, pid, folder} of f.starts()) {
     assert.throws(() => process.kill(pid, 0), {code: 'ESRCH'});
     const log = fs.readFileSync(path.join(folder, 'output.log'), 'utf8');
@@ -104,9 +107,9 @@ test('a second automatic dashboard cannot bypass the shared dispatcher lock', as
   const second = f.start();
   const code = await new Promise(resolve => second.child.once('close', resolve));
   assert.equal(code, 2);
-  assert.match(second.output(), /Another dispatcher holds/);
+  assert.match(second.output(), /Dispatcher OS lock unavailable/);
   assert.equal(f.starts().length, 2);
-  assert.equal(await first.stop(), 130);
+  assert.equal(await first.stop(), 130, first.output());
 });
 
 test('repeat flows keep their polling interval after a slot becomes free', async t => {
@@ -116,7 +119,7 @@ test('repeat flows keep their polling interval after a slot becomes free', async
   const run = f.start();
   await run.until(() => f.starts().length >= 2, 4000);
   assert.ok(f.starts()[1].time - f.starts()[0].time >= 1000, 'repeat does not create a completion loop');
-  assert.equal(await run.stop(), 130);
+  assert.equal(await run.stop(), 130, run.output());
 });
 
 // crew m_de7f065d: a config edit must not stop new passes until all active passes end. Each configured inline pass
@@ -125,18 +128,23 @@ test('a changed config applies to the next pass while active passes keep their c
   const f = await fixture(t, {interval_seconds: 1});
   const snapshots = () => {
     const folder = path.join(f.config.runs_folder, '.config-snapshots');
-    return fs.existsSync(folder) ? fs.readdirSync(folder).map(name => JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8')).concurrency).sort() : [];
+    return fs.existsSync(folder) ? fs.readdirSync(folder).flatMap(name => {
+      const file = path.join(folder, name, 'config.json');
+      return fs.existsSync(file) ? [JSON.parse(fs.readFileSync(file, 'utf8')).concurrency] : [];
+    }).sort() : [];
   };
   const run = f.start();
   try {
     await run.until(() => f.starts().length === 2);
     assert.deepEqual(snapshots(), [3, 3]);
-    f.objects.set('ac:a3', {...structuredClone(f.objects.get('ac:a1')), address: 'ac:a3'});
+    const fresh = {...structuredClone(f.objects.get('ac:a1')), address: 'ac:a3'};
+    delete fresh.document.data.assignee;
+    f.objects.set('ac:a3', fresh);
     f.write({...f.config, concurrency: 4});
     await run.until(() => f.starts().length === 3);
     assert.equal(f.starts()[2].address, 'ac:a3', 'The new config selects while the old passes run');
     assert.deepEqual(snapshots(), [3, 3, 4], 'The old passes keep their config, the new pass has the edited one');
-    assert.match(run.output(), /concurrency 4/);
+    assert.match(run.output(), /3\/4 running/);
     assert.doesNotMatch(run.output(), /waiting for active passes/);
     f.release('ac:a1');
     await run.until(() => snapshots().length === 2);
@@ -146,7 +154,7 @@ test('a changed config applies to the next pass while active passes keep their c
     assert.equal(await closed, 143);
     for (const start of f.starts().slice(1)) assert.throws(() => process.kill(start.pid, 0), {code: 'ESRCH'});
     assert.deepEqual(snapshots(), []);
-    assert.equal(fs.existsSync(path.join(f.config.runs_folder, 'dispatch.lock')), false);
+    (await lock(f.config.runs_folder))();
   } finally { if (run.child.exitCode === null && run.child.signalCode === null) await run.stop(); }
 });
 
@@ -172,7 +180,7 @@ process.on('SIGTERM',()=>{});
 spawn(process.execPath,['-e',\"process.on('SIGTERM',()=>{});require('node:fs').writeFileSync(process.env.TEST_READY,String(process.pid));setInterval(()=>{},1000)\"],{stdio:'inherit'});
 setInterval(()=>{},1000);`);
   const pool = new PlannerRuns(root, () => {});
-  const run = pool.start('ac:stubborn', ['-c', 'exec "$TEST_NODE" "$TEST_WORKER"'],
+  const run = await pool.start('ac:stubborn', ['-c', 'exec "$TEST_NODE" "$TEST_WORKER"'],
     {...process.env, TEST_NODE: process.execPath, TEST_WORKER: worker, TEST_READY: ready});
   try {
     const deadline = Date.now() + 3000;
@@ -181,7 +189,7 @@ setInterval(()=>{},1000);`);
     const child = Number(fs.readFileSync(ready, 'utf8'));
     await pool.stop('SIGTERM');
     assert.equal(pool.size, 0);
-    assert.throws(() => process.kill(run.child.pid, 0), {code: 'ESRCH'});
+    assert.throws(() => process.kill(run.pid, 0), {code: 'ESRCH'});
     assert.throws(() => process.kill(child, 0), {code: 'ESRCH'});
   } finally { await pool.stop('SIGTERM'); }
 });
@@ -200,7 +208,7 @@ process.once('SIGTERM',()=>setTimeout(()=>{
 },5500));
 setInterval(()=>{},1000);`);
   const pool = new PlannerRuns(root, () => {});
-  const run = pool.start('ac:flow', ['-c', 'exec "$TEST_NODE" "$TEST_WORKER"'],
+  const run = await pool.start('ac:flow', ['-c', 'exec "$TEST_NODE" "$TEST_WORKER"'],
     {...process.env, TEST_NODE: process.execPath, TEST_WORKER: worker, TEST_READY: ready, TEST_RELEASED: released},
     null, true);
   try {

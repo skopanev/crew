@@ -8,6 +8,7 @@ import {spawn, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {createHash, randomUUID} from 'node:crypto';
 import {doneTaskStage} from '../lane-launcher/joppa-nodes.mjs';
+import {recordHistory} from '../planning-joppa/run-history.mjs';
 import {taskTests} from './task-tests.mjs';
 import {settings as landerSettings} from './settings.mjs';
 import {read, write, require, git, ancestor, remoteHead, targetHead, create, pin, candidate,
@@ -20,10 +21,7 @@ const config = () => read(process.env.PLANNING_JOPPA_CONFIG);
 const settings = () => landerSettings(root);
 const repository = state => config().repositories.find(repo => repo.id === state.repository);
 function saveHistory(finished = false) {
-  const result = spawnSync(process.env.PLANNING_PYTHON || 'python3', [path.join(tooling, 'planning-joppa/run_history.py'),
-    '--config', process.env.PLANNING_JOPPA_CONFIG, '--run', process.env.MEDULLA_RUN_DIR,
-    ...(finished ? ['--finished'] : [])], {stdio: 'inherit', timeout: 10000});
-  require(result.status === 0, 'Lander history was not saved; cleanup refused');
+  recordHistory(config(), process.env.MEDULLA_RUN_DIR, {finished});
 }
 function output(state, landed = []) {
   const {value, assignment, items, failedData, budget} = settings(), operations = [];
@@ -127,7 +125,7 @@ function proof(checked) {
     candidate_sha256: sha(checked.receipt), baseline: checked.baseline, baseline_sha256: sha(checked.baseline)});
 }
 function verifiedInputs() {
-  const result = spawnSync(process.env.PLANNING_PYTHON || 'python3', [process.env.CREW_FLOW_STAGES, 'verify'], {stdio: 'inherit'});
+  const result = spawnSync('bun', ['run', '--cwd', tooling, 'flow', 'verify'], {stdio: 'inherit'});
   require(result.status === 0, 'Claimed inputs changed before target publication');
 }
 function push() {
@@ -191,7 +189,7 @@ function main(command) {
     saveHistory(true);
     const resultFile = path.join(root, 'result.json');
     const released = fs.existsSync(resultFile) && read(resultFile).claim_released === true;
-    if (state.checked?.retainCheckout && released) {
+    if (state?.checked?.retainCheckout && released) {
       try {
         if (checkoutRemovable(state, config())) state.checked = {...state.checked, retainCheckout: false};
       } catch (error) { console.error('Lander checkout retained: ' + error.message); }
@@ -212,6 +210,7 @@ function main(command) {
         } finally { fs.closeSync(log); }
       }
     } catch (error) { console.error('afterLanded: ' + error.message); }
+    signal('CLEANED', 'Cleanup finished. The recorded work result is unchanged.');
   }
   else throw new Error('Unknown Lander stage: ' + command);
 }

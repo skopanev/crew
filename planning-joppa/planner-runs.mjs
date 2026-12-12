@@ -59,9 +59,13 @@ function inlineConfigSnapshot(root, args, env) {
 }
 
 const signalGroup = (run, signal) => {
-  if (!run.child?.pid) return false;
-  try { process.kill(-run.child.pid, signal); return true; }
-  catch (error) { if (error.code !== 'ESRCH') throw error; return false; }
+  if (!Number.isInteger(run.pid) || run.pid <= 0) return false;
+  try { process.kill(-run.pid, signal); return true; }
+  catch (error) {
+    if (signal === 0 && error.code === 'EPERM') return true;
+    if (error.code !== 'ESRCH') throw error;
+    return false;
+  }
 };
 
 export class PlannerRuns {
@@ -71,9 +75,9 @@ export class PlannerRuns {
     this.active = new Map();
     this.completed = [];
   }
-  get size() { return [...this.active.values()].filter(run => alive(run.child?.pid)).length; }
+  get size() { return [...this.active.values()].filter(run => alive(run.pid)).length; }
   get current() { return [...this.completed, ...this.active.values()]
-    .filter(run => run.current).map(run => ({...run.current, pid: run.child?.pid})); }
+    .filter(run => run.current).map(run => ({...run.current, pid: run.pid})); }
   async start(address, args, env, attemptKey = null, configured = false, metadata = {}) {
     if (this.stopping) throw new Error('Planner is stopping');
     const input = Number(env.PLANNING_JOPPA_INPUT ?? 0);
@@ -124,6 +128,8 @@ export class PlannerRuns {
         if (this.stopping) throw new Error('Planner stopped before worker startup');
       }
       run.child = spawn('sh', args, {stdio: ['ignore', 'pipe', 'pipe'], detached: true, env});
+      // Bun can replace child.pid after exit. Keep the original process identity for cleanup.
+      run.pid = run.child.pid;
       run.child.stdout.on('data', output);
       run.child.stderr.on('data', output);
       run.child.once('error', error => {
@@ -150,9 +156,9 @@ export class PlannerRuns {
   stop(signal) {
     return this.stopping ??= Promise.all([...this.active.values()].map(async run => {
       let sent = false;
-      if (run.configured && run.child?.pid) {
+      if (run.configured && Number.isInteger(run.pid) && run.pid > 0) {
         // The flow launcher stops Medulla before it releases its claim.
-        try { process.kill(run.child.pid, signal); sent = true; }
+        try { process.kill(run.pid, signal); sent = true; }
         catch (error) { if (error.code !== 'ESRCH') throw error; }
       } else sent = signalGroup(run, signal);
       if (sent) {

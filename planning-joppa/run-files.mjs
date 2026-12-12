@@ -18,7 +18,7 @@ export function tail(file) {
   } finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 
-// The helper releases its OS lock when this process closes the input pipe or dies.
+// The kernel releases this process's lock when it stops.
 export async function lock(stateDir, name = 'dispatch.lock') {
   fs.mkdirSync(stateDir, {recursive: true});
   return acquireFileLock(path.join(stateDir, name));
