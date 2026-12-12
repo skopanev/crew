@@ -1,4 +1,4 @@
-"""Gate-bound JUnit reports: real gates.py runs on a Git fixture."""
+"""Gate-bound JUnit reports: real gates.mjs runs on a Git fixture."""
 
 import hashlib
 import json
@@ -6,14 +6,10 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
-import sys
 import tempfile
 import unittest
-from unittest import mock
 
 LANE = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(LANE / "bin"))
-import test_report  # noqa: E402
 CONFIG = {"path": "junit/report.xml", "format": "junit", "identity": "{file} > {name}"}
 REPORT = """<testsuites><testsuite name="unit" file="tests/b.test.ts">
 <testcase name="adds" file="tests/a.test.ts" time="0.25"/>
@@ -48,7 +44,7 @@ class TestReportTests(unittest.TestCase):
     def gate(self, command):
         """Run one gate command; the report never changes the gate verdict."""
         self.env["gate_commands"] = json.dumps([command])
-        result = subprocess.run([sys.executable, str(LANE / "bin/gates.py"), "run"], cwd=self.repo,
+        result = subprocess.run(["bun", "run", str(LANE / "bin/gates.mjs"), "run"], cwd=self.repo,
                                 env=self.env, capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         pointer = json.loads((self.root / "run/artifacts/gates/current.json").read_text())
@@ -135,8 +131,19 @@ class TestReportTests(unittest.TestCase):
         directory.mkdir()
         (directory / "junit").mkdir()
         (directory / "junit/report.xml").write_text(REPORT)
-        with mock.patch.object(test_report.ElementTree, "parse", side_effect=AssertionError("reopened")):
-            entry = test_report.collect(CONFIG, directory, 0)
+        script = """
+        import fs from 'node:fs';
+        const {collect} = await import(process.argv[1]);
+        const read = fs.readFileSync;
+        let reads = 0;
+        fs.readFileSync = (...args) => {
+          if (++reads > 1) throw new Error('reopened');
+          return read(...args);
+        };
+        console.log(JSON.stringify(collect(JSON.parse(process.argv[2]), process.argv[3], 0)));
+        """
+        entry = json.loads(subprocess.check_output(["bun", "-e", script, LANE / "bin/test-report.mjs",
+                                                    json.dumps(CONFIG), directory], timeout=10))
         self.assertNotIn("error", entry)
         self.assertEqual(entry["sha256"], hashlib.sha256(REPORT.encode()).hexdigest())
         self.assertEqual(len(entry["results"]), 4)

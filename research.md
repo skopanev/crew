@@ -334,7 +334,7 @@ to adopt Temporal.
 | Observation | Implication |
 | --- | --- |
 | [workflow.yaml](lane/workflow.yaml) has a 24-hour run timeout and a two-hour implementation-node timeout. Review rejection counting restarts after `git_fix`. | These are not a measured policy for minimal Tasks or a single total correction budget. |
-| [run.sh](lane/run.sh) validates the ticket's module, while [gates.py](lane/bin/gates.py) records its name without enforcing changed-file ownership. | Built-in checks do not mechanically enforce the module boundary. Repository-supplied gates may add checks, but that must be verified per project. |
+| [run.sh](lane/run.sh) validates the ticket's module, while [gates.mjs](lane/bin/gates.mjs) records its name without enforcing changed-file ownership. | Built-in checks do not mechanically enforce the module boundary. Repository-supplied gates may add checks, but that must be verified per project. |
 | Scout/QA contract loading can continue after failure; the coder's SessionStart hook treats a missing baseline as fatal. | knowledge records's mandatory status is inconsistent between stages and harnesses. |
 | At research time the dispatcher and lane used NTK HTTP and ticket-level landing. Update: Crew now uses Joppa only; NTK support was removed. | At research time Joppa Requirement planning, Task scheduling, increment assembly, and final reporting were not implemented by that path. |
 | Failure handling preserves useful artifacts, but the documented next operator action is manual; `to_test` ends the ticket path. | The complete Requirement delivery and recovery loop remains open. |

@@ -378,7 +378,7 @@ const verifyPush = (f, checked) => {
   fs.writeFileSync(path.join(checked.attempt, 'artifacts/gates/no-new-red.json'), JSON.stringify({candidate: checked.receipt,
     candidate_sha256: sha(checked.receipt), baseline: checked.baseline, baseline_sha256: sha(checked.baseline)}));
   git(f.state.checkout, 'reset', '--hard', checked.commit);
-  return spawnSync('python3', [path.join(tooling, 'lane/bin/gates.py'), 'verify'],
+  return spawnSync('bun', ['run', path.join(tooling, 'lane/bin/gates.mjs'), 'verify'],
     {cwd: f.state.checkout, env: environment(f.state, f.repo, checked.attempt), encoding: 'utf8'});
 };
 test('no-new-red lands a red-target candidate that adds no failure and rejects a new failure or skip', t => {
@@ -404,7 +404,7 @@ test('no-new-red lands a red-target candidate that adds no failure and rejects a
   // A changed report or a stale proof is refused before any push.
   const receipt = JSON.parse(fs.readFileSync(result.checked.receipt, 'utf8'));
   fs.appendFileSync(path.join(path.dirname(result.checked.receipt), 'test-report', receipt.test_report.path), ' ');
-  verified = spawnSync('python3', [path.join(tooling, 'lane/bin/gates.py'), 'verify'],
+  verified = spawnSync('bun', ['run', path.join(tooling, 'lane/bin/gates.mjs'), 'verify'],
     {cwd: f.state.checkout, env: environment(f.state, f.repo, result.checked.attempt), encoding: 'utf8'});
   assert.notEqual(verified.status, 0); assert.match(verified.stderr, /test report does not match/);
   const skip = candidate(f.state, f.repo, f.pins(['one']), f.root);
@@ -425,7 +425,7 @@ test('no-new-red requires a complete green report for a passing exit 0, in run a
   assert.equal(passed.passed, true);
   Object.assign(plain.repo, {noNewRed: {testCommand: plain.repo.gateCommands[0]},
     testReport: {path: 'r.xml', format: 'junit', identity: '{classname}.{name}'}});
-  const verified = spawnSync('python3', [path.join(tooling, 'lane/bin/gates.py'), 'verify'],
+  const verified = spawnSync('bun', ['run', path.join(tooling, 'lane/bin/gates.mjs'), 'verify'],
     {cwd: plain.state.checkout, env: environment(plain.state, plain.repo, passed.attempt), encoding: 'utf8'});
   assert.notEqual(verified.status, 0); assert.match(verified.stderr, /no passing receipt/);
   assert.equal(environment(plain.state, {...plain.repo, noNewRed: undefined}, passed.attempt).NO_NEW_RED, '');

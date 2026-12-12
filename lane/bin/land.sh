@@ -23,7 +23,7 @@ git rev-parse --git-dir >/dev/null 2>&1 || { echo 'lane-push: не репози�
   echo 'lane-push: рабочее дерево грязное — сначала сохрани работу, пуш незакоммиченного не бывает' >&2; exit 2; }
 
 sha="$(git rev-parse HEAD)"
-python3 "$(dirname "${BASH_SOURCE[0]}")/gates.py" verify
+bun run "$(dirname "${BASH_SOURCE[0]}")/gates.mjs" verify
 git_errors="$(mktemp)" || { echo 'lane-push: PUSH_FAILED: cannot capture Git stderr' >&2; exit 5; }
 trap 'rm -f -- "$git_errors" || true' EXIT
 read_target() {
@@ -49,7 +49,7 @@ before="$(read_target)" || {
 echo "lane-push: HEAD=$sha target=$target before=${before:-<ветки нет>}"
 # A no-new-red proof holds only for the exact target that its red baseline checked.
 if [[ "${NO_NEW_RED:-}" == last && ! -e "${MEDULLA_RUN_DIR:-}/artifacts/gates/current.json" ]]; then
-  checked_base="$(python3 "$(dirname "${BASH_SOURCE[0]}")/no_new_red.py" base "$MEDULLA_RUN_DIR/artifacts/gates/no-new-red.json")"
+  checked_base="$(bun run "$(dirname "${BASH_SOURCE[0]}")/no-new-red.mjs" base "$MEDULLA_RUN_DIR/artifacts/gates/no-new-red.json")"
   [[ -n "$before" && "$before" == "$checked_base" ]] || {
     echo "lane-push: target $target is not the checked red baseline $checked_base" >&2; exit 3; }
 fi

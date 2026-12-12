@@ -45,7 +45,7 @@ sys.exit(1 if failed else 0)
     calls: () => fs.readFileSync(count, 'utf8')};
 }
 
-const verify = (f, checked) => spawnSync('python3', [path.join(tooling, 'lane/bin/gates.py'), 'verify'],
+const verify = (f, checked) => spawnSync('bun', ['run', path.join(tooling, 'lane/bin/gates.mjs'), 'verify'],
   {cwd: f.checkout, env: environment(f.state, f.repo, checked.attempt), encoding: 'utf8'});
 
 test('a test-only red batch uses two file samples, skips the baseline and can pass the normal push verifier', t => {

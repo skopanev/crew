@@ -476,7 +476,7 @@ nodes:
       change_base="origin/${target}"
       if [ "${VERIFY_ONLY}" != "true" ] && git diff --cached --quiet "$base" -- 2>/dev/null \
          && [ -z "$(git log --oneline "${change_base}..HEAD" 2>/dev/null)" ]; then
-        if ! verification="$(python3 "${TOOLING_ROOT}/lane/bin/gates.py" existing 2>&1)"; then
+        if ! verification="$(bun run "${TOOLING_ROOT}/lane/bin/gates.mjs" existing 2>&1)"; then
           printf '%s\n' "$verification" >&2
           echo '<signal:NOTHING_DONE>No source changes and no verified Task test files.</signal:NOTHING_DONE>'
           exit 0
@@ -511,16 +511,16 @@ nodes:
       review_base="origin/${target}"
       git diff --binary "${review_base}...HEAD" > "$MEDULLA_RUN_DIR/artifacts/diff.patch"
       export gate_commands="${review_commands:-$gate_commands}"
-      if ! gate_log="$(python3 "${TOOLING_ROOT}/lane/bin/gates.py" run 2>&1)"; then
+      if ! gate_log="$(bun run "${TOOLING_ROOT}/lane/bin/gates.mjs" run 2>&1)"; then
         printf '%s\n' "$gate_log" >&2
         echo "<signal:GATE_FAIL>candidate checks failed: $(printf '%s' "$gate_log" | tail -n 1); see artifacts/gates for logs and receipts</signal:GATE_FAIL>"
         exit 0
       fi
       printf '%s\n' "$gate_log" >&2
       printf '%s\n%s\n' "$tree" "$base" > "$MEDULLA_RUN_DIR/artifacts/reviewed-tree.txt"
-      receipt="$(python3 "${TOOLING_ROOT}/lane/bin/gates.py" verify)"
-      # gates.py run already bound this receipt. Bind the current receipt again; no check runs again.
-      if ! bindings="$(python3 "${TOOLING_ROOT}/lane/bin/gates.py" bindings 2>&1)"; then
+      receipt="$(bun run "${TOOLING_ROOT}/lane/bin/gates.mjs" verify)"
+      # gates.mjs run already bound this receipt. Bind the current receipt again without another check.
+      if ! bindings="$(bun run "${TOOLING_ROOT}/lane/bin/gates.mjs" bindings 2>&1)"; then
         printf '%s\n' "$bindings" >&2
         echo "<signal:GATE_FAIL>test bindings refused: $(printf '%s' "$bindings" | tail -n 1)</signal:GATE_FAIL>"
         exit 0
@@ -752,7 +752,7 @@ nodes:
         echo "<signal:LAND_FAILED>untracked files appeared after review: ${new_files}</signal:LAND_FAILED>"; exit 0; }
       have_tree="$(git write-tree)"
       [ "$have_tree" = "$want_tree" ] || { echo "<signal:LAND_FAILED>сажаем не то, что смотрела панель: $have_tree против $want_tree</signal:LAND_FAILED>"; exit 0; }
-      gate_commands="${review_commands:-$gate_commands}" python3 "${TOOLING_ROOT}/lane/bin/gates.py" verify || {
+      gate_commands="${review_commands:-$gate_commands}" bun run "${TOOLING_ROOT}/lane/bin/gates.mjs" verify || {
         echo "<signal:LAND_FAILED>no passing gates for this candidate</signal:LAND_FAILED>"; exit 0; }
 
       if [ "${VERIFY_ONLY}" = "true" ]; then
@@ -787,13 +787,13 @@ nodes:
 
       if [ "$DELIVERY" = branch ]; then
         export gate_commands="${review_commands:-$gate_commands}"
-        if ! python3 "${TOOLING_ROOT}/lane/bin/gates.py" verify >/dev/null 2>&1; then
-          if ! python3 "${TOOLING_ROOT}/lane/bin/gates.py" run; then
+        if ! bun run "${TOOLING_ROOT}/lane/bin/gates.mjs" verify >/dev/null 2>&1; then
+          if ! bun run "${TOOLING_ROOT}/lane/bin/gates.mjs" run; then
             echo '<signal:GATE_FAIL>Final candidate checks failed; see artifacts/gates for logs and receipts.</signal:GATE_FAIL>'
             exit 0
           fi
         fi
-        python3 "${TOOLING_ROOT}/lane/bin/gates.py" verify || {
+        bun run "${TOOLING_ROOT}/lane/bin/gates.mjs" verify || {
           echo '<signal:LAND_FAILED>Final gate receipt is invalid.</signal:LAND_FAILED>'; exit 0; }
         target="${DELIVERY_BRANCH:-ticket-${ticket_id}}"
         land

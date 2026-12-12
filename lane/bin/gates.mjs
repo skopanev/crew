@@ -62,7 +62,8 @@ async function run(root) {
   fs.mkdirSync(folder);
   const receipt = {schema: 1, ...who, tree, base, candidate_sha: candidate, commands,
     timeout_seconds: Number(timeout), command_timeouts: limits, execution_finished: false,
-    toolchain: {bun: process.versions.bun, platform: [os.type(), os.release(), os.machine()].join('-'),
+    toolchain: {...(process.versions.bun ? {bun: process.versions.bun} : {node: process.versions.node}),
+      platform: [os.type(), os.release(), os.machine()].join('-'),
       git: git('--version'), bash: execFileSync('bash', ['--version'], {encoding: 'utf8'}).split('\n')[0]},
     checks: [], passed: false};
   const source = resume.restore(receipt, folder), state = resume.reportState(folder, source);
@@ -145,7 +146,7 @@ function verify(root) {
   console.log(filename);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (import.meta.main ?? (process.argv[1] && resolvePath(process.argv[1]) === fileURLToPath(import.meta.url))) {
   try {
     const actions = {run, verify, bindings: bindings.bind, existing}, mode = process.argv[2];
     require(process.argv.length === 3 && Object.hasOwn(actions, mode), 'usage: gates run|verify|bindings|existing');

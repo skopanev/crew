@@ -199,7 +199,7 @@ The rerun checks the same Git commit and tree. It must execute every original ex
 Missing, skipped, ambiguous or failing cases refuse recovery. A repeated failure keeps the existing red path.
 At most two samples run per failed file. Every sample must pass before Crew accepts `not_reproduced`.
 The receipt preserves the initial red result, file names, rerun results and hashes of their reports and logs.
-`gates.py verify` validates this proof before `land.sh` can push. Assertions, test timeouts and repository hooks stay unchanged.
+`gates.mjs verify` validates this proof before `land.sh` can push. Assertions, test timeouts and repository hooks stay unchanged.
 Omit `notReproduced` to retain the existing behavior.
 
 ### No new red (opt-in)
@@ -216,11 +216,11 @@ Its runner must write a complete fresh JUnit report to `$CREW_TEST_REPORT_DIR/<p
 Exit 0 means every test passed. Exit 1 means the run completed with test failures only.
 Any other exit, a timeout, a missing, stale or ambiguous report, or a report that disagrees with the exit refuses.
 
-`lane/bin/no_new_red.py` compares the candidate receipt with the red baseline receipt of the same target tree:
+`lane/bin/no-new-red.mjs` compares the candidate receipt with the red baseline receipt of the same target tree:
 the same commands, report settings and scope; every test executed on the baseline is executed on the candidate;
 no new skipped test; the candidate failures are a subset of the baseline failures.
 The batch, the separate branch checks, the combinations and a target rebuild use the same comparison.
-Before the push, `gates.py verify` compares both receipts again from a digest-bound proof,
+Before the push, `gates.mjs verify` compares both receipts again from a digest-bound proof,
 and `land.sh` refuses unless the target still equals the baseline target. Tests do not run again for the proof.
 Lander records nothing as an accepted test result. Without `noNewRed`, a red baseline stays `BASELINE_RED`.
 Lander can select focused tests from the failed test records of a full gate.

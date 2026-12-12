@@ -1,26 +1,40 @@
 """Strict retry proofs from real processes and immutable Git fixtures."""
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
-import test_report
-import test_retry
-
+BIN = Path(__file__).resolve().parents[1] / "bin"
+RETRY = """
+const retry = await import(process.argv[1]);
+const controller = new AbortController();
+process.once('SIGTERM', () => controller.abort(new Error('interrupted')));
+const receipt = JSON.parse(await Bun.stdin.text());
+const before = JSON.stringify(receipt);
+try {
+  const value = await retry[process.argv[2]](process.argv[3], receipt, controller.signal);
+  if (before !== JSON.stringify(receipt)) throw new Error('receipt mutated');
+  console.log(JSON.stringify(value));
+} catch (error) {
+  if (error === controller.signal.reason && error.confirmed) console.log('null');
+  else { console.error(error.message); process.exitCode = 1; }
+}
+"""
 SETTINGS = {"path": "junit/report.xml", "format": "junit", "identity": "{file} > {name}"}
 RUNNER = '''import os, pathlib, subprocess, sys, time
 from xml.sax.saxutils import quoteattr
 file = sys.argv[-1]
 mode = os.environ.get("RETRY_MODE", "pass")
-if mode == "sleep": time.sleep(120)
+if mode == "sleep":
+ pathlib.Path(os.environ["RETRY_COUNTER"]).write_text(str(os.getpid()))
+ time.sleep(120)
 counter = pathlib.Path(os.environ["RETRY_COUNTER"])
 n = int(counter.read_text()) + 1 if counter.exists() else 1
 counter.write_text(str(n))
@@ -69,7 +83,7 @@ class RetryTests(unittest.TestCase):
         self.folder = self.root / "run/artifacts/gates/full"
         self.folder.mkdir(parents=True)
         self.path = self.folder / "receipt.json"
-        state = test_report.begin(self.folder)
+        os.environ["CREW_TEST_REPORT_DIR"] = str(self.folder / "test-report")
         started = time.time()
         log = self.folder / "1.log"
         with log.open("wb") as output:
@@ -81,20 +95,36 @@ class RetryTests(unittest.TestCase):
                         "commands": ["initial full"], "timeout_seconds": 10, "passed": False, "unchanged": True,
                         "checks": [{"command": "initial full", "exit_code": result.returncode,
                                     "timed_out": False, "stdout_matches": True, "started_at": started,
-                                    "log": str(log), "sha256": test_retry.hashed(log)}],
-                        "test_report": test_report.finish(state, started)}
+                                    "log": str(log), "sha256": hashlib.sha256(log.read_bytes()).hexdigest()}],
+                        "test_report": self.report(started)}
         (self.root / "counter").unlink()
 
     def git(self, *args):
         return subprocess.check_output(["git", *args], text=True, stderr=subprocess.PIPE).strip()
 
+    def report(self, started=0):
+        script = """
+        const report = await import(process.argv[1]);
+        console.log(JSON.stringify(report.collect(report.config(), process.env.CREW_TEST_REPORT_DIR,
+                                                  Number(process.argv[2]))));
+        """
+        return json.loads(subprocess.check_output(["bun", "-e", script, BIN / "test-report.mjs", str(started)],
+                                                  timeout=10))
+
+    def retry(self, action, receipt):
+        result = subprocess.run(["bun", "-e", RETRY, BIN / "test-retry.mjs", action, self.path],
+                                input=json.dumps(receipt), text=True, capture_output=True, timeout=30)
+        if result.returncode:
+            raise ValueError(result.stderr)
+        return json.loads(result.stdout)
+
     def proof(self):
         before = copy.deepcopy(self.receipt)
-        proof = test_retry.run(self.path, self.receipt)
+        proof = self.retry("run", self.receipt)
         self.assertEqual(self.receipt, before)
         self.assertIsNotNone(proof)
         final = {**self.receipt, "passed": True, "not_reproduced": proof}
-        self.assertTrue(test_retry.verify(self.path, final))
+        self.assertTrue(self.retry("verify", final))
         return final
 
     def test_real_subprocess_pass_preserves_initial_red_and_verifies(self):
@@ -117,15 +147,14 @@ class RetryTests(unittest.TestCase):
         data = file.read_text()
         file.write_text(data.replace("</testsuite>", data.split("<testsuite>")[1]
                                     .replace('file="tests/a.py"', 'file="tests/b.py"')))
-        entry["sha256"] = test_retry.hashed(file)
-        entry["results"] = test_report.parse(file.read_bytes(), SETTINGS["identity"])
+        entry.update(self.report())
         os.environ["NOT_REPRODUCED"] = json.dumps({"command": [sys.executable, "runner.py"], "attempts": 2})
         final = self.proof()
         self.assertEqual(final["not_reproduced"]["filenames"], ["tests/a.py", "tests/b.py"])
         self.assertEqual(len(final["not_reproduced"]["reruns"]), 4)
         final["not_reproduced"]["reruns"].pop()
         with self.assertRaises(ValueError):
-            test_retry.verify(self.path, final)
+            self.retry("verify", final)
 
     def test_persistent_or_second_red_never_becomes_green(self):
         for mode in ("red", "second_red"):
@@ -135,50 +164,49 @@ class RetryTests(unittest.TestCase):
                 (self.root / "counter").unlink(missing_ok=True)
                 os.environ["RETRY_MODE"] = mode
                 os.environ["NOT_REPRODUCED"] = json.dumps({"command": [sys.executable, "runner.py"], "attempts": 2})
-                self.assertIsNone(test_retry.run(self.path, self.receipt))
+                self.assertIsNone(self.retry("run", self.receipt))
 
     def test_missing_skipped_and_omitted_previously_passing_identity_refuse(self):
         for mode in ("missing", "skip", "omit"):
             with self.subTest(mode=mode):
                 (self.folder / "initial.json").unlink(missing_ok=True)
                 os.environ["RETRY_MODE"] = mode
-                self.assertIsNone(test_retry.run(self.path, self.receipt))
+                self.assertIsNone(self.retry("run", self.receipt))
 
     def test_original_skips_can_remain_while_every_executed_case_passes(self):
         entry = self.receipt["test_report"]
         file = self.folder / "test-report" / entry["path"]
         file.write_text(file.read_text().replace("</testsuite>",
             '<testcase name="old_skip" file="tests/a.py"><skipped/></testcase></testsuite>'))
-        entry["sha256"] = test_retry.hashed(file)
-        entry["results"] = test_report.parse(file.read_bytes(), SETTINGS["identity"])
+        entry.update(self.report())
         os.environ["RETRY_MODE"] = "old_skip"
         self.proof()
 
     def test_new_skipped_identity_refuses_a_green_process(self):
         os.environ["RETRY_MODE"] = "new_skip"
-        self.assertIsNone(test_retry.run(self.path, self.receipt))
+        self.assertIsNone(self.retry("run", self.receipt))
 
     def test_mutated_log_is_refused(self):
         final = self.proof()
         Path(final["not_reproduced"]["reruns"][0]["log"]).write_text("changed")
         with self.assertRaises(ValueError):
-            test_retry.verify(self.path, final)
+            self.retry("verify", final)
 
     def test_mutated_head_is_refused_even_with_the_same_tree(self):
         final = self.proof()
         self.git("commit", "--allow-empty", "-qm", "new head")
         with self.assertRaises(ValueError):
-            test_retry.verify(self.path, final)
+            self.retry("verify", final)
 
     def test_runner_that_changes_head_cannot_produce_a_proof(self):
         os.environ["RETRY_MODE"] = "head"
-        self.assertIsNone(test_retry.run(self.path, self.receipt))
+        self.assertIsNone(self.retry("run", self.receipt))
 
     def test_changed_xml_or_embedded_results_are_refused(self):
         final = self.proof()
         final["not_reproduced"]["reruns"][0]["test_report"]["results"][0]["outcome"] = "skip"
         with self.assertRaises(ValueError):
-            test_retry.verify(self.path, final)
+            self.retry("verify", final)
 
     def test_malformed_report_objects_raise_value_error(self):
         final = self.proof()
@@ -187,14 +215,14 @@ class RetryTests(unittest.TestCase):
                 changed = copy.deepcopy(final)
                 changed["not_reproduced"]["reruns"][0]["test_report"] = invalid
                 with self.assertRaises(ValueError):
-                    test_retry.verify(self.path, changed)
+                    self.retry("verify", changed)
 
     def test_missing_proof_is_false_and_changed_policy_refuses(self):
-        self.assertFalse(test_retry.verify(self.path, self.receipt))
+        self.assertFalse(self.retry("verify", self.receipt))
         final = self.proof()
         os.environ["NOT_REPRODUCED"] = json.dumps({"command": ["different"], "attempts": 1})
         with self.assertRaises(ValueError):
-            test_retry.verify(self.path, final)
+            self.retry("verify", final)
 
     def test_duplicate_sample_and_escaping_log_are_refused(self):
         os.environ["NOT_REPRODUCED"] = json.dumps({"command": [sys.executable, "runner.py"], "attempts": 2})
@@ -203,37 +231,36 @@ class RetryTests(unittest.TestCase):
         proof["reruns"][1] = copy.deepcopy(proof["reruns"][0])
         proof["reruns"][1]["attempt"] = 2
         with self.assertRaises(ValueError):
-            test_retry.verify(self.path, final)
+            self.retry("verify", final)
         proof["reruns"][0]["log"] = str(self.root / "outside.log")
         with self.assertRaises(ValueError):
-            test_retry.verify(self.path, final)
+            self.retry("verify", final)
 
     def test_non_test_failure_refuses_before_any_sample(self):
         self.receipt["checks"][0]["exit_code"] = 2
-        self.assertIsNone(test_retry.run(self.path, self.receipt))
+        self.assertIsNone(self.retry("run", self.receipt))
         self.assertFalse((self.root / "counter").exists())
 
     def test_directory_is_not_a_tracked_file(self):
         entry = self.receipt["test_report"]
         file = self.folder / "test-report" / entry["path"]
         file.write_text(file.read_text().replace('file="tests/a.py"', 'file="tests"'))
-        entry["sha256"] = test_retry.hashed(file)
-        entry["results"] = test_report.parse(file.read_bytes(), SETTINGS["identity"])
-        self.assertIsNone(test_retry.run(self.path, self.receipt))
+        entry.update(self.report())
+        self.assertIsNone(self.retry("run", self.receipt))
 
     def test_stop_reaps_the_active_subprocess_group(self):
         os.environ["RETRY_MODE"] = "sleep"
-        result = []
-        worker = threading.Thread(target=lambda: result.append(test_retry.run(self.path, self.receipt)))
-        worker.start()
-        try:
+        pid_file = self.root / "counter"
+        with subprocess.Popen(["bun", "-e", RETRY, BIN / "test-retry.mjs", "run", self.path],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True) as worker:
+            worker.stdin.write(json.dumps(self.receipt))
+            worker.stdin.close()
             deadline = time.monotonic() + 5
-            while test_retry._active is None and time.monotonic() < deadline:
+            while not pid_file.exists() and time.monotonic() < deadline:
                 time.sleep(0.01)
-            self.assertIsNotNone(test_retry._active)
-            self.assertTrue(test_retry.stop())
-        finally:
-            worker.join(15)
-        self.assertFalse(worker.is_alive())
-        self.assertEqual(result, [None])
-        self.assertTrue(test_retry.stop())
+            worker.terminate()
+            self.assertEqual(worker.wait(timeout=15), 0, worker.stderr.read())
+            self.assertIsNone(json.loads(worker.stdout.read()))
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(pid_file.read_text()), 0)

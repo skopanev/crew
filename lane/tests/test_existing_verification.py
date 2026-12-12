@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -35,7 +34,7 @@ class ExistingVerificationTests(unittest.TestCase):
 
     def existing(self, tests, success=True):
         (self.artifacts / "ticket.json").write_text(json.dumps({"acceptanceTests": tests}))
-        result = subprocess.run([sys.executable, str(LANE / "bin/gates.py"), "existing"],
+        result = subprocess.run(["bun", "run", str(LANE / "bin/gates.mjs"), "existing"],
                                 cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=10)
         if success:
             self.assertEqual(result.returncode, 0, result.stderr)

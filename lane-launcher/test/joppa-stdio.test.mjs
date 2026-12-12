@@ -208,7 +208,7 @@ test('normal landing rechecks native MCP dependencies before pushing', t => {
   fs.writeFileSync(path.join(repo, 'code'), 'candidate\n');
   git(['add', '.']); git(['commit', '-qm', 'candidate']);
   const lane = fileURLToPath(new URL('../../lane/', import.meta.url));
-  run('python3', [path.join(lane, 'bin/gates.py'), 'run']);
+  run('bun', ['run', path.join(lane, 'bin/gates.mjs'), 'run']);
   link.status.satisfied = false;
   fs.writeFileSync(stateFile, JSON.stringify(state));
   const refused = spawnSync('bash', [path.join(lane, 'bin/land.sh'), 'develop'],

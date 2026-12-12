@@ -417,8 +417,8 @@ Identical rows are removed. The bound pairs must equal the union of `data.accept
 - Before the claim, each `data.acceptance_checks` row must name the Task parent or a covered criterion, and one of the
   Task checks. Otherwise Dolber claims nothing: `BINDING_INVALID`. Completion checks this again.
 - Dolber validates only the explicit `testReport` config. The gate receipt proves that a report exists.
-- Each passing `gates.py run` binds its own receipt before it becomes current, and each run drops an earlier record.
-  This includes the full gates of a landing. `prepare_review` also runs `gates.py bindings` for the current receipt.
+- Each passing `gates.mjs run` binds its own receipt before it becomes current, and each run drops an earlier record.
+  This includes the full gates of a landing. `prepare_review` also runs `gates.mjs bindings` for the current receipt.
   No check runs again. Each name must be in that report with outcome pass. The record
   `artifacts/test-bindings-receipt.json` binds the file SHA-256 to the receipt SHA-256, tree and candidate.
   A refusal returns the work to the coder.

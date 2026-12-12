@@ -172,7 +172,7 @@ function merge(state, heads, repo, reset = true) {
 // Opt-in: on a red target, a candidate passes when its designated test command adds no failure.
 function tolerates(state, baseline, result) {
   if (!baseline.receipt || !result.receipt || result.infrastructure || result.conflict) return false;
-  const value = spawnSync('python3', [path.join(tooling, 'lane/bin/no_new_red.py'), 'compare', baseline.receipt, result.receipt],
+  const value = spawnSync('bun', ['run', path.join(tooling, 'lane/bin/no-new-red.mjs'), 'compare', baseline.receipt, result.receipt],
     {cwd: state.checkout, encoding: 'utf8', timeout: 120000});
   if (value.status !== 0) { result.noNewRed = (value.stderr || 'comparison failed').trim().slice(0, 500); return false; }
   Object.assign(result, {tolerated: JSON.parse(value.stdout).tolerated, baseline: baseline.receipt});

@@ -31,7 +31,7 @@ export function runGate(state, repo, attempt, log, commands, extraEnv = {}) {
     ...extraEnv, LANDER_GATE_METADATA: path.join(attempt, 'gate-metadata.json'), gate_commands: JSON.stringify(commands),
     ...(commands === repo.gateCommands ? {GATE_CHECKPOINT_DIR: state.checkpoint?.proofFolder || '',
       GATE_RESUME_RECEIPT: state.resumeReceipt || '', gate_timeouts: JSON.stringify(repo.gateTimeouts || [])} : {})};
-  const process = spawnSync('python3', [path.join(tooling, 'lane/bin/gates.py'), 'run'],
+  const process = spawnSync('bun', ['run', path.join(tooling, 'lane/bin/gates.mjs'), 'run'],
     {cwd: state.checkout, env, timeout: gateBudget(repo, commands, commands === repo.gateCommands ? state.resumeReceipt : null) + 30000,
       stdio: ['ignore', log, log]});
   const folder = path.join(attempt, 'artifacts/gates');

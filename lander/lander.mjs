@@ -118,7 +118,7 @@ function build() {
   if (state.pending || !state.accepted.length) { output(state); signal('REPORT', state.pending || 'No branch can land.'); }
   else signal('BUILT', 'Combined candidate passed the full configured gates.');
 }
-// gates.py verify compares both receipts again before land.sh pushes.
+// gates.mjs verify compares both receipts again before land.sh pushes.
 function proof(checked) {
   const sha = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
   write(path.join(checked.attempt, 'artifacts/gates/no-new-red.json'), {candidate: checked.receipt,

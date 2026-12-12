@@ -6,7 +6,6 @@ import fcntl
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import threading
 import unittest
@@ -41,7 +40,7 @@ class GateTests(unittest.TestCase):
                                        env=self.env, text=True).strip()
 
     def gate(self, mode, *, succeeds=True):
-        result = subprocess.run([sys.executable, str(LANE / "bin/gates.py"), mode],
+        result = subprocess.run(["bun", "run", str(LANE / "bin/gates.mjs"), mode],
                                 cwd=self.repo, env=self.env, capture_output=True,
                                 text=True, timeout=10)
         if succeeds:

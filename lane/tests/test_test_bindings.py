@@ -1,17 +1,16 @@
-"""gates.py bindings: bind the coder's test names to the reviewed receipt without another check run."""
+"""gates.mjs bindings: bind the coder's test names to the reviewed receipt without another check run."""
 
 import hashlib
 import json
 import os
 from pathlib import Path
-import sys
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
 
 LANE = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(LANE / "bin"))
-import test_bindings  # noqa: E402
+RECORD = "test-bindings-receipt.json"
 
 CONFIG = {"path": "junit/report.xml", "format": "junit", "identity": "{file} > {name}"}
 ONE, TWO = "tests/a.test.ts > one", "tests/a.test.ts > two"
@@ -48,18 +47,28 @@ class BindingTests(unittest.TestCase):
         (self.artifacts / "test-bindings.json").write_text(json.dumps(rows))
 
     def record(self):
-        return json.loads((self.artifacts / test_bindings.RECORD).read_text())
+        return json.loads((self.artifacts / RECORD).read_text())
+
+    def bind(self, *args, error=None, action="bind"):
+        script = """
+        const mod = await import(process.argv[1]);
+        try { mod[process.argv[2]](...process.argv.slice(3)); }
+        catch (error) { console.error(error.message); process.exitCode = 1; }
+        """
+        result = subprocess.run(["bun", "-e", script, LANE / "bin/test-bindings.mjs", action, self.gates, *args],
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 1 if error else 0, result.stderr)
+        if error:
+            self.assertTrue(result.stderr.startswith(error + ":"), result.stderr)
 
     def refused(self, code):
-        with self.assertRaises(test_bindings.Refused) as caught:
-            test_bindings.bind(self.gates)
-        self.assertEqual(caught.exception.code, code)
-        self.assertFalse((self.artifacts / test_bindings.RECORD).exists())
+        self.bind(error=code)
+        self.assertFalse((self.artifacts / RECORD).exists())
 
     def test_bound_rows_are_deduplicated_and_frozen_to_the_receipt(self):
         row = {"task": "work:t1", "ac": "criterion:a", "check": "c", "test": ONE}
         self.bindings([row, row])
-        test_bindings.bind(self.gates)
+        self.bind()
         record = self.record()
         self.assertEqual(record["status"], "bound")
         self.assertEqual(record["rows"], [row])
@@ -93,34 +102,34 @@ class BindingTests(unittest.TestCase):
 
     def test_legacy_verification_and_no_report_runs_do_not_block(self):
         self.ticket({"address": "work:t1"})
-        test_bindings.bind(self.gates)
-        self.assertFalse((self.artifacts / test_bindings.RECORD).exists())
+        self.bind()
+        self.assertFalse((self.artifacts / RECORD).exists())
         self.ticket({"address": "work:t1", "testAcceptance": [{"ac": "criterion:a", "check": "c"}]})
         with mock.patch.dict(os.environ, {"VERIFY_ONLY": "true"}):
-            test_bindings.bind(self.gates)
+            self.bind()
         self.assertEqual(self.record()["status"], "verify_only")
         with mock.patch.dict(os.environ, {"test_report": ""}):
-            test_bindings.bind(self.gates)
+            self.bind()
         self.assertEqual(self.record()["status"], "no_report")
 
     def test_a_new_gate_run_binds_its_own_receipt_and_drops_the_old_record(self):
         row = {"task": "work:t1", "ac": "criterion:a", "check": "c", "test": ONE}
         self.bindings([row])
-        test_bindings.bind(self.gates)
+        self.bind()
         newer = self.gates / "r2" / "receipt.json"
         newer.parent.mkdir()
         newer.write_text(json.dumps({"passed": True, "tree": "d" * 40, "candidate_sha": "e" * 40,
                                      "test_report": {**CONFIG, "results": [{"test": ONE, "outcome": "pass"}]}}))
-        test_bindings.bind(self.gates, newer)
+        self.bind(newer)
         self.assertEqual((self.record()["receipt"], self.record()["tree"]), (str(newer.resolve()), "d" * 40))
-        test_bindings.invalidate(self.gates)
-        self.assertFalse((self.artifacts / test_bindings.RECORD).exists())
+        self.bind(action="invalidate")
+        self.assertFalse((self.artifacts / RECORD).exists())
 
     def test_long_values_and_final_verification_landing(self):
         self.bindings([{"task": "work:t1", "ac": "criterion:a", "check": "c", "test": "x" * 1025}])
         self.refused("BINDING_INVALID")
         with mock.patch.dict(os.environ, {"TEST_BINDINGS_VERIFY_ONLY": "true"}):
-            test_bindings.bind(self.gates)
+            self.bind()
         self.assertEqual(self.record()["status"], "verify_only")
 
 

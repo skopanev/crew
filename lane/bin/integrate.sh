@@ -18,12 +18,12 @@ for attempt in 1 2; do
     3) fail CONFLICT 'Target rebase conflicts; see artifacts/rebase-log.txt and rebase-status.txt.' ;;
     *) fail LAND_FAILED 'Target refresh or rebase failed; see artifacts/fetch.txt and rebase-log.txt.' ;;
   esac
-  if ! python3 "$TOOLING_ROOT/lane/bin/gates.py" verify >/dev/null 2>&1; then
-    if ! python3 "$TOOLING_ROOT/lane/bin/gates.py" run; then
+  if ! bun run "$TOOLING_ROOT/lane/bin/gates.mjs" verify >/dev/null 2>&1; then
+    if ! bun run "$TOOLING_ROOT/lane/bin/gates.mjs" run; then
       fail GATE_FAIL 'Post-rebase checks failed; see artifacts/gates for logs and receipts.'
     fi
   fi
-  python3 "$TOOLING_ROOT/lane/bin/gates.py" verify || fail LAND_FAILED 'Post-rebase gate receipt is invalid.'
+  bun run "$TOOLING_ROOT/lane/bin/gates.mjs" verify || fail LAND_FAILED 'Post-rebase gate receipt is invalid.'
   printf '%s\n%s\n' "$(git write-tree)" "$(git rev-parse HEAD)" > "$snapshot"
   rc=0
   bash "$TOOLING_ROOT/lane/bin/land.sh" "$target" > "$artifacts/landing-log.txt" 2>&1 || rc=$?

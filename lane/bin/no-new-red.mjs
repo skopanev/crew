@@ -81,7 +81,7 @@ export function pointer(root, settings) {
   return [{receipt: candidate, sha256: proof.candidate_sha256}, proof];
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (import.meta.main ?? (process.argv[1] && resolvePath(process.argv[1]) === fileURLToPath(import.meta.url))) {
   try {
     const [mode, first, second] = process.argv.slice(2);
     if (mode === 'base' && process.argv.length === 4) console.log(read(read(first).baseline).base);
