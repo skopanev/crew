@@ -72,7 +72,9 @@ export function taskQuery(config, {limit = 1} = {}) {
 
 // One server call returns urgent work or the first normal item in the configured scope.
 export async function taskCandidate(config, read, {limit = 1, cursor, page: fullPage = false} = {}) {
-  const page = await read('joppa_objects', {...taskQuery(config, {limit}), ...(cursor ? {cursor} : {})});
+  const query = taskQuery(config, {limit});
+  query.order = [query.order].flat().filter(value => !value.startsWith('parent.dependents '));
+  const page = await read('joppa_objects', {...query, ...(cursor ? {cursor} : {})});
   if (!Array.isArray(page?.items)) throw new Error('Task selection returned no items');
   return fullPage ? page : page.items;
 }

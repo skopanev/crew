@@ -89,7 +89,7 @@ export function flowSettings(config) {
 
 // Native pages last for one pass. Rejected rows cannot hide later ready work.
 export async function nextConfiguredItem(config, tokenFile, signal, skip = () => false, stats = {},
-  {freeSlots = config.concurrency ?? 1, read: suppliedRead} = {}) {
+  {freeSlots = config.concurrency ?? 1, read: suppliedRead, readParents} = {}) {
   config = normalizeUrgent(config);
   const flow = flowSettings(config);
   if (flow.inputs) {
@@ -99,7 +99,7 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
       if (candidates.length >= freeSlots) { exhausted = false; break; }
       const result = await nextConfiguredItem({...config, ...profile, inputs: undefined}, tokenFile, signal,
         async (...args) => candidates.some(row => row.address === args[0].address) || await skip(...args), stats,
-        {freeSlots: profile.slot ? 1 : freeSlots-candidates.length, read: suppliedRead});
+        {freeSlots: profile.slot ? 1 : freeSlots-candidates.length, read: suppliedRead, readParents});
       count += result.count; filtered += result.filtered; queue.push(...result.queue);
       exhausted &&= result.exhausted;
       candidates.push(...result.candidates.map(row => ({...row, input, ...(profile.slot ? {slot: profile.slot} : {})})));
@@ -117,7 +117,8 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
   const query = selectionQuery(config, flow.selection,
     {fields, excludeTags: config.exclude_tags, limit: 100,
       candidate: Boolean(config.wait_for_dependencies), order: flow.order.map(({field, direction}) => `${field} ${direction}`)});
-  const pages = selectionPages(read, query);
+  const pages = selectionPages(read, query, {readParents: readParents ?? read,
+    selectionIssues: flow.order.some(item => item.field === 'parent.dependents') ? (stats.selectionIssues ??= []) : undefined});
   const membership = {...flow.selection, parent:'*',assignee:'',fields,
     ...(config.exclude_tags?.length ? {data_none:{tags:config.exclude_tags}} : {})};
   delete membership.depth;

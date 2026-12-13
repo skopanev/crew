@@ -71,7 +71,9 @@ export async function configuredSelection({config, root, tokenFile, signal, rows
         query.tiers=[true,false].flatMap(urgent=>(config.priority_children?[true,false]:[undefined]).flatMap(priority=>
           profiles.flatMap(({profile},index)=>{
             const scoped=selectionQuery(profile,profile.selection,{fields:args.fields,order:args.order});
-            scoped.tiers=scoped.tiers.filter(tier=>Boolean(tier.data_any?.tags?.includes(urgentTag(config)))===urgent);
+            // Parent ranking reads one tier at a time. Keep that boundary across grouped profiles.
+            scoped.tiers=scoped.tiers.filter(tier=>Boolean(tier.data_any?.tags?.includes(urgentTag(config)))===urgent &&
+              (args.tiers?.length!==1 || isDeepStrictEqual(tier,args.tiers[0])));
             return childQuery(profile,scoped,{priority}).tiers.flatMap(tier=>missingProfileTags(profiles,index).map(tags=>
               ({...tier,data:{...profile.selection.data,...tier.data},...(tags.length?{data_none:{...tier.data_none,
                 tags:[...new Set([...(tier.data_none?.tags||[]),...tags])]}}:{})})));
@@ -102,7 +104,7 @@ export async function configuredSelection({config, root, tokenFile, signal, rows
       return false;
     };
     const result=await nextConfiguredItem(profile,tokenFile,signal,allow,stats,
-      {freeSlots:profile.slot||profile.related?1:concurrency-pool.size-candidates.length,read});
+      {freeSlots:profile.slot||profile.related?1:concurrency-pool.size-candidates.length,read,readParents:selectedRead});
     count+=result.count;filtered+=result.filtered;queue.push(...result.queue);queueComplete &&= result.exhausted;
     for(const row of result.candidates ?? (result.next?[result.next]:[])){
       if(candidates.length>=concurrency-pool.size)break;

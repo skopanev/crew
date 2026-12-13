@@ -5,10 +5,17 @@ import {admittedRows} from './flow-admission.mjs';
 import * as batchApi from './flow-batch-api.mjs';
 import * as claims from './planning-claims.mjs';
 import {busyUrgentGroups} from './urgent-batch.mjs';
-import {selectionUnits as nativeUnits} from './urgent.mjs';
+import {selectionUnits as nativeUnits, selectionPages, selectionQuery} from './urgent.mjs';
 
 export async function* selectionRows(api, config, fields) {
   const selection = config.selection;
+  if (config.order?.some(item => item.field === 'parent.dependents')) {
+    const read = (tool, args) => api.call(tool, {...args, workspace: config.workspace});
+    const query = selectionQuery(config, selection, {fields, excludeTags: config.exclude_tags,
+      order: config.order.map(item => item.field + ' ' + item.direction), limit: Math.max(1, config.concurrency ?? 1)});
+    for await (const page of selectionPages(read, query)) yield* page.items;
+    return;
+  }
   if (!Object.hasOwn(config, 'urgent_tag')) { yield* pages(api, config.workspace, {...selection, fields}); return; }
   const {parent, depth, ...query} = selection;
   const scope = parent !== undefined || depth !== undefined ? {parent: parent ?? '*', ...(depth !== undefined ? {depth} : {})} : {};

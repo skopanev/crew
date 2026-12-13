@@ -64,9 +64,66 @@ export function urgentMatches(config, node) {
 }
 
 // Start with the free-slot window. Rejected windows continue through the native cursor.
-export async function* selectionPages(read, query) {
-  // Owner, 4 Dec 2026: three domains make one selection pass longer, and other nodes change the list meanwhile.
-  yield* nodePages(read, query, {initialLimit: query.limit ?? 1, maxRestarts: 30});
+export async function* selectionPages(read, query, {readParents = read, selectionIssues = []} = {}) {
+  const order = [query.order ?? []].flat(), at = order.findIndex(value => value.startsWith('parent.dependents '));
+  const options = {initialLimit: query.limit ?? 1, maxRestarts: 30};
+  if (at < 0) { yield* nodePages(read, query, options); return; }
+  // Read every tier before admission. A native page boundary must not hide a parent blocker.
+  const fields = [...new Set([...(query.fields ?? []).filter(field => field !== 'parent.dependents'),
+    'parent', ...order.slice(0, at).map(value => value.split(' ')[0])])];
+  const native = {...query, fields, order: order.filter((_, index) => index !== at)};
+  const tiers = [], seen = new Set();
+  for (const tier of query.tiers ?? [null]) {
+    const rows = [];
+    for await (const page of nodePages((tool, args) => read(tool, {...args, limit: 100}),
+      {...native, ...(tier ? {tiers: [tier]} : {})}, {...options, initialLimit: 100}))
+      for (const row of page.items) if (!seen.has(row.address)) { seen.add(row.address); rows.push(row); }
+    tiers.push(rows);
+  }
+  const parents = [...new Set(tiers.flat().map(row => batchField(row, 'parent')).filter(Boolean))], ranks = new Map();
+  const counts = async ids => {
+    try {
+      // Both MCP clients need revision and data to process a single object.
+      const fields = ids.length === 1 ? ['dependents', 'present', 'revision', 'data'] : ['dependents', 'present'];
+      const response = await readParents('joppa_objects', {address: ids.join(','), fields});
+      return ids.length === 1 ? [{...response, address: ids[0]}] : response.items ?? [];
+    } catch (error) {
+      if (!error.rejected || !/archived object|object not found|unknown object/i.test(error.message)) throw error;
+      return ids.length === 1 ? [] : (await Promise.all(ids.map(id => counts([id])))).flat();
+    }
+  };
+  for (let i = 0; i < parents.length; i += 25) {
+    const ids = parents.slice(i, i + 25), rows = await counts(ids);
+    for (const id of ids) {
+      const row = rows.find(row => row.address === id && !row.archived && row.present !== false && row.document?.present !== false);
+      if (Number.isSafeInteger(row?.dependents) && row.dependents >= 0) ranks.set(id, row.dependents);
+      else {
+        ranks.set(id, 0);
+        for (const child of tiers.flat().filter(row => batchField(row, 'parent') === id)) {
+          const issue = {task: child.address, revision: child.revision, parent: id, code: 'PARENT_DEPENDENTS_UNAVAILABLE',
+            message: 'Parent dependent count is unavailable. Use rank 0.'};
+          selectionIssues.push(issue);
+          console.error('SELECTION_ISSUE ' + JSON.stringify(issue));
+        }
+      }
+    }
+  }
+  const prefix = order.slice(0, at).map(value => value.split(' ')[0]);
+  const direction = order[at].endsWith(' desc') ? -1 : 1;
+  const items = tiers.flatMap(rows => {
+    const groups = new Map();
+    for (const row of rows) {
+      row['parent.dependents'] = ranks.get(batchField(row, 'parent')) ?? 0;
+      const key = JSON.stringify(prefix.map(field => batchField(row, field) ?? null));
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(row);
+    }
+    // Native order supplies all tie breakers. A stable sort preserves them.
+    return [...groups.values()].flatMap(group => group.sort((a, b) =>
+      direction * (a['parent.dependents'] - b['parent.dependents'])));
+  });
+  for (let i = 0; i < items.length; i += options.initialLimit)
+    yield {items: items.slice(i, i + options.initialLimit), total: items.length};
 }
 
 // Complete one unit before admission. Tag tiers never divide its members.
@@ -78,7 +135,8 @@ export async function* selectionUnits(read, pages, membership, unitField) {
     if (seen.has(unit)) continue;
     seen.add(unit);
     const query = unitField.startsWith('data.') ? {...membership,
-      data_any: {...membership.data_any, [unitField.slice(5)]: [unit]}} : membership;
+      data_any: {...membership.data_any, [unitField.slice(5)]: [unit]}} : {...membership};
+    if (query.fields) query.fields = query.fields.filter(field => field !== 'parent.dependents');
     const members = [];
     for await (const full of nodePages(read, query))
       members.push(...full.items.filter(row => batchField(row, unitField) === unit));

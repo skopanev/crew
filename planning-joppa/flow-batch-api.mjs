@@ -11,7 +11,7 @@ export function settings(config) {
 }
 
 export function ordered(rows, config) {
-  if (config.urgent_tag !== undefined) return rows;
+  if (config.urgent_tag !== undefined || config.order?.some(item => item.field === 'parent.dependents')) return rows;
   return [...rows].sort((left, right) => {
     for (const order of config.order ?? []) {
       let a = batchField(left, order.field) ?? null, b = batchField(right, order.field) ?? null;

@@ -1,9 +1,10 @@
 import {api} from './joppa-common.mjs';
 import {alive} from './runtime.mjs';
-import {taskCandidate} from './task-filter.mjs';
+import {taskQuery} from './task-filter.mjs';
+import {selectionPages} from '../planning-joppa/urgent.mjs';
 import {taskRepositoryChoice} from './task-contract.mjs';
 import {batchField} from '../planning-joppa/flow-batch.mjs';
-import {nodePages, nodeAssignee} from './joppa-nodes.mjs';
+import {nodeAssignee} from './joppa-nodes.mjs';
 const require = (condition, message) => { if (!condition) throw new Error(message); };
 const text = value => typeof value === 'string' && value.trim();
 
@@ -33,8 +34,7 @@ export async function nextTask(config, {freeSlots = config.limit ?? 1, accept = 
   const result = () => ({candidate: candidates[0] ?? null, candidates, worker, available,
     dependencyIssues: [], selectionIssues});
   if (freeSlots <= 0) return result();
-  const pages = nodePages((_tool, args) => taskCandidate(config, read,
-    {limit: args.limit, cursor: args.cursor, page: true}), {}, {initialLimit: Math.min(100, freeSlots)});
+  const pages = selectionPages(read, taskQuery(config, {limit: Math.min(100, freeSlots)}), {selectionIssues});
   for await (const page of pages) {
     available = page.total ?? available;
     for (const row of page.items) {
