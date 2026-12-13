@@ -70,7 +70,8 @@ export async function main(argv) {
   const render = (_left, closed = false) => {
     const width = Math.max(30, process.stdout.columns || 80);
     const rows = plannerRows(root, pool.current, Infinity, {...config, dispatcherId: owner});
-    const header = dashboardHeader({step: config.workflow ? path.basename(path.dirname(config.workflow)).toUpperCase() : 'PLANNING JOPPA',
+    const name = typeof config.display_name === 'string' && config.display_name.trim();
+    const header = dashboardHeader({step: name || (config.workflow ? path.basename(path.dirname(config.workflow)).toUpperCase() : 'PLANNING JOPPA'),
       running: Math.max(pool.size, rows.filter(row => row.active).length), limit: concurrency, pace: avgPace(rows),
       availability: state.nativeAvailability || {text: state.available}, idle: state.idle, paint, width, labels: config.idle_reason_labels});
     const table = renderRunTable(rows.map(row => ({...row, status: row.displayStatus, title: titleCell(row, 60),
