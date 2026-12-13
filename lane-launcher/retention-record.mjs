@@ -38,7 +38,7 @@ export function terminalRecord(folder, config) {
   const finished = dolber ? launch.result?.finishedAt : outcome &&
     result?.claim_released === true && !result.needs_recovery && !result.release_pending;
   if (!finished || launch && !launch.result?.finishedAt) return null;
-  if (dolber && (launch.result.held || !(launch.result.completed || launch.result.pendingDelivery ||
+  if (dolber && (launch.result.held || !(launch.result.completed || branchOutcome(launch) || launch.result.pendingDelivery ||
       launch.result.released || launch.result.blockConfirmed))) return null;
   const state = readJson(path.join(artifacts, 'lander.json'));
   const input = readLanderInput(artifacts)?.assignment || readJson(path.join(artifacts, 'run-subject.json'));

@@ -86,7 +86,7 @@ function reasonFor(run) {
   return reasonCode(completionEvent(run, run.result, artifacts));
 }
 
-export function renderRunTable(rows, paint, reserved = 7, {identityLabel = 'TICKET', identityWidth, titleLabel = 'TITLE', finished = false, statusWidth: statusLimit = 8} = {}) {
+export function renderRunTable(rows, paint, reserved = 7, {identityLabel = 'TICKET', identityWidth, titleLabel = 'TITLE', finished = false, statusWidth: statusLimit = 10} = {}) {
   rows = rows.map(row => row.status === 'PENDING_LANDING' ? {...row, status: 'DONE', stage: ''} : row);
   const width = Math.max(1, process.stdout.columns || Number(process.env.COLUMNS) || 80);
   const recent = [...rows].sort((a, b) => Number(b.active) - Number(a.active) ||

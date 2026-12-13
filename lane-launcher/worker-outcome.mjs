@@ -9,6 +9,7 @@ import {branchOutcome} from './branch-outcome.mjs';
 import {releaseTerminalClaims} from './terminal-claims.mjs';
 import {checkoutPath, laneGit, writerGone} from './retained-checkout.mjs';
 import {safeJoppaError} from './joppa-errors.mjs';
+import {deferredOutcome} from './deferred-outcome.mjs';
 
 export function cleanupWorkerResources({run, result, child, secrets, folders, announce}) {
   if (child) {
@@ -104,6 +105,8 @@ export function failureDetails(run, announce) {
 }
 
 export async function recordTaskOutcome({run, stateFile, result, artifacts, announce}) {
+  const transferred = await deferredOutcome({run, stateFile, result, announce});
+  if (transferred) return {result: transferred, artifacts};
   removeEmptyDiscardCheckout(run, announce);
   if (artifacts) {
     const file = path.join(artifacts, 'origin.json');
@@ -152,6 +155,8 @@ export async function recordTaskOutcome({run, stateFile, result, artifacts, anno
 }
 
 export async function releaseHeldClaim({run, stateFile, result, announce, child}) {
+  // An ambiguous transfer can still commit. Do not race its durable request with a terminal release.
+  if (result.handoffPending) return;
   if (result.held || result.reasonCode === 'CLAIM_UNCERTAIN') {
     if ((run.claim || run.claimRequest) && !run.overtimeAttempt) {
       try {
