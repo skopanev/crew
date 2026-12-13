@@ -22,6 +22,13 @@ function endedOwner(run) {
   });
 }
 
+function recoverableOwner({result, deferredOutcome, releaseConfirmed}) {
+  if (!result || result.held || result.publicationUncertain || result.handoffPending) return false;
+  if (result.status === 'failed') return result.code !== 73 && !deferredOutcome;
+  return result.status === 'handed_off' && result.code === 0 && result.handedOff === true &&
+    result.handoffPending === false && deferredOutcome?.state === 'confirmed' && releaseConfirmed === true;
+}
+
 export async function clearPreviousCheckout(run, dir, persist, announce) {
   if (run.config.discardFailedWorktree !== true || run.finalizeOnly || run.resume) return;
   const checkout = checkoutPath(run), root = path.resolve(run.config.worktreeRoot);
@@ -36,14 +43,13 @@ export async function clearPreviousCheckout(run, dir, persist, announce) {
     .flatMap(folder => exists(path.join(folder, 'launch.json')) ? [readRun(path.join(folder, 'launch.json'))] : [])
     .filter(other => other.executionId === run.executionId);
   need(!others.some(runHoldsTasks), 'Another run still holds the preexisting checkout');
-  const prior = others.filter(other => other.result?.status === 'failed' && other.result.code !== 73 &&
-    !other.result.publicationUncertain && endedOwner(other) &&
+  const prior = others.filter(other => recoverableOwner(other) && endedOwner(other) &&
     (other.discardCheckout?.path === checkout && other.discardCheckout.dev === original.dev &&
       other.discardCheckout.ino === original.ino || other.retained?.checkout === checkout))
     .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt))).at(-1);
   need(prior && prior.workspace === run.workspace && prior.task === run.task &&
     prior.config.joppa?.url === run.config.joppa?.url && prior.repository?.path === run.repository.path &&
-    prior.repository?.targetBranch === run.repository.targetBranch, 'No matching failed run owns the preexisting checkout');
+    prior.repository?.targetBranch === run.repository.targetBranch, 'No matching ended run owns the preexisting checkout');
   if (prior.discardCheckout) need(prior.discardCheckout.dev === original.dev && prior.discardCheckout.ino === original.ino,
     'The preexisting checkout identity changed');
   need(writerGone(prior, checkout), 'A process or container still uses the preexisting checkout');
