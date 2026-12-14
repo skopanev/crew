@@ -181,8 +181,19 @@ function checkedCandidate(state, repo, heads, root, branchGates = false, failure
   const unit = units[upper - 1], result = check(state, repo, unit, root);
   if (result.infrastructure) return interrupted(result);
   const isolated = result.receipt && read(result.receipt);
-  if (!result.conflict && isolated?.base === result.commit && isolated?.unchanged === true && !green(result)) return {accepted:[], failed:{...failed,
-    ...Object.fromEntries(unit.map(item => [item.address, 'BRANCH_GATE_FAIL']))}, pending:'TASK_REJECTED', checked:result};
+  if (!result.conflict && isolated?.base === result.commit && isolated?.unchanged === true && !green(result)) {
+    const rejected = new Set(unit.map(item => item.address));
+    const remaining = accepted.filter(item => !rejected.has(item.address));
+    const excluded = {...failed, ...Object.fromEntries(unit.map(item => [item.address, 'BRANCH_GATE_FAIL']))};
+    if (!remaining.length) return {accepted: [], failed: excluded, pending: 'TASK_REJECTED', checked: result};
+    // Reuse the bounded confirmation path. Another refusal must not start another full search.
+    const confirmed = checkedCandidate(state, repo, remaining, root, false, null, true);
+    if (red && confirmed.checked && !confirmed.checked.compilerFailure && green(confirmed.checked)) {
+      confirmed.accepted = remaining.filter(item => !confirmed.failed[item.address]);
+      delete confirmed.pending;
+    }
+    return {...confirmed, failed: {...excluded, ...confirmed.failed}};
+  }
   return {accepted:[], failed, pending:'CANDIDATE_NOT_GREEN', checked};
 }
   return checkedCandidate(state, repo, heads, root);

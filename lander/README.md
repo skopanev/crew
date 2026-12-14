@@ -254,6 +254,9 @@ It uses only a receipt that matches the checked commit. Each focused check recor
 
 For a green baseline, Lander checks each branch on the target alone.
 An isolated gate failure can mark the branch `BRANCH_GATE_FAIL`.
+When bisection identifies a branch that also fails alone, Lander excludes that branch and all its Tasks.
+It runs one full check on the remaining branches within the existing time budget.
+The same `noNewRed` policy applies if enabled. A failed confirmation stops the search and prevents the push.
 A red combination without an isolated failure stays blocked with `CANDIDATE_NOT_GREEN`.
 Lander keeps the full gate receipt for that batch. The batch cannot push.
 
@@ -297,7 +300,7 @@ Lander runs the existing setup and full gate after the final branch. That gate r
 
 Tasks that share `delivery.branch` form one branch unit.
 Lander merges the descendant heads first and keeps every Task in that unit together.
-A merge conflict excludes the whole unit. A gate or interaction failure still rejects the batch.
+A merge conflict excludes the whole unit. An unresolved interaction blocks the batch.
 When some units land and every excluded Task has a failure reason, the publication reports `PARTIAL_LANDING`.
 After claim release confirms publication, that result routes to normal cleanup.
 An uncertain target, unresolved publication, or missing failure reason still fails the run.

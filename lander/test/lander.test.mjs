@@ -153,18 +153,18 @@ test('two matching Tasks use prefix bisection and verify the isolated culprit', 
   const f = fixture(t,gate);
   f.repo.testReport = {path:'results.xml',format:'junit',identity:'{name}'};
   const result = candidate(f.state,f.repo,f.pins(['one','bad','two']),f.root);
-  assert.equal(result.pending,'TASK_REJECTED');
-  assert.deepEqual(result.accepted,[]);
+  assert.equal(result.pending, undefined);
+  assert.deepEqual(result.accepted.map(item => item.address), ['task:one', 'task:two']);
   assert.deepEqual(result.failed,{'task:bad':'BRANCH_GATE_FAIL'});
-  assert.equal(f.calls(),5);
+  assert.equal(f.calls(), 6);
 });
 
-test('a culprit found by branch checks stops the entire batch immediately', t => {
+test('a failure in the first branch triggers one confirmation of the other branches', t => {
   const f = fixture(t), result = candidate(f.state,f.repo,f.pins(['bad','one','two']),f.root);
-  assert.equal(result.pending,'TASK_REJECTED');
-  assert.deepEqual(result.accepted,[]);
+  assert.equal(result.pending, undefined);
+  assert.deepEqual(result.accepted.map(item => item.address), ['task:one', 'task:two']);
   assert.deepEqual(result.failed,{'task:bad':'BRANCH_GATE_FAIL'});
-  assert.equal(f.calls(),3);
+  assert.equal(f.calls(), 4);
 });
 
 function conflictingBranches(f) {
@@ -200,13 +200,13 @@ for(const position of ['first','middle'])test(`a ${position} merge conflict excl
   assert.equal(spawnSync('git',['-C',f.state.checkout,'merge-base','--is-ancestor',f.heads.two,result.checked.commit]).status,1);
 });
 
-test('a branch gate failure after a merge conflict still rejects the batch and keeps both reasons',t=>{
+test('a conflict and an isolated failure keep both reasons and leave the other branches eligible',t=>{
   const f=fixture(t);conflictingBranches(f);
   const result=candidate(f.state,f.repo,f.pins(['one','two','bad','later']),f.root);
-  assert.equal(result.pending,'TASK_REJECTED');
-  assert.deepEqual(result.accepted,[]);
+  assert.equal(result.pending, undefined);
+  assert.deepEqual(result.accepted.map(item => item.address), ['task:one', 'task:later']);
   assert.deepEqual(result.failed,{'task:two':'MERGE_CONFLICT','task:bad':'BRANCH_GATE_FAIL'});
-  assert.equal(f.calls(),5);
+  assert.equal(f.calls(), 6);
 });
 
 test('every selected head conflicts and no gate runs on the bare target',t=>{
@@ -268,15 +268,15 @@ test('two branches that pass alone report an interaction when they fail together
   assert.equal(result.checked.passed, false); assert.equal(f.calls(), 4);
 });
 
-test('bisection finds a failing tenth branch within seven full gates', t => {
+test('bisection isolates the tenth branch and confirms the other nine once', t => {
   const names = [...Array.from({length: 9}, (_, i) => 'good-' + i), 'bad'];
   const f = fixture(t, 'test ! -e bad.txt', names);
   const result = candidate(f.state, f.repo, f.pins(names), f.root);
-  assert.deepEqual(result.accepted, []);
+  assert.deepEqual(result.accepted.map(item => item.address), names.slice(0, -1).map(name => 'task:' + name));
   assert.deepEqual(result.failed, {'task:bad': 'BRANCH_GATE_FAIL'});
-  assert.equal(result.pending, 'TASK_REJECTED');
-  assert.equal(result.checked.passed, false);
-  assert.ok(f.calls() <= 7, `full gate calls: ${f.calls()}`);
+  assert.equal(result.pending, undefined);
+  assert.equal(result.checked.passed, true);
+  assert.equal(f.calls(), 8);
 });
 
 for (const position of ['early', 'late']) test(`bisection proves an ${position} interaction within seven full gates`, t => {
@@ -309,9 +309,9 @@ test('bisection keeps every Task of a failing delivery branch in one unit', t =>
   const f = fixture(t, 'test ! -e bad.txt', names), pins = f.pins(names);
   pins.push({...pins.at(-1), address: 'task:bad-second'}, {...pins.at(-1), address: 'task:bad-third'});
   const result = candidate(f.state, f.repo, pins, f.root);
-  assert.deepEqual(result.accepted, []);
+  assert.deepEqual(result.accepted, pins.slice(0, 4));
   assert.deepEqual(result.failed, {'task:bad': 'BRANCH_GATE_FAIL', 'task:bad-second': 'BRANCH_GATE_FAIL', 'task:bad-third': 'BRANCH_GATE_FAIL'});
-  assert.ok(f.calls() <= 6, `full gate calls: ${f.calls()}`);
+  assert.equal(f.calls(), 7);
 });
 
 test('bisection stops on an interrupted midpoint without blaming a Task', t => {
@@ -343,10 +343,12 @@ test('bisection uses the existing no-new-red comparison on every prefix and sing
   Object.assign(f.repo, {noNewRed: {testCommand: f.repo.gateCommands[0]},
     testReport: {path: 'r.xml', format: 'junit', identity: '{classname}.{name}'}});
   const result = candidate(f.state, f.repo, f.pins(names), f.root);
-  assert.deepEqual(result.accepted, []);
+  assert.deepEqual(result.accepted.map(item => item.address), names.slice(0, -1).map(name => 'task:' + name));
   assert.deepEqual(result.failed, {'task:bad': 'BRANCH_GATE_FAIL'});
-  assert.equal(result.pending, 'TASK_REJECTED');
-  assert.ok(f.calls() <= 7, `full gate calls: ${f.calls()}`);
+  assert.equal(result.pending, undefined);
+  assert.deepEqual(result.checked.tolerated, ['c.legacy']);
+  assert.equal(result.checked.repeatedTree, true);
+  assert.equal(f.calls(), 7);
 });
 
 function redTarget(t, gate = JUNIT) {
@@ -359,8 +361,8 @@ function redTarget(t, gate = JUNIT) {
 test('a tolerated baseline failure does not blame the Task that changed its file', t => {
   const f = redTarget(t);
   const result = candidate(f.state,f.repo,f.pins(['two','one']),f.root);
-  assert.equal(result.pending,'TASK_REJECTED');
-  assert.deepEqual(result.accepted,[]);
+  assert.equal(result.pending, undefined);
+  assert.deepEqual(result.accepted.map(item => item.address), ['task:two']);
   assert.deepEqual(result.failed,{'task:one':'BRANCH_GATE_FAIL'});
 });
 
@@ -383,12 +385,10 @@ const verifyPush = (f, checked) => {
 };
 test('no-new-red lands a red-target candidate that adds no failure and rejects a new failure or skip', t => {
   const f = redTarget(t);
-  const rejected = candidate(f.state, f.repo, f.pins(['two', 'bad']), f.root);
-  assert.deepEqual(rejected.accepted, []);
-  assert.equal(rejected.pending,'TASK_REJECTED');
-  assert.deepEqual(rejected.failed, {'task:bad': 'BRANCH_GATE_FAIL'});
+  const result = candidate(f.state, f.repo, f.pins(['two', 'bad']), f.root);
+  assert.equal(result.pending, undefined);
+  assert.deepEqual(result.failed, {'task:bad': 'BRANCH_GATE_FAIL'});
   assert.equal(git(f.seed,'ls-remote','origin','refs/heads/main').split(/\s/)[0],f.state.base);
-  const result = candidate(f.state,f.repo,f.pins(['two']),f.root);
   assert.deepEqual(result.accepted.map(item => item.address),['task:two']);
   assert.equal(result.checked.passed, false); assert.deepEqual(result.checked.tolerated, ['c.legacy']);
   let verified = verifyPush(f, result.checked);
