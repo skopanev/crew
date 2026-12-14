@@ -119,6 +119,8 @@ export async function recordTaskOutcome({run, stateFile, result, artifacts, anno
     }
   }
   try {
+    if (result.exitRecovery && (result.cleanupError || !writerGone(run, checkoutPath(run))))
+      throw new Error(result.cleanupError || 'Lane writers are still active after exit recovery');
     artifacts ||= fs.existsSync(run.runFolder) ? fs.readdirSync(run.runFolder).sort().reverse()
       .map(name => path.join(run.runFolder, name, 'artifacts'))
       .find(folder => fs.existsSync(path.join(folder, 'landing.txt')) || fs.existsSync(path.join(folder, 'verification.txt'))) : null;

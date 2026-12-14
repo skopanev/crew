@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
+import {waitLaneExit} from './lane-exit.mjs';
 import {createInterface} from 'node:readline';
 import {save, read, herdr, laneArgs} from './runtime.mjs';
 import {laneRunFolder} from './scope.mjs';
@@ -132,6 +133,7 @@ try {
     hooksDir = hooks.dir;
   }
   // Dedicated process group lets a stopped worker stop all of its shell children.
+  const started = Date.now();
   child = spawn('bash', [script, ...run.args], {cwd: path.dirname(path.dirname(script)),
     env: {...process.env, ...laneOptionsEnv(run.config), LANE_RUNS_FOLDER: run.runFolder,
       LANE_SOURCE: 'joppa', LANE_REPOSITORY_JSON: JSON.stringify(run.repository),
@@ -159,10 +161,8 @@ try {
     }
     if (!color) stream.on('data', data => target.write(data));
   }
-  const outcome = await new Promise((resolve, reject) => {
-    child.once('error', reject);
-    child.once('close', (code, receivedSignal) => resolve({code, signal: receivedSignal || signal}));
-  });
+  const outcome = await waitLaneExit(child, run, started, announce);
+  outcome.signal ||= signal;
   result = {...outcome, status: outcome.code === 0 ? 'exited' : 'failed'};
   result.postLandWarning = postLandWarning(dir);
   if (result.status === 'failed') result.error = `Lane exited ${result.code ?? result.signal}; full output: ${path.join(dir, 'output.log')}`;

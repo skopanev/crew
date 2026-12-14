@@ -107,6 +107,7 @@ their `workspace` settings. Only `*.example.json` templates belong in the reposi
 | --- | --- |
 | `id` | Required stable dispatcher ID, set only in the config. Case-insensitive, normalized to lowercase. 1–64 letters, digits, dots, underscores or hyphens, starting with a letter/digit |
 | `workspace` | Joppa workspace of the configured project |
+| `laneExitGraceSeconds` | Allow 60 seconds by default for cleanup after a final workflow outcome. A configured `afterLand` adds 125 seconds. |
 | `limit`, `intervalSeconds` | Maximum active lanes and polling interval; defaults are 1 and 60 seconds |
 | `launchLanes` | **Defaults to false:** show the selected Task without launching a lane or creating a Herdr tab |
 | `closeTabOnExit` | **Defaults to false:** keep the tab open after completion for inspection; set true to close it automatically |

@@ -24,7 +24,7 @@ const hostOwned = key => /^(MEDULLA_|LANE_|CBM_|REQUIREMENT_|DELIVERY(?:_|$))/.t
 export function configFrom(file, env = process.env, {dryRun = false, bytes = null} = {}) {
   const config = {limit: 1, intervalSeconds: 60, launchLanes: false, closeTabOnExit: false,
     discardFailedWorktree: false, cbmRequired: true, cbmInitializeTimeoutSeconds: 90, env: {}, vars: {},
-    readOnlyRepos: [], readWriteDirs: [], sharedLockDir: null, testCommand: [], gateTimeoutSeconds: 900, image: 'medulla-crew:latest', dockerEngine: false,
+    readOnlyRepos: [], readWriteDirs: [], sharedLockDir: null, testCommand: [], gateTimeoutSeconds: 900, laneExitGraceSeconds: 60, image: 'medulla-crew:latest', dockerEngine: false,
     stateDir: path.join(os.homedir(), '.medulla/lane-launcher'),
     herdr: env.HERDR_BIN_PATH || 'herdr', herdrWorkspace: env.HERDR_WORKSPACE_ID,
     ...(bytes ? JSON.parse(bytes.toString('utf8')) : read(file))};
@@ -77,7 +77,7 @@ export function configFrom(file, env = process.env, {dryRun = false, bytes = nul
   }
   if (config.repo) throw new Error('repo was removed; set sourceRoot to the source workspace');
   if (typeof config.stateDir !== 'string' || !path.isAbsolute(config.stateDir)) throw new Error('stateDir must be absolute');
-  for (const field of ['limit', 'intervalSeconds', 'gateTimeoutSeconds']) {
+  for (const field of ['limit', 'intervalSeconds', 'gateTimeoutSeconds', 'laneExitGraceSeconds']) {
     if (!Number.isSafeInteger(config[field]) || config[field] < 1) throw new Error(`${field} must be a positive integer`);
   }
   if (config.coderTimeoutSeconds != null && (!Number.isSafeInteger(config.coderTimeoutSeconds) || config.coderTimeoutSeconds < 1)) {
