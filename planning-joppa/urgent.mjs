@@ -1,5 +1,5 @@
 import {batchField} from './flow-batch.mjs';
-import {nodePages, NODE_TONES} from '../lane-launcher/joppa-nodes.mjs';
+import {NODE_TONES} from '../lane-launcher/joppa-nodes.mjs';
 // The server tiers put the configured tag before the normal selection scope.
 export function urgentTag(config) {
   const tag = config.urgent_tag;
@@ -36,7 +36,8 @@ export function selectionQuery(config, selection, {fields, excludeTags = [], ord
   const other = statusOrder ? {status: NODE_TONES.filter(status => !statusOrder.values.includes(status))} : {};
   const statuses = statusOrder ? statusOrder.direction === 'desc' ? [other, ...ranked.reverse(), {}] : [...ranked, {}] : [{}];
   const profiles = stages.flatMap(stage => statuses.map(status => ({...stage, ...status})));
-  const excluded = {...dataNone, ...(excludeTags.length ? {tags: excludeTags} : {})};
+  const excluded = {...selection.data_none, ...dataNone};
+  if (excludeTags.length) excluded.tags = [...new Set([...(excluded.tags ?? []), ...excludeTags])];
   if (tag === undefined) return {...selection, parent: parent ?? '*', assignee: '', fields, limit,
     ...(Object.keys(excluded).length ? {data_none: excluded} : {}),
     ...(candidate ? {blocked: false} : {}), order: order?.length ? order : ['age asc']};
@@ -63,67 +64,23 @@ export function urgentMatches(config, node) {
     (filter?.status === undefined || [filter.status].flat().includes(node.status?.tone ?? node.status));
 }
 
-// Start with the free-slot window. Rejected windows continue through the native cursor.
-export async function* selectionPages(read, query, {readParents = read, selectionIssues = []} = {}) {
-  const order = [query.order ?? []].flat(), at = order.findIndex(value => value.startsWith('parent.dependents '));
-  const options = {initialLimit: query.limit ?? 1, maxRestarts: 30};
-  if (at < 0) { yield* nodePages(read, query, options); return; }
-  // Read every tier before admission. A native page boundary must not hide a parent blocker.
-  const fields = [...new Set([...(query.fields ?? []).filter(field => field !== 'parent.dependents'),
-    'parent', ...order.slice(0, at).map(value => value.split(' ')[0])])];
-  const native = {...query, fields, order: order.filter((_, index) => index !== at)};
-  const tiers = [], seen = new Set();
-  for (const tier of query.tiers ?? [null]) {
-    const rows = [];
-    for await (const page of nodePages((tool, args) => read(tool, {...args, limit: 100}),
-      {...native, ...(tier ? {tiers: [tier]} : {})}, {...options, initialLimit: 100}))
-      for (const row of page.items) if (!seen.has(row.address)) { seen.add(row.address); rows.push(row); }
-    tiers.push(rows);
+// Read one bounded page. The server applies the complete order before the limit.
+export async function* selectionPages(read, query, {selectionIssues = []} = {}) {
+  const limit = query.limit ?? 1;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+    throw new Error('Selection limit must be an integer from 1 to 100');
+  const {cursor, ...first} = query;
+  const fields = [...new Set([...(query.fields ?? []), ...[query.order ?? []].flat().map(value => value.split(' ')[0])])];
+  const page = await read('joppa_objects', {...first, fields, limit});
+  if (!Array.isArray(page?.items) || page.items.length > limit)
+    throw new Error('Selection returned an invalid first page');
+  if ([query.order ?? []].flat().some(value => value.startsWith('parent.dependents ')) &&
+      page.items.some(row => !Number.isSafeInteger(row['parent.dependents']) || row['parent.dependents'] < 0)) {
+    const issue = {code: 'SERVER_ORDER_REQUIRED', message: 'The server must rank the direct parent before applying the limit'};
+    selectionIssues.push(issue);
+    throw Object.assign(new Error(issue.message), {code: issue.code});
   }
-  const parents = [...new Set(tiers.flat().map(row => batchField(row, 'parent')).filter(Boolean))], ranks = new Map();
-  const counts = async ids => {
-    try {
-      // Both MCP clients need revision and data to process a single object.
-      const fields = ids.length === 1 ? ['dependents', 'present', 'revision', 'data'] : ['dependents', 'present'];
-      const response = await readParents('joppa_objects', {address: ids.join(','), fields});
-      return ids.length === 1 ? [{...response, address: ids[0]}] : response.items ?? [];
-    } catch (error) {
-      if (!error.rejected || !/archived object|object not found|unknown object/i.test(error.message)) throw error;
-      return ids.length === 1 ? [] : (await Promise.all(ids.map(id => counts([id])))).flat();
-    }
-  };
-  for (let i = 0; i < parents.length; i += 25) {
-    const ids = parents.slice(i, i + 25), rows = await counts(ids);
-    for (const id of ids) {
-      const row = rows.find(row => row.address === id && !row.archived && row.present !== false && row.document?.present !== false);
-      if (Number.isSafeInteger(row?.dependents) && row.dependents >= 0) ranks.set(id, row.dependents);
-      else {
-        ranks.set(id, 0);
-        for (const child of tiers.flat().filter(row => batchField(row, 'parent') === id)) {
-          const issue = {task: child.address, revision: child.revision, parent: id, code: 'PARENT_DEPENDENTS_UNAVAILABLE',
-            message: 'Parent dependent count is unavailable. Use rank 0.'};
-          selectionIssues.push(issue);
-          console.error('SELECTION_ISSUE ' + JSON.stringify(issue));
-        }
-      }
-    }
-  }
-  const prefix = order.slice(0, at).map(value => value.split(' ')[0]);
-  const direction = order[at].endsWith(' desc') ? -1 : 1;
-  const items = tiers.flatMap(rows => {
-    const groups = new Map();
-    for (const row of rows) {
-      row['parent.dependents'] = ranks.get(batchField(row, 'parent')) ?? 0;
-      const key = JSON.stringify(prefix.map(field => batchField(row, field) ?? null));
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(row);
-    }
-    // Native order supplies all tie breakers. A stable sort preserves them.
-    return [...groups.values()].flatMap(group => group.sort((a, b) =>
-      direction * (a['parent.dependents'] - b['parent.dependents'])));
-  });
-  for (let i = 0; i < items.length; i += options.initialLimit)
-    yield {items: items.slice(i, i + options.initialLimit), total: items.length};
+  yield page;
 }
 
 // Complete one unit before admission. Tag tiers never divide its members.
@@ -137,9 +94,11 @@ export async function* selectionUnits(read, pages, membership, unitField) {
     const query = unitField.startsWith('data.') ? {...membership,
       data_any: {...membership.data_any, [unitField.slice(5)]: [unit]}} : {...membership};
     if (query.fields) query.fields = query.fields.filter(field => field !== 'parent.dependents');
-    const members = [];
-    for await (const full of nodePages(read, query))
-      members.push(...full.items.filter(row => batchField(row, unitField) === unit));
+    // A unit read checks membership. It never searches another candidate page.
+    const full = await read('joppa_objects', {...query, limit: 50});
+    if (!Array.isArray(full?.items) || full.items.length > 50 || full.next_cursor)
+      throw new Error('Complete batch unit exceeds one bounded membership read');
+    const members = full.items.filter(row => batchField(row, unitField) === unit);
     const anchor = members.find(row => row.address === candidate.address && row.revision === candidate.revision);
     if (anchor) yield [anchor, ...members.filter(row => row !== anchor)];
   }

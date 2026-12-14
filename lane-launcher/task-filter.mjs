@@ -1,19 +1,25 @@
-// Joppa evaluates the filter. Crew keeps the workspace, node kinds and pagination under its control.
-import {urgentTag, selectionQuery, urgentMatches} from '../planning-joppa/urgent.mjs';
-import {taskPages, excludedNodeTag, coversFields} from './joppa-nodes.mjs';
+// Joppa filters the first page. Crew selects the workspace and node kinds.
+import {urgentTag, selectionQuery} from '../planning-joppa/urgent.mjs';
+import {excludedNodeTag, coversFields} from './joppa-nodes.mjs';
+import {selectedMatches} from '../planning-joppa/flow-selection.mjs';
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-const keys = new Set(['data', 'data_any', 'parent', 'depth', 'status', 'owner', 'assignee', 'has_parent', 'no_parent']);
+const keys = new Set(['data', 'data_any', 'parent', 'depth', 'status', 'owner', 'assignee', 'has_parent', 'no_parent', 'has_child', 'no_child', 'data_none', 'data_all', 'not_data', 'empty', 'filled', 'range', 'has_tests']);
 
 export function validateNodeFilter(filter, label = 'joppa.filter') {
   if (filter === undefined) return;
   if (!object(filter) || Object.keys(filter).some(key => !keys.has(key)) ||
-      Object.hasOwn(filter, 'data') && !object(filter.data) ||
-      Object.hasOwn(filter, 'data_any') && !object(filter.data_any)) {
-    throw new Error(`${label} must contain only native data, data_any, parent, depth, status, owner, assignee, has_parent or no_parent filters; data filters must be objects`);
+      ['data', 'data_any', 'data_none', 'data_all', 'not_data', 'range'].some(key =>
+        Object.hasOwn(filter, key) && !object(filter[key]))) {
+    throw new Error(`${label} must contain only native node filters; data filters must be objects`);
   }
-  for (const key of ['has_parent', 'no_parent']) if (Object.hasOwn(filter, key) &&
+  for (const key of ['has_parent', 'no_parent', 'has_child', 'no_child']) if (Object.hasOwn(filter, key) &&
       (![filter[key]].flat().length || [filter[key]].flat().length > 10 || ![filter[key]].flat().every(object)))
-    throw new Error(`${label}.${key} needs one to ten native parent filters`);
+    throw new Error(`${label}.${key} needs one to ten native tree filters`);
+  for (const key of ['empty', 'filled']) if (Object.hasOwn(filter, key) &&
+      (!Array.isArray(filter[key]) || !filter[key].length || filter[key].some(value => typeof value !== 'string' || !value.trim())))
+    throw new Error(`${label}.${key} needs nonempty field names`);
+  if (Object.hasOwn(filter, 'has_tests') && typeof filter.has_tests !== 'boolean')
+    throw new Error(`${label}.has_tests must be boolean`);
 }
 
 export function validateTaskFilter(config) {
@@ -84,21 +90,29 @@ export async function filteredTasks(config, read, wanted, current) {
   validateTaskFilter(config);
   const filter = config.joppa?.filter;
   if (!filter || !Object.keys(filter).length) return null;
-  const urgent = current && urgentTag(config) !== undefined && acceptanceStages(config) === null ? current.filter(node => urgentMatches(config, node))
-    .map(node => ({address: node.address, revision: node.current_revision})) : await taskCandidate(config, read);
-  const found = new Map((urgent || []).map(row => [row.address, row.revision]));
-  if (wanted?.every(address => found.has(address))) return found;
-  const listed = new Set();
-  const parentFilter = taskQuery(config).has_parent;
-  for await (const page of taskPages(read, {...filter, ...(parentFilter ? {has_parent: parentFilter} : {}), fields: ['revision']})) {
-    for (const row of page.items) {
-      if (!Number.isSafeInteger(row.revision) || row.revision < 1 || listed.has(row.address) || found.has(row.address) && found.get(row.address) !== row.revision) {
-        throw new Error('TASK_FILTER_INVALID: filtered Task list has an invalid or duplicate revision');
-      }
-      listed.add(row.address);
-      found.set(row.address, row.revision);
-    }
-    if (wanted?.every(address => found.has(address))) break;
+  if (!Array.isArray(wanted) || !wanted.length || wanted.length > 50 || !Array.isArray(current))
+    throw new Error('TASK_FILTER_INVALID: claim membership needs the selected current Tasks');
+  const nodes = current.filter(node => wanted.includes(node.address));
+  if (nodes.length !== wanted.length || new Set(nodes.map(node => node.address)).size !== wanted.length)
+    throw new Error('TASK_FILTER_INVALID: claim membership lacks selected current Tasks');
+  const scope = {selection: {...filter, kind: 'task'}, urgent_tag: config.urgent_tag};
+  for (const node of nodes) if (!await selectedMatches({call: read}, scope, node)) return new Map();
+  // Verify only the selected parents. Do not search the remaining work queue during a claim.
+  const parents = [...new Set(nodes.map(node => node.document.parent))];
+  if (parents.some(parent => typeof parent !== 'string' || !parent.includes(':')))
+    throw new Error('TASK_FILTER_INVALID: selected Task lacks its parent');
+  const query = taskQuery(config, {limit: 100});
+  query.parent = parents;
+  query.depth = 1;
+  if (query.tiers) query.tiers = query.tiers.map(tier => ({...tier, parent: parents, depth: 1}));
+  query.order = [query.order].flat().filter(value => !value.startsWith('parent.dependents '));
+  const page = await read('joppa_objects', query);
+  if (!Array.isArray(page?.items)) throw new Error('TASK_FILTER_INVALID: claim membership returned no items');
+  const found = new Map();
+  for (const row of page.items) if (wanted.includes(row.address)) {
+    if (!Number.isSafeInteger(row.revision) || row.revision < 1 || found.has(row.address))
+      throw new Error('TASK_FILTER_INVALID: claim membership has an invalid or duplicate revision');
+    found.set(row.address, row.revision);
   }
   return found;
 }

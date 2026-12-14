@@ -1,34 +1,20 @@
 import {require} from './common.mjs';
 import {objectRead} from './context-reads.mjs';
-import {contains, objectPages, pages, children, relatedContext} from './flow-reads.mjs';
+import {contains, pages, children, relatedContext} from './flow-reads.mjs';
 import {admittedRows} from './flow-admission.mjs';
 import * as batchApi from './flow-batch-api.mjs';
 import * as claims from './planning-claims.mjs';
 import {busyUrgentGroups} from './urgent-batch.mjs';
+import {childQuery} from './child-query.mjs';
 import {selectionUnits as nativeUnits, selectionPages, selectionQuery} from './urgent.mjs';
 
 export async function* selectionRows(api, config, fields) {
-  const selection = config.selection;
-  if (config.order?.some(item => item.field === 'parent.dependents')) {
-    const read = (tool, args) => api.call(tool, {...args, workspace: config.workspace});
-    const query = selectionQuery(config, selection, {fields, excludeTags: config.exclude_tags,
-      order: config.order.map(item => item.field + ' ' + item.direction), limit: Math.max(1, config.concurrency ?? 1)});
-    for await (const page of selectionPages(read, query)) yield* page.items;
-    return;
-  }
-  if (!Object.hasOwn(config, 'urgent_tag')) { yield* pages(api, config.workspace, {...selection, fields}); return; }
-  const {parent, depth, ...query} = selection;
-  const scope = parent !== undefined || depth !== undefined ? {parent: parent ?? '*', ...(depth !== undefined ? {depth} : {})} : {};
-  const order = (config.order ?? []).map(item => item.field + ' ' + item.direction);
-  const stages = config.urgent_stages?.length ? config.urgent_stages.map(stage => ({data: {stage}})) : [{}];
-  const ranked = config.order?.find(item => item.field === 'status' && item.values);
-  const statuses = ranked ? [...(ranked.direction === 'desc' ? [...ranked.values].reverse() : ranked.values).map(status => ({status})), {}] : [{}];
-  const profiles = stages.flatMap(stage => statuses.map(status => ({...stage, ...status})));
-  const tiers = [...profiles.map(profile => ({data_any: {tags: [config.urgent_tag]}, ...profile})),
-    ...profiles.map(profile => ({...scope, ...profile}))];
-  for await (const page of objectPages(api, config.workspace, {...query, parent: '*', assignee: '', fields,
-    order: order.length ? order : ['age asc'], tiers, ...(config.exclude_tags?.length ? {data_none: {tags: config.exclude_tags}} : {})},
-  Math.max(1, config.concurrency ?? 1))) yield* page.items;
+  const read = (tool, args) => api.call(tool, {...args, workspace: config.workspace});
+  const query = childQuery(config, selectionQuery(config, config.selection, {fields,
+    excludeTags: config.exclude_tags, candidate: Boolean(config.wait_for_dependencies),
+    order: (config.order ?? []).map(item => item.field + ' ' + item.direction),
+    limit: config.batch ? 50 : Math.min(100, Math.max(1, config.concurrency ?? 1))}));
+  for await (const page of selectionPages(read, query)) yield* page.items;
 }
 
 export async function* selectionUnits(api, config, fields, anchor) {

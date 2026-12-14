@@ -87,9 +87,9 @@ export function flowSettings(config) {
   return {selection: config.selection, exclude: exclude ?? null, order};
 }
 
-// Native pages last for one pass. Rejected rows cannot hide later ready work.
+// Select from the first page only. A later pass reads the current queue.
 export async function nextConfiguredItem(config, tokenFile, signal, skip = () => false, stats = {},
-  {freeSlots = config.concurrency ?? 1, read: suppliedRead, readParents} = {}) {
+  {freeSlots = config.concurrency ?? 1, read: suppliedRead} = {}) {
   config = normalizeUrgent(config);
   const flow = flowSettings(config);
   if (flow.inputs) {
@@ -99,7 +99,7 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
       if (candidates.length >= freeSlots) { exhausted = false; break; }
       const result = await nextConfiguredItem({...config, ...profile, inputs: undefined}, tokenFile, signal,
         async (...args) => candidates.some(row => row.address === args[0].address) || await skip(...args), stats,
-        {freeSlots: profile.slot ? 1 : freeSlots-candidates.length, read: suppliedRead, readParents});
+        {freeSlots: profile.slot ? 1 : freeSlots-candidates.length, read: suppliedRead});
       count += result.count; filtered += result.filtered; queue.push(...result.queue);
       exhausted &&= result.exhausted;
       candidates.push(...result.candidates.map(row => ({...row, input, ...(profile.slot ? {slot: profile.slot} : {})})));
@@ -115,9 +115,14 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
     ...[batch?.by, batch?.age_field, batch?.unit_field].filter(Boolean).map(batchProjection)])];
   if (freeSlots <= 0) return {count:0,filtered:0,next:null,candidates:[],queue:[],exhausted:false};
   const query = selectionQuery(config, flow.selection,
-    {fields, excludeTags: config.exclude_tags, limit: 100,
+    {fields, excludeTags: config.exclude_tags, limit: batch ? 50 : Math.min(100, freeSlots),
       candidate: Boolean(config.wait_for_dependencies), order: flow.order.map(({field, direction}) => `${field} ${direction}`)});
-  const pages = selectionPages(read, query, {readParents: readParents ?? read,
+  let hasMore = false;
+  const pages = selectionPages(async (tool, args) => {
+    const page = await read(tool, args);
+    hasMore = Boolean(page?.next_cursor);
+    return page;
+  }, query, {
     selectionIssues: flow.order.some(item => item.field === 'parent.dependents') ? (stats.selectionIssues ??= []) : undefined});
   const membership = {...flow.selection, parent:'*',assignee:'',fields,
     ...(config.exclude_tags?.length ? {data_none:{tags:config.exclude_tags}} : {})};
@@ -179,7 +184,7 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
     }
     if (batch && !waitUrgent) {const next=await ready(true);if(next)return result(next);}
   }
-  exhausted=true;
+  exhausted=!hasMore;
   const next = batch ? await ready(false) : eligible[0] ?? null;
   if (batch && !next && eligible.length) {
     stats.waiting ??= {};

@@ -62,7 +62,8 @@ export function childQuery(config, query, {priority} = {}) {
 // Later tag profiles cannot admit a node rejected by an earlier matching profile.
 export function missingProfileTags(profiles, index) {
   let missing = [[]];
-  for (const {profile} of profiles.slice(0,index)) {
+  for (const {profile} of profiles.slice(0,index).filter(entry =>
+    isDeepStrictEqual(entry.profile.selection.data?.stage, profiles[index].profile.selection.data?.stage))) {
     const tags = profile.selection.data?.tags;
     missing = tags?.length ? missing.flatMap(values => tags.map(tag => unique([...values,tag]))) : [];
   }
