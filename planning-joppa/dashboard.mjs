@@ -119,7 +119,7 @@ export async function main(argv) {
     if (process.stdout.isTTY) screen = createScreen(state, paint, render);
     draw();
     ticker = setInterval(() => { if (screen) draw(); }, 5000);
-    do {
+    const tick = async () => {
       let selected, selectedRevision, attemptKey = null, inputIndex, slot, scope = '--item-id', candidates = [];
       if (automatic) {
         state.error = null;
@@ -130,9 +130,8 @@ export async function main(argv) {
         if (loaded.error) {
           state.error = loaded.error;
           draw();
-          if (once) { process.exitCode = 2; break; }
-          await pause();
-          continue;
+          if (once) process.exitCode = 2;
+          return;
         }
         if (config.workflow && loaded.reloaded) { state.available = undefined; state.queueCounts = undefined; }
         try {
@@ -158,8 +157,7 @@ export async function main(argv) {
           }
           if (pool.size >= concurrency && !(config.workflow && (config.batch?.by || hasSlots(config)))) {
             state.error = loaded.error || null;
-            if (once) { draw(); break; }
-            await pause(); continue;
+            draw(); return;
           }
           if (loaded.error) state.error = loaded.error;
           else if (config.workflow) {
@@ -185,7 +183,6 @@ export async function main(argv) {
               inputIndex = next.input;
               slot = next.slot;
               scope = '--item-id';
-              attempted.add(attemptKey);
               state.message = notice.trim();
             } else state.message = `${notice}next check in ${interval}s`;
           }
@@ -193,17 +190,18 @@ export async function main(argv) {
         if (state.error && once && !stopped) process.exitCode = 2;
         draw();
       }
-      if (stopped) break;
+      if (stopped) return;
       if (ac || item || selected) {
         if (fixed && config.workflow && !await admissionForItem(config, tokenFile, ac || item)) {
           state.skipped = 1;
           state.message = 'SKIPPED: configured admission refused ' + (ac || item);
           draw();
-          break;
+          return;
         }
+        const onPinned = key => { if (automatic) attempted.add(key); };
         const runArgs = fixed ? args : [...args, scope, selected];
         const env = {...handoff(), ...(inputIndex === undefined ? {} : {PLANNING_JOPPA_INPUT: String(inputIndex)})};
-        const run = await pool.start(ac || item || selected, runArgs, env, attemptKey || JSON.stringify([ac || item || selected, 0]), Boolean(config.workflow), {slot, owner, config, revision: selectedRevision});
+        const run = await pool.start(ac || item || selected, runArgs, env, attemptKey || JSON.stringify([ac || item || selected, 0]), Boolean(config.workflow), {slot, owner, config, onPinned, revision: selectedRevision});
         if (once || fixed) {
           const code = await (detached ? Promise.race([run.completion, dashboardStopped]) : run.completion);
           await termination;
@@ -213,14 +211,22 @@ export async function main(argv) {
         if (automatic && !once && !stopped) {
           for (const candidate of candidates) {
             if (pool.size >= concurrency || stopped) break;
-            attempted.add(candidate.attemptKey);
-            const extra = await pool.start(candidate.address, [...args, '--item-id', candidate.address],
+            await pool.start(candidate.address, [...args, '--item-id', candidate.address],
               {...handoff(), ...(candidate.input === undefined ? {} : {PLANNING_JOPPA_INPUT: String(candidate.input)})},
-              candidate.attemptKey, true, {slot: candidate.slot, owner, config, revision: candidate.revision});
+              candidate.attemptKey, true, {slot: candidate.slot, owner, config, onPinned, revision: candidate.revision});
             draw();
           }
-          continue;
+          return true;
         }
+      }
+    };
+    do {
+      try { if (await tick()) continue; }
+      catch (error) {
+        if (!automatic || once) throw error;
+        if (stopped) break;
+        state.error = `Planner tick failed: ${error.message}`;
+        changed = false;
       }
       if (once || stopped || fixed || monitor) break;
       await pause();

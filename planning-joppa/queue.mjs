@@ -87,7 +87,7 @@ export function flowSettings(config) {
   return {selection: config.selection, exclude: exclude ?? null, order};
 }
 
-// Select from the first page only. A later pass reads the current queue.
+// Stop when the available slots are full or the server has no more candidates.
 export async function nextConfiguredItem(config, tokenFile, signal, skip = () => false, stats = {},
   {freeSlots = config.concurrency ?? 1, read: suppliedRead} = {}) {
   config = normalizeUrgent(config);
@@ -122,7 +122,7 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
     const page = await read(tool, args);
     hasMore = Boolean(page?.next_cursor);
     return page;
-  }, query, {
+  }, query, {paginate: true,
     selectionIssues: flow.order.some(item => item.field === 'parent.dependents') ? (stats.selectionIssues ??= []) : undefined});
   const membership = {...flow.selection, parent:'*',assignee:'',fields,
     ...(config.exclude_tags?.length ? {data_none:{tags:config.exclude_tags}} : {})};

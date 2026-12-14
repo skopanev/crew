@@ -70,7 +70,7 @@ export async function configuredSelection({config, root, tokenFile, signal, rows
         return snapshots.get(key);
       }
       const {repository,...data}=args.data ?? {};
-      const query={...args,workspace:profile.workspace,...(slotted?{limit:profile.batch?args.limit:Math.min(100,concurrency-pool.size),data,
+      const query={...args,workspace:profile.workspace,...(slotted?{data,
         data_any:{...args.data_any,repository:repositories},fields:[...new Set([...(args.fields ?? []),'data.repository'])]}:{})};
       if(grouped){
         const stages=profiles.map(({profile})=>profile.selection.data?.stage);
@@ -90,7 +90,7 @@ export async function configuredSelection({config, root, tokenFile, signal, rows
         return selectedRead(tool,query);
       }
       const page=await selectedRead(tool,childQuery(profile,query,{priority:entry.priority}));
-      return slotted?{...page,items:page.items.filter(row=>batchField(row,'data.repository')===profile.selection.data.repository).slice(0,args.limit)}:page;
+      return slotted?{...page,items:page.items.filter(row=>batchField(row,'data.repository')===profile.selection.data.repository)}:page;
     };
     const allow=async row=>{
       if(candidates.some(candidate=>candidate.address===row.address))return true;

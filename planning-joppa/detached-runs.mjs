@@ -41,16 +41,15 @@ export class DetachedPlannerRuns {
     if (!Number.isSafeInteger(input) || input < 0) throw new Error('Invalid worker input index');
     const stamp = new Date().toLocaleString('sv-SE').replace(' ', '_').replaceAll(':', '-');
     const folder = path.join(this.root, `${stamp}-${randomUUID()}`), file = path.join(folder, 'launch.json');
-    fs.mkdirSync(folder, {recursive: true, mode: 0o700});
     const configIndex = args.indexOf('--config') + 1;
     const raw = fs.readFileSync(args[configIndex]);
     if (createHash('sha256').update(raw).digest('hex') !== env.PLANNING_JOPPA_HANDOFF_DIGEST) {
-      fs.rmdirSync(folder);
       const run = {address, attemptKey, code: 75, current: null, completion: Promise.resolve(75)};
       this.finished(run);
       return run;
     }
     const pinned = pinPlannerConfig(raw, folder, args, env);
+    metadata.onPinned?.(attemptKey);
     const command = pinned.args;
     env = pinned.env;
     const worker = path.join(pinned.engine.root, 'planning-joppa/detached-worker.mjs');
@@ -80,7 +79,10 @@ export class DetachedPlannerRuns {
         error: saved.result?.error};
       this.finished(result);
       return result.code;
-    })();
+    })().catch(error => {
+      this.finished({address, attemptKey, current: {folder}, code: 2, error: error.message});
+      return 2;
+    });
     return {address, attemptKey, current: {folder}, completion};
   }
 

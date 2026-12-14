@@ -1,5 +1,5 @@
 import {batchField} from './flow-batch.mjs';
-import {NODE_TONES} from '../lane-launcher/joppa-nodes.mjs';
+import {NODE_TONES, nodePages} from '../lane-launcher/joppa-nodes.mjs';
 // The server tiers put the configured tag before the normal selection scope.
 export function urgentTag(config) {
   const tag = config.urgent_tag;
@@ -64,23 +64,28 @@ export function urgentMatches(config, node) {
     (filter?.status === undefined || [filter.status].flat().includes(node.status?.tone ?? node.status));
 }
 
-// Read one bounded page. The server applies the complete order before the limit.
-export async function* selectionPages(read, query, {selectionIssues = []} = {}) {
+// The planner requests another page only while it needs more eligible rows.
+export async function* selectionPages(read, query, {selectionIssues = [], paginate = false} = {}) {
   const limit = query.limit ?? 1;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
     throw new Error('Selection limit must be an integer from 1 to 100');
   const {cursor, ...first} = query;
   const fields = [...new Set([...(query.fields ?? []), ...[query.order ?? []].flat().map(value => value.split(' ')[0])])];
-  const page = await read('joppa_objects', {...first, fields, limit});
-  if (!Array.isArray(page?.items) || page.items.length > limit)
-    throw new Error('Selection returned an invalid first page');
-  if ([query.order ?? []].flat().some(value => value.startsWith('parent.dependents ')) &&
-      page.items.some(row => !Number.isSafeInteger(row['parent.dependents']) || row['parent.dependents'] < 0)) {
-    const issue = {code: 'SERVER_ORDER_REQUIRED', message: 'The server must rank the direct parent before applying the limit'};
-    selectionIssues.push(issue);
-    throw Object.assign(new Error(issue.message), {code: issue.code});
-  }
-  yield page;
+  const checkedRead = async (tool, args) => {
+    const page = await read(tool, args);
+    if (!Array.isArray(page?.items) || page.items.length > args.limit)
+      throw new Error('Selection returned an invalid page');
+    if ([query.order ?? []].flat().some(value => value.startsWith('parent.dependents ')) &&
+        page.items.some(row => !Number.isSafeInteger(row['parent.dependents']) || row['parent.dependents'] < 0)) {
+      const issue = {code: 'SERVER_ORDER_REQUIRED', message: 'The server must rank the direct parent before applying the limit'};
+      selectionIssues.push(issue);
+      throw Object.assign(new Error(issue.message), {code: issue.code});
+    }
+    return page;
+  };
+  if (!paginate) { yield await checkedRead('joppa_objects', {...first, fields, limit}); return; }
+  // The dispatcher caches reads per tick. A stale cursor needs a new tick.
+  yield* nodePages(checkedRead, {...first, fields}, {initialLimit: limit, maxRestarts: 0});
 }
 
 // Complete one unit before admission. Tag tiers never divide its members.

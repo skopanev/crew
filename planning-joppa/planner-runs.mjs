@@ -12,6 +12,7 @@ export function pinPlannerConfig(raw, folder, args, env) {
   const config = JSON.parse(raw), engine = engineVersion(config.engine);
   const workflow = config.workflow ? snapshotWorkflow(engineFile(config.workflow, engine), folder, engine.root, config.workflow_timeout_seconds) : null;
   if (workflow) config.workflow = workflow.file;
+  fs.mkdirSync(folder, {recursive: true, mode: 0o700});
   const file = path.join(folder, 'config.json'), bytes = JSON.stringify(config);
   fs.writeFileSync(file, bytes, {flag: 'wx', mode: 0o600});
   fs.writeFileSync(path.join(folder, 'runtime.json'), JSON.stringify({engine, workflow}), {flag: 'wx', mode: 0o600});
@@ -74,7 +75,6 @@ function inlineConfigSnapshot(root, args, env) {
   const index = args.indexOf('--config') + 1, raw = fs.readFileSync(args[index]);
   if (createHash('sha256').update(raw).digest('hex') !== env.PLANNING_JOPPA_HANDOFF_DIGEST) return {refused: true};
   const folder = path.join(root, '.config-snapshots', randomUUID());
-  fs.mkdirSync(folder, {recursive: true, mode: 0o700});
   return pinPlannerConfig(raw, folder, args, env);
 }
 
@@ -102,6 +102,8 @@ export class PlannerRuns {
     if (this.stopping) throw new Error('Planner is stopping');
     const input = Number(env.PLANNING_JOPPA_INPUT ?? 0);
     if (!Number.isSafeInteger(input) || input < 0) throw new Error('Invalid worker input index');
+    // Snapshot errors must reach the dispatcher before a claim or an attempt exists.
+    const copy = args.includes('--config') ? inlineConfigSnapshot(this.root, args, env) : null;
     const run = {id: randomUUID(), address, input, attemptKey, configured, current: null, child: null, error: null, slot: metadata.slot, config: metadata.config};
     this.active.set(run.id, run);
     let pending = '', buffered = '', ended = false, resolve;
@@ -140,10 +142,10 @@ export class PlannerRuns {
       }
     };
     try {
-      if (args.includes('--config')) {
-        const copy = inlineConfigSnapshot(this.root, args, env);
+      if (copy) {
         if (copy.refused) { finish(75); return run; }
         run.configSnapshot = copy.file; args = copy.args; env = copy.env; run.engine = copy.engine;
+        metadata.onPinned?.(attemptKey);
         if (configured) env = await selectionClaim('acquire', this.root, args, env, address, metadata.revision ?? 0);
         if (this.stopping) throw new Error('Planner stopped before worker startup');
       }
