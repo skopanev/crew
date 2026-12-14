@@ -5,6 +5,11 @@ function runFailedFiles(state, repo, attempt, log, commit, failures, {runGate, r
   let result;
   const groups = repo.failureSampleCommand ? [failures] : failures.map(entry => [entry]);
   for (const group of groups) {
+    if (state.sampleDeadline) {
+      const seconds = Math.floor((state.sampleDeadline - Date.now()) / 1000);
+      if (seconds < 1) return {passed: false, infrastructure: 'GATE_BUDGET_LOW'};
+      repo = {...repo, gateTimeoutSeconds: Math.min(repo.gateTimeoutSeconds || 900, seconds)};
+    }
     const files = group.map(([file]) => file);
     const names = new Set(group.flatMap(([, names]) => [...names]));
     const command = [...(repo.failureSampleCommand ?? repo.notReproduced.command), ...files]
@@ -13,11 +18,15 @@ function runFailedFiles(state, repo, attempt, log, commit, failures, {runGate, r
       {test_report: JSON.stringify(repo.testReport)});
     if (!result.receipt || result.infrastructure) return result;
     const receipt = read(result.receipt), rows = receipt.test_report?.results;
+    if (receipt.base === commit && receipt.unchanged === true && result.incomplete)
+      return names.size ? {...result, infrastructure: 'GATE_INCOMPLETE'} : result;
     if (receipt.base !== commit || receipt.unchanged !== true || !Array.isArray(rows) ||
         !rows.length || rows.some(row => !files.includes(row.file))) return {...result, infrastructure:'GATE_INTERRUPTED'};
     const outcomes = new Map(rows.filter(row => names.has(row.test)).map(row => [row.test, row.outcome]));
     const failedTests = rows.filter(row => row.outcome === 'fail').map(row => row.test);
     if (failedTests.length) return {passed:false, receipt:result.receipt, failedTests};
+    if (!names.size && files.some(file => !rows.some(row => row.file === file && row.outcome === 'pass')))
+      return {...result, passed: false, infrastructure: 'GATE_INCOMPLETE'};
     if ([...names].some(name => outcomes.get(name) !== 'pass')) return {...result, infrastructure:'GATE_INTERRUPTED'};
     if (!result.passed) return {...result, infrastructure:'GATE_INTERRUPTED'};
     // The sample confirms these cases. Landing still requires a full gate.
@@ -41,7 +50,9 @@ export function checkBranch(state, repo, root, before, tasks, failures = null, h
   const log = fs.openSync(path.join(attempt, 'output.log'), 'a');
   let result;
   try {
-    const setup = prepare(state, repo, attempt, log);
+    const seconds = state.sampleDeadline ? Math.floor((state.sampleDeadline - Date.now()) / 1000) : Infinity;
+    const setup = seconds < 1 ? {passed: false, infrastructure: 'GATE_BUDGET_LOW'} :
+      prepare(state, Number.isFinite(seconds) ? {...repo, gateTimeoutSeconds: Math.min(repo.gateTimeoutSeconds || 900, seconds)} : repo, attempt, log);
     if (!setup.passed) result = {...setup, infrastructure:setup.infrastructure ?? 'GATE_INTERRUPTED'};
     else if (selected) result = runFailedFiles(state, repo, attempt, log, commit, selected, helpers);
     else {

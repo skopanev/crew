@@ -186,13 +186,17 @@ export function candidate(state, repo, heads, root) {
   require(repo.branchGateCommands == null || Array.isArray(repo.branchGateCommands) && repo.branchGateCommands.length > 0 &&
     repo.branchGateCommands.every(command => typeof command === 'string' && command.trim()),
   'branchGateCommands must contain nonempty shell commands');
-  if (restoreCandidate(state, repo, heads, root)) {
-    const checked = check(state, repo, heads, root, true);
-    delete state.resumeReceipt;
-    return {accepted: checked.passed ? heads : [], failed: {}, checked, deferred: [],
-      ...(checked.passed ? {} : {pending: checked.infrastructure || 'GATE_FAILED'})};
-  }
-  return candidatePolicy(state, repo, heads, () => ({...evaluateCandidate(state, repo, heads, root, {git, merge, read, write, prepare, runGate, check, branchUnits, tolerates, tooling}), deferred: []}), git);
+  return candidatePolicy(state, repo, heads, selected => {
+    if (restoreCandidate(state, repo, selected, root)) {
+      const checked = check(state, repo, selected, root, true);
+      delete state.resumeReceipt;
+      if (checked.incomplete) return {...evaluateCandidate(state, repo, selected, root,
+        {git, merge, read, write, prepare, runGate, check, branchUnits, tolerates, tooling}), deferred: []};
+      return {accepted: checked.passed ? selected : [], failed: {}, checked, deferred: [],
+        ...(checked.passed ? {} : {pending: checked.infrastructure || 'GATE_FAILED'})};
+    }
+    return {...evaluateCandidate(state, repo, selected, root, {git, merge, read, write, prepare, runGate, check, branchUnits, tolerates, tooling}), deferred: []};
+  }, git);
 }
 
 export function isolatedBranch({state, repo, unit, root, index, failures}) {

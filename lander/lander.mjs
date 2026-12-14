@@ -41,6 +41,7 @@ function output(state, landed = []) {
     if (deferred.has(item.address)) continue;
     const address = item.address, reason = state.failed[address] || state.pending || 'NOT_LANDED';
     const branchCheck = (state.branchChecks || []).findLast(check => !check.passed && check.tasks.includes(address));
+    const incomplete = state.incompleteChecks?.findLast(proof => proof.tasks.includes(address));
     const exhausted = budget && item.document.data[budget.field]?.count >= budget.max_attempts;
     if (done.has(address)) {
       operations.push({command: {op: 'save_object', kind: item.kind, id: address.slice(address.indexOf(':') + 1),
@@ -64,6 +65,7 @@ function output(state, landed = []) {
         ` Repair budget exhausted. Owner review required. Field: ${budget.field}; count: ${item.document.data[budget.field].count}.` : '') + ' Run: ' + process.env.MEDULLA_RUN_ID +
         '. Evidence: ' + path.join(root, 'checks') +
         (reason === 'BRANCH_GATE_FAIL' && branchCheck?.failedTests?.length ? '. Failed test: ' + branchCheck.failedTests[0] : '') +
+        (reason === 'BRANCH_INCOMPLETE' && incomplete ? '. Missing case evidence: ' + incomplete.files.join(', ').slice(0, 1000) : '') +
         (branchCheck ? '. Branch log: ' + path.join(branchCheck.attempt, 'output.log') : '')}});
   }
   const complete = done.size === items.length;

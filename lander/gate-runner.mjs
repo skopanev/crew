@@ -3,6 +3,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {compilerFailure, gateError} from './compiler-failure.mjs';
+import {incompleteFailure} from './failure-attribution.mjs';
 const tooling = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 export function gateBudget(repo, commands = repo.gateCommands, receipt = null) {
@@ -43,9 +44,11 @@ export function runGate(state, repo, attempt, log, commands, extraEnv = {}) {
     process.error || process.signal || [125, 126, 127, 130, 137, 143].includes(process.status) || !receipt || receipt.checks?.some(check =>
       [125, 126, 127, 130, 137, 143].includes(check.exit_code)) ? 'GATE_INTERRUPTED' : undefined;
   const compiler = process.status !== 0 ? compilerFailure(attempt, repo.compilerFailurePatterns) : null;
+  const incomplete = !infrastructure && process.status !== 0 ? incompleteFailure(receipt) : null;
   return {passed: !infrastructure && process.status === 0 && receipt.passed === true, receipt: files[0] || null,
     ...(process.status !== 0 ? {error: gateError(receipt, process)} : {}),
     ...(compiler ? {compilerFailure: compiler} : {}),
+    ...(incomplete ? {incomplete} : {}),
     ...(infrastructure ? {infrastructure, retainCheckout: !(receipt?.execution_finished === true &&
       (!receipt.interrupted || receipt.termination_confirmed === true) &&
       (receipt.checks || []).every(check => !check.timed_out || check.termination_confirmed === true))} : {})};

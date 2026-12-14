@@ -5,6 +5,7 @@ import {parallelBranchChecks} from './parallel-branches.mjs';
 import {failedTestsByFile} from './failure-attribution.mjs';
 import {compilerOwners} from './compiler-failure.mjs';
 import {resolveBatchFailure} from './batch-interaction.mjs';
+import {gateBudget} from './gate-runner.mjs';
 
 export function evaluateCandidate(state, repo, heads, root, helpers) {
   const {git, merge, read, check, branchUnits, tolerates} = helpers;
@@ -33,7 +34,60 @@ function suspectsFirst(state, units, failures) {
   return units.map((unit, index) => ({unit, index, score: score(unit)}))
     .sort((x, y) => y.score - x.score || x.index - y.index).map(entry => entry.unit);
 }
-function checkedCandidate(state, repo, heads, root, branchGates = false, failures = null) {
+function incompleteCandidate(state, repo, heads, root, checked) {
+  const failed = {}, files = checked.incomplete.files;
+  const pending = result => ({accepted: [], failed, pending: result.infrastructure || 'GATE_INCOMPLETE',
+    checked: {...result, passed: false, incomplete: result.incomplete ?? checked.incomplete}});
+  if (!files.length || repo.noNewRed || !(repo.failureSampleCommand || repo.notReproduced?.command)) return pending(checked);
+  const reserve = gateBudget(repo) + (repo.prepushTimeoutSeconds || 0) * 1000 + 60000;
+  const deadline = Math.min(Date.now() + Math.min(repo.branchCheckTimeoutSeconds ?? 1200, 1200) * 1000,
+    state.checkDeadline ? state.checkDeadline - reserve : Infinity);
+  state.branchChecks ??= [];
+  const focused = {...state, branchChecks: state.branchChecks, sampleDeadline: deadline};
+  const units = branchUnits(heads), selected = new Map(), changed = new Map();
+  for (const unit of units) {
+    const paths = new Set();
+    for (const item of unit) {
+      if (Date.now() >= deadline) return pending({infrastructure: 'GATE_BUDGET_LOW'});
+      for (const file of git(state.checkout, 'diff', '--name-only', '-z', `${state.base}...${item.head}`).split('\0'))
+        paths.add(file);
+    }
+    changed.set(unit, paths);
+  }
+  for (const file of files) {
+    if (Date.now() >= deadline) return pending({infrastructure: 'GATE_BUDGET_LOW'});
+    const owners = units.filter(unit => changed.get(unit).has(file));
+    if (owners.length !== 1 || !/^100(?:644|755) blob /.test(
+      git(state.checkout, '--literal-pathspecs', 'ls-tree', state.base, '--', file))) return pending(checked);
+    const unit = owners[0];
+    selected.set(unit, [...(selected.get(unit) ?? []), file]);
+  }
+  for (const [unit, missing] of selected) {
+    const sample = new Map(missing.map(file => [file, new Set()]));
+    const mergedBase = merge(state, [], repo);
+    if (mergedBase.infrastructure) return pending(mergedBase);
+    const baseline = checkBranch(focused, repo, root, state.base, [], sample);
+    if (!baseline.passed || baseline.infrastructure) return pending(baseline);
+    const merged = merge(state, unit, repo);
+    if (merged.infrastructure) return pending(merged);
+    if (merged.conflict) return pending(checked);
+    const isolated = checkBranch(focused, repo, root, state.base, unit.map(item => item.address), sample);
+    const proof = {tasks: unit.map(item => item.address), files: missing, baseline, isolated};
+    (state.incompleteChecks ??= []).push(proof);
+    if (isolated.infrastructure) return pending(isolated);
+    const incomplete = isolated.incomplete?.files;
+    const reproduced = incomplete?.length && incomplete.every(file => missing.includes(file));
+    if (!reproduced && !isolated.failedTests?.length) return pending(isolated);
+    for (const item of unit) failed[item.address] = reproduced ? 'BRANCH_INCOMPLETE' : 'BRANCH_GATE_FAIL';
+    helpers.write(path.join(root, 'lander.json'), {...state, failed: {...state.failed, ...failed}});
+  }
+  const remaining = heads.filter(item => !failed[item.address]);
+  if (!remaining.length) return {accepted: [], failed, pending: 'TASK_REJECTED', checked};
+  // One reduced full gate can publish. Its refusal never starts another full search in this run.
+  const result = checkedCandidate(state, repo, remaining, root, false, null, true);
+  return {...result, failed: {...failed, ...result.failed}};
+}
+function checkedCandidate(state, repo, heads, root, branchGates = false, failures = null, confirmation = false) {
   let accepted = [], failed = {};
   let excluded = false;
   const customSample = Boolean(repo.failureSampleCommand);
@@ -90,6 +144,12 @@ function checkedCandidate(state, repo, heads, root, branchGates = false, failure
   }
   if (checked.infrastructure) return interrupted(checked);
   if (checked.passed) return {accepted, failed, checked};
+  if (checked.incomplete) {
+    if (confirmation) return {accepted: [], failed, pending: 'GATE_INCOMPLETE', checked};
+    const result = incompleteCandidate(state, repo, accepted, root, checked);
+    return {...result, failed: {...failed, ...result.failed}};
+  }
+  if (confirmation) return {accepted: [], failed, pending: 'CANDIDATE_NOT_GREEN', checked};
   if (failures) return {accepted:[], failed, pending:excluded ? 'TASK_REJECTED' : 'CANDIDATE_NOT_GREEN', checked};
   if (customSample || repo.notReproduced?.command && !repo.noNewRed) {
     const receipt = checked.receipt && read(checked.receipt);

@@ -7,6 +7,32 @@ Before an additional full gate starts, its command time limits must fit the rema
 Otherwise the run reports `GATE_BUDGET_LOW`. It does not publish an unchecked candidate.
 After Medulla exits with `E_DEADLINE`, the final result records `TIMEOUT` and the actual engine error.
 
+A runner can report missing execution evidence with a separate log marker:
+
+```text
+GATE_INCOMPLETE64 <base64 JSON>
+```
+
+The JSON has `schema: 1`, `code: "INCOMPLETE"`, and `files: ["relative/entry.test.js"]`.
+An empty file list means that the runner cannot identify a file.
+This marker is not a Test result. It never gives permission to publish.
+Lander reads it only from an exit-2 check with a finished, unchanged receipt and a matching log digest.
+
+An INCOMPLETE gate does not start full baseline checks or full-prefix bisection.
+With one unambiguous owner per file, Lander samples that file on the target and its isolated branch.
+The target sample must show a passing case for each file. Skipped cases alone cannot prove a branch failure.
+The isolated sample must reproduce the incomplete file or an actual failed case.
+Only that proof rejects the branch. A missing command, ambiguous owner, or failed target sample leaves the batch pending.
+This diagnosis does not apply to `noNewRed` repositories.
+Its complete sample search has a 20-minute limit, reduced by `branchCheckTimeoutSeconds` when that limit is smaller.
+It also reserves the full confirmation and push budgets before a sample starts.
+The reduced candidate gets one full confirmation. Another refusal stops this run and preserves proven branch failures.
+Partial publication still requires that full confirmation to pass.
+
+With `redCandidateCache`, a proven BRANCH_INCOMPLETE refusal also excludes that exact branch unit from a later batch.
+Its identity includes the target commit, Task addresses, branch heads, repository settings, and workflow hash.
+A changed identity requires new evidence. Cached refusals retain the original sample proof and failure note.
+
 A compiler diagnostic stops the candidate with `BUILD_FAILED` before branch test isolation.
 `compilerFailurePatterns` can replace the default TypeScript and missing-export patterns for each repository.
 The result keeps the diagnostic output and the branches that changed the named source files.

@@ -1,4 +1,32 @@
 // Read paths and SQL identifiers from failed native test evidence.
+import fs from 'node:fs';
+import {createHash} from 'node:crypto';
+
+/** Read an incomplete gate marker only from a finished, unchanged receipt and its bound log. */
+export function incompleteFailure(receipt) {
+  if (receipt?.execution_finished !== true || receipt.unchanged !== true) return null;
+  const files = new Set(), evidence = [];
+  let found = false;
+  for (const check of receipt.checks ?? []) {
+    if (check.exit_code !== 2 || check.timed_out || check.stdout_matches !== true || !check.log) continue;
+    const bytes = fs.readFileSync(check.log);
+    if (createHash('sha256').update(bytes).digest('hex') !== check.sha256) continue;
+    for (const [, encoded] of bytes.toString('utf8').matchAll(/^GATE_INCOMPLETE64 ([A-Za-z0-9+/=]+)\r?$/gm)) {
+      if (encoded.length > 1024 * 1024) continue;
+      try {
+        const row = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
+        if (row.schema !== 1 || row.code !== 'INCOMPLETE' || !Array.isArray(row.files) || row.files.length > 10000 ||
+            row.files.some(file => typeof file !== 'string' || !file || file.length > 4096 ||
+              /^[-/]|[\\\x00-\x1f\x7f]/.test(file) || file.split('/').some(part => ['', '.', '..', '.git'].includes(part)))) continue;
+        found = true;
+        row.files.forEach(file => files.add(file));
+      } catch { /* Invalid evidence cannot identify a branch. */ }
+    }
+    evidence.push({log: check.log, sha256: check.sha256});
+  }
+  return found ? {code: 'INCOMPLETE', files: [...files].sort(), evidence} : null;
+}
+
 export function failedTestsByFile(rows, nativeLog = '') {
   const files = new Map();
   const add = (file, test) => {
