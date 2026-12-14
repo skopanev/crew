@@ -7,6 +7,7 @@ import {Joppa} from './mcp.mjs';
 import {members} from './flow-batch-api.mjs';
 import {load} from './flow-context.mjs';
 import {acquire} from './planning-claims.mjs';
+import {closeJoppaClients} from '../lane-launcher/joppa-api.mjs';
 
 const [mode, filename, directory, address, revisionText = '0'] = process.argv.slice(2);
 let config, folder;
@@ -14,7 +15,10 @@ try {
   folder = path.resolve(directory);
   config = configuration(filename, null, Number(process.env.PLANNING_JOPPA_INPUT ?? 0));
   if (mode === 'release') {
-    await release(config, folder, 'Selected worker did not start', true);
+    const timedOut = process.env.PLANNING_JOPPA_TIMEOUT_RELEASE === path.join(directory, 'artifacts/claim.json');
+    // A claim timeout must not count as a workflow failure, even if the release needs a retry.
+    if (timedOut) config = {...config, failure_escalation: undefined, failure_notes: false};
+    await release(config, folder, timedOut ? 'Selection claim timed out' : 'Selected worker did not start', true);
     require(!read(path.join(folder, 'artifacts/result.json')).needs_recovery, 'Selection claim needs recovery');
   } else {
     require(mode === 'acquire', 'Use acquire or release');
@@ -31,4 +35,6 @@ try {
 } catch (error) {
   if (config && fs.existsSync(path.join(folder, 'artifacts/claim.json'))) await release(config, folder, 'Selection claim failed: ' + error.message, true);
   console.error('planning-joppa: ' + error.message); process.exitCode = 2;
+} finally {
+  closeJoppaClients();
 }

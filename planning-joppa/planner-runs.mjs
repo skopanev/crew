@@ -26,7 +26,8 @@ export function pinPlannerConfig(raw, folder, args, env) {
 }
 
 // The dispatcher waits for the native claim before it starts a worker.
-export async function selectionClaim(mode, root, args, env, address = '', revision = 0) {
+export async function selectionClaim(mode, root, args, env, address = '', revision = 0,
+  timeoutMs = mode === 'acquire' ? 180_000 : 0) {
   if (mode === 'release' && !env.PLANNING_JOPPA_CLAIM) return env;
   if (!Number.isSafeInteger(revision) || revision < 0) throw new Error('Invalid selection revision');
   const name = new Date().toLocaleString('sv-SE').replace(' ', '_').replaceAll(':', '-') + '-' + randomUUID().slice(0, 8);
@@ -35,14 +36,33 @@ export async function selectionClaim(mode, root, args, env, address = '', revisi
   const file = path.join(folder, 'artifacts', 'claim.json');
   const config = args[args.indexOf('--config') + 1];
   const engineRoot = env.CREW_ENGINE_ROOT || fileURLToPath(new URL('../', import.meta.url));
-  let errors = '';
+  let errors = '', timer, timedOut = false;
   const code = await new Promise((resolve, reject) => {
     const child = spawn('bun', ['run', '--cwd', engineRoot, 'flow:claim', mode, config, folder, address, String(revision)],
-      {env: {...env, PLANNING_JOPPA_CLAIM: ''}, stdio: ['ignore', 'ignore', 'pipe']});
+      {env: {...env, PLANNING_JOPPA_CLAIM: ''}, detached: timeoutMs > 0, stdio: ['ignore', 'ignore', 'pipe']});
+    // Stop the wrapper and the CLI together. Keep the original PID across Bun exit events.
+    const group = {pid: child.pid};
+    const stop = signal => {
+      timedOut = true;
+      try { signalGroup(group, signal); } catch (error) { reject(error); return; }
+      timer = signal === 'SIGTERM' ? setTimeout(stop, 5000, 'SIGKILL') :
+        setTimeout(() => reject(new Error(`Claim process did not close. Check ${file} before recovery`)), 5000);
+    };
+    if (timeoutMs) timer = setTimeout(stop, timeoutMs, 'SIGTERM');
     child.stderr.on('data', data => { errors = (errors + data).slice(-4096); });
     child.once('error', reject);
     child.once('close', resolve);
-  });
+  }).finally(() => clearTimeout(timer));
+  if (timedOut) {
+    const message = `Selection claim ${mode} timed out after ${timeoutMs} ms. Check ${file}`;
+    // The server can accept a claim before the CLI exits. No worker has started.
+    if (mode === 'acquire' && fs.existsSync(file)) {
+      const recovery = {...env, PLANNING_JOPPA_CLAIM: file, PLANNING_JOPPA_TIMEOUT_RELEASE: file};
+      try { await selectionClaim('release', root, args, recovery, '', 0, timeoutMs); }
+      catch (error) { throw new Error(`${message}. Recovery failed: ${error.message}`); }
+    }
+    throw new Error(message);
+  }
   if (code !== 0) throw new Error(errors.trim() || `Selection claim ${mode} exited ${code}`);
   return mode === 'release' ? env : {...env, MEDULLA_RUN_DIR_NAME: name, PLANNING_JOPPA_CLAIM: file};
 }
