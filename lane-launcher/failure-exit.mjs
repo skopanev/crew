@@ -1,14 +1,59 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {api, batchRequest} from './joppa-common.mjs';
-import {nodeAssignee, saveNode} from './joppa-nodes.mjs';
+import {nodeAssignee, nodeStage, saveNode} from './joppa-nodes.mjs';
 import {repairSettings, repairAttempts} from './repair-delivery.mjs';
 import {overtimeTerminalFields} from './overtime-policy.mjs';
 
+// Match explicit environment codes. A generic timeout or gate refusal does not prove an environment fault.
+export const infrastructureFailure = code => ['GATE_INFRA', 'JOPPA_UNAVAILABLE', 'JOPPA_BUDGET_EXHAUSTED',
+  'NO_GIT_KEY', 'FETCH_FAILED', 'WORKTREE_PREEXISTED', 'LANE_STARTUP_FAILED', 'STARTUP_INTERRUPTED'].includes(code);
+export const INFRA_HOLD_TAG = 'infra-hold';
+
+// A journal timeout can hide the original gate signal in the notification.
+export function failureOrigin(result, artifacts) {
+  if (result.code === 73) return {signal: 'WORKTREE_PREEXISTED'};
+  const file = artifacts && path.join(artifacts, 'origin.json');
+  const origin = file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+  if (!origin.signal && infrastructureFailure(result.reasonCode)) return { ...origin, signal: result.reasonCode };
+  return origin;
+}
+
+function infrastructureChanges(object, code) {
+  const previous = object.document.data.infra_failures ?? 0, count = previous + 1;
+  if (!Number.isSafeInteger(previous) || previous < 0 || !Number.isSafeInteger(count))
+    throw new Error('Task infra_failures must be a nonnegative integer below its limit');
+  const tags = object.document.data.tags ?? [];
+  if (!Array.isArray(tags)) throw new Error('Task tags must be an array');
+  return {infra_failures: count, ...(count >= 3 || code === 'WORKTREE_PREEXISTED'
+    ? {tags: [...new Set([...tags, INFRA_HOLD_TAG])]} : {})};
+}
+
+function infrastructureReason(reason, changes) {
+  return `${reason} Infrastructure failure count: ${changes.infra_failures}/3.` +
+    (changes.tags?.includes(INFRA_HOLD_TAG)
+      ? ` Retry paused by ${INFRA_HOLD_TAG}. Fix the environment, reset infra_failures and remove the hold tag before retrying.`
+      : ' Keep this Task available for a retry.');
+}
+
+export function infrastructureSave(object, code, reason) {
+  const stage = nodeStage(object);
+  if (typeof stage !== 'string' || !stage.trim()) throw new Error('Infrastructure retry needs the current Task stage');
+  const infra = infrastructureChanges(object, code);
+  return saveNode(object, {assignee: undefined, stage, ...infra}, infrastructureReason(reason, infra));
+}
+
 // Persist this single request before sending it. Replays use its request ID and never increment a counter again.
-export async function failureRequest(run, objects, reason, {parent: defectParent, changes = {}} = {}) {
+export async function failureRequest(run, objects, reason, {parent: defectParent, changes = {}, infrastructure = null} = {}) {
   const operations = [], parents = new Map();
   for (const object of objects) {
     const assignee = nodeAssignee(object);
     if (assignee && assignee !== run.claim?.assignee) throw new Error('Task holder changed; failure outcome refused');
+    if (infrastructure) {
+      if (!assignee) throw new Error('Infrastructure retry needs an active Task claim');
+      operations.push({command: infrastructureSave(object, infrastructure, reason)});
+      continue;
+    }
     const policy = repairSettings(run.config), taskChanges = {...overtimeTerminalFields(run, object), ...changes};
     let stuck = false, failure = reason;
     if (policy) {

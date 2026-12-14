@@ -4,11 +4,11 @@ import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {api, batchRequest, mutateTasks, claimTasks, sameContract} from './joppa-common.mjs';
 import {save} from './runtime.mjs';
-import {nodeAssignee, saveNode} from './joppa-nodes.mjs';
+import {nodeAssignee, nodeStage, saveNode} from './joppa-nodes.mjs';
 import {heldBy} from './joppa-claims.mjs';
 import {writerGone, checkoutPath} from './retained-checkout.mjs';
 import {repairSettings, repairCandidate, repairParentReady, failedRepairChanges} from './repair-delivery.mjs';
-import {failureRequest} from './failure-exit.mjs';
+import {failureRequest, failureOrigin, infrastructureFailure, infrastructureSave, INFRA_HOLD_TAG} from './failure-exit.mjs';
 import {overtimeTerminalFields} from './overtime-policy.mjs';
 const need = (ok, message) => { if (!ok) throw new Error('DELIVERY_REPAIR: ' + message); };
 
@@ -22,14 +22,19 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
   const task = objects[0], source = run.repairDelivery;
   need(repairCandidate(run.config, task) && task.document.data.delivery.head === source.head &&
     task.document.data.delivery.branch === source.branch, 'the saved branch identity changed during repair');
-  let origin = {};
-  if (artifacts && fs.existsSync(path.join(artifacts, 'origin.json'))) origin = JSON.parse(fs.readFileSync(path.join(artifacts, 'origin.json')));
+  const origin = failureOrigin(result, artifacts);
   const defect = origin.signal === 'AC_DEFECT';
+  const infrastructure = run.repairFailureRequest ? run.repairFailureInfrastructure === true :
+    infrastructureFailure(origin.signal);
   const file = artifacts && path.join(artifacts, 'failure.txt');
   const finding = (file && fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : origin.message || result.error || 'Repair did not finish').slice(0, 2500);
   if (!run.repairFailureRequest) {
     need(heldBy(run, task), 'only this run can release its repair claim');
-    const commands = [saveNode(task, {...overtimeTerminalFields(run, task), assignee: undefined, ...failedRepairChanges(run.config, task), ...(defect ? {stage: policy.defectTaskStage} : {})}, 'Release this repair claim and preserve the original pending branch.')];
+    run.repairFailureInfrastructure = infrastructure;
+    const commands = [infrastructure
+      ? infrastructureSave(task, origin.signal, `${origin.signal}: ${finding}`)
+      : saveNode(task, {...overtimeTerminalFields(run, task), assignee: undefined, ...failedRepairChanges(run.config, task),
+        ...(defect ? {stage: policy.defectTaskStage} : {})}, 'Release this repair claim and preserve the original pending branch.')];
     if (defect) {
       const parent = await read('joppa_objects', {address: task.document.parent});
       const schema = (await read('joppa_tree', {})).schema, field = schema.types?.[parent.kind]?.fields?.stage;
@@ -47,12 +52,17 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
   }
   await mutateTasks(run, run.repairFailureRequest);
   const confirmed = await read('joppa_objects', {address: task.address});
+  const savedChanges = run.repairFailureRequest.operations.find(({command}) =>
+    command.op === 'save_object' && command.kind + ':' + command.id === task.address).command.data;
   need(confirmed?.address === task.address && confirmed.historical === false && confirmed.document?.present === true &&
     !nodeAssignee(confirmed) && repairCandidate(run.config, confirmed) &&
-    isDeepStrictEqual(confirmed.document.data[policy.attemptField], run.repairFailureRequest.operations.find(({command}) =>
-      command.op === 'save_object' && command.kind + ':' + command.id === task.address).command.data[policy.attemptField]) &&
+    isDeepStrictEqual(confirmed.document.data[policy.attemptField], Object.hasOwn(savedChanges, policy.attemptField)
+      ? savedChanges[policy.attemptField] : task.document.data[policy.attemptField]) &&
     confirmed.document.data.delivery.head === source.head && confirmed.document.data.delivery.branch === source.branch,
   'the release did not confirm the original red pending branch');
+  if (infrastructure) need(nodeStage(confirmed) === savedChanges.stage && confirmed.document.data.infra_failures === savedChanges.infra_failures &&
+    (!savedChanges.tags || isDeepStrictEqual(confirmed.document.data.tags, savedChanges.tags)),
+  'the infrastructure counter and hold tag were not confirmed');
   const parentSave = run.repairFailureRequest.operations.map(row => row.command).find(command =>
     command.op === 'save_object' && command.kind + ':' + command.id !== task.address);
   if (parentSave) {
@@ -62,6 +72,11 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
   }
   run.releaseConfirmed = true;
   result.released = true; result.repairPending = true; result.held = false; result.blocked = false;
-  result.tasks = [{address: task.address, revision: confirmed.current_revision, status: parentSave ? 'returned' : 'pending'}];
+  if (infrastructure) {
+    result.infrastructureFailure = true;
+    result.infrastructureHeld = confirmed.document.data.tags?.includes(INFRA_HOLD_TAG) === true;
+  }
+  result.tasks = [{address: task.address, revision: confirmed.current_revision,
+    status: result.infrastructureHeld ? 'infra_hold' : parentSave ? 'returned' : 'pending'}];
   save(stateFile, run);
 }

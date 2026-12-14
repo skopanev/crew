@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import {save} from './runtime.mjs';
 import {api, batchRequest, mutateTasks, claimTasks} from './joppa-common.mjs';
 import {writerGone, checkoutPath, recordRetained} from './retained-checkout.mjs';
 import {nodeAssignee, nodeStage} from './joppa-nodes.mjs';
-import {failureRequest} from './failure-exit.mjs';
+import {failureRequest, failureOrigin, infrastructureFailure, INFRA_HOLD_TAG} from './failure-exit.mjs';
 import {completionEvent, reasonCode} from '../notify.mjs';
 const require = (condition, message) => { if (!condition) throw new Error(message); };
 const text = value => typeof value === 'string' && value.trim();
@@ -48,7 +49,10 @@ export async function failTask(run, stateFile, result, artifacts, {claims, objec
       }
     }
   }
-  const code = preexisting ? 'WORKTREE_PREEXISTED' : reasonCode(completionEvent(run, result, artifacts));
+  const {signal} = failureOrigin(result, artifacts);
+  const code = infrastructureFailure(signal) ? signal : reasonCode(completionEvent(run, result, artifacts));
+  // A saved request keeps its original classification and operations during recovery.
+  const infrastructure = run.blockRequest ? run.failureInfrastructure === true : infrastructureFailure(code);
   // Record a clean retained checkout once its writer is gone. A later claim of this Task may reuse it.
   if (!preexisting && claims.length === 1 && !run.blockRequest && run.retained === undefined) {
     run.retained = recordRetained(run, artifacts);
@@ -56,14 +60,18 @@ export async function failTask(run, stateFile, result, artifacts, {claims, objec
   }
   const stage = run.config.FAILED_TASK_STAGE;
   require(text(stage) && stage === stage.trim(), 'FAILED_TASK_STAGE is required before a failed Task can be released');
-  run.blockRequest ||= await failureRequest(run, objects, `${code}: ${(failure || 'Lane failed').trim()}`);
+  if (!run.blockRequest) {
+    run.failureInfrastructure = infrastructure;
+    run.blockRequest = await failureRequest(run, objects, `${code}: ${(failure || 'Lane failed').trim()}`,
+      {infrastructure: infrastructure ? code : null});
+  }
   persist();
   await mutateTasks(run, run.blockRequest);
   result.tasks = [];
   for (const claim of claims) {
     const requested = op => run.blockRequest.operations.find(({command}) => command.op === op &&
       (command.target ?? `${command.kind}:${command.id}`) === claim.address)?.command;
-    const expectedStage = requested('save_object')?.data?.stage;
+    const savedChanges = requested('save_object')?.data, expectedStage = savedChanges?.stage;
     const archived = Boolean(requested('archive_object')) || !requested('save_object');
     const confirmed = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: claim.address});
     if (archived) {
@@ -73,11 +81,24 @@ export async function failTask(run, stateFile, result, artifacts, {claims, objec
       continue;
     }
     require(confirmed.address === claim.address && confirmed.historical === false &&
-      confirmed.document?.present === true && !nodeAssignee(confirmed) && [stage, 'failed'].includes(expectedStage) && nodeStage(confirmed) === expectedStage,
+      confirmed.document?.present === true && !nodeAssignee(confirmed) &&
+      (infrastructure || [stage, 'failed'].includes(expectedStage)) && nodeStage(confirmed) === expectedStage,
       'Joppa did not confirm every Task block; outcome requires inspection');
-    result.tasks.push({address: claim.address, status: 'blocked', revision: confirmed.current_revision});
+    if (infrastructure) require(confirmed.document.data.infra_failures === savedChanges.infra_failures &&
+      (!savedChanges.tags || isDeepStrictEqual(confirmed.document.data.tags, savedChanges.tags)),
+    'Joppa did not confirm the infrastructure counter and hold tag');
+    result.tasks.push({address: claim.address, status: infrastructure
+      ? confirmed.document.data.tags?.includes(INFRA_HOLD_TAG) ? 'infra_hold' : 'requeued'
+      : 'blocked', revision: confirmed.current_revision});
   }
-  result.blockConfirmed = true;
+  result.blockConfirmed = !infrastructure;
+  if (infrastructure) {
+    run.releaseConfirmed = true;
+    const infrastructureHeld = result.tasks.some(task => task.status === 'infra_hold');
+    Object.assign(result, {released: true, requeued: !infrastructureHeld, infrastructureFailure: true, infrastructureHeld,
+      held: false, blocked: false, reasonCode: code});
+    persist();
+  }
 }
 
 export async function noteHeldTask(run, stateFile, reason) {
