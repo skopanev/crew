@@ -52,6 +52,7 @@ export async function finishTask(run, stateFile, result, artifacts) {
     return objects;
   };
   const verifySavedContexts = async () => {
+    const resets = [];
     const dependencies = dependencyCheck((tool, args) =>
       api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}));
     for (const context of new Map(claims.filter(claim => claim.parent).map(claim => [claim.parent.address, claim.parent])).values()) {
@@ -61,6 +62,8 @@ export async function finishTask(run, stateFile, result, artifacts) {
       require(parent.address === context.address && contextLive(parent) && (await dependencies(context.address)).ready,
         'Task parent context needs review; completion refused');
       require(sameContract(parent, context, run.claim), 'Task parent context changed during execution; package completion refused');
+      if ((context.criterion || parent.kind === 'ac') && parent.document.data.lane_no_commit > 0)
+        resets.push(saveNode(parent, {lane_no_commit: 0}, 'The lane published a checked commit for this criterion.'));
     }
     for (const context of run.claim.contexts || []) {
       const parent = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: context.address});
@@ -70,6 +73,7 @@ export async function finishTask(run, stateFile, result, artifacts) {
         sameContext(parent, context, run.claim),
         `Package acceptance context changed during execution: ${context.address}; completion refused`);
     }
+    return resets;
   };
   const objects = await currentTasks(result.code === 0, result.code !== 0);
   if (await requeueRecoveryConflict(run, stateFile, result, artifacts, objects)) return;
@@ -95,11 +99,11 @@ export async function finishTask(run, stateFile, result, artifacts) {
     } else require(remote === sha, 'Remote branch does not confirm the checked SHA; Task remains held');
     const followups = path.join(artifacts, 'followups.txt');
     const findings = fs.existsSync(followups) ? fs.readFileSync(followups, 'utf8').trim() : '';
-    await verifySavedContexts();
+    const resets = await verifySavedContexts();
     const current = await currentTasks(true), runId = path.basename(path.dirname(stateFile));
-    const refresh = async () => { await verifySavedContexts(); return currentTasks(true); };
+    const refresh = async () => ({resets: await verifySavedContexts(), objects: await currentTasks(true)});
     if (run.config.delivery === 'branch' && report.endsWith('landing.txt')) {
-      await recordPendingDelivery({run, objects: current, sha, branch: target, runId, persist, result, refresh});
+      await recordPendingDelivery({run, objects: current, sha, branch: target, runId, persist, result, refresh, resets});
       return;
     }
     // Recompute the frozen test bindings and the missing (AC, test) nodes, also for a saved request.
@@ -113,7 +117,7 @@ export async function finishTask(run, stateFile, result, artifacts) {
     const bindings = frozenBindings(run, artifacts, current, coveredBy(run.config, schema.types));
     const nodes = bindings.rows.length ? await missingTestNodes(read, schema, bindings.rows) : [];
     require(nodes.length === 0, 'TEST_NODES_MISSING: Writer must prepare the Test nodes; a lane writes only its own Tasks.');
-    packageBudget(current.length, 0);
+    packageBudget(current.length, resets.length);
     run.testBindings = {status: bindings.status, gaps: bindings.gaps, nodes: nodes.length};
     const bound = object => bindings.rows.filter(row => row.task === object.address)
       .map(({ac, check, test}) => ({ac, check, test}));
@@ -123,11 +127,12 @@ export async function finishTask(run, stateFile, result, artifacts) {
         saveNode(object, {...overtimeTerminalFields(run, object), assignee: undefined, commit: sha, stage: stages[index], ...(bound(object).length ? {test_bindings: bound(object)} : {})},
           `${evidence.trim()}\nTask: ${object.address}\nPackage Tasks: ${claims.map(claim => claim.address).join(', ')}\nRequired gates and independent review passed. Run: ${runId}${findings ? '\nNonblocking findings:\n' + findings : ''}`),
         {op: 'archive_object', target: object.address, revision: {$ref: `done${index}/saved_revision`}, reason: `Crew lane landed ${sha}.`}]),
-        ]);
+        ...resets]);
       current.forEach((_, index) => { run.completionRequest.operations[index * 2].ref = `done${index}`; });
     }
     const operations = run.completionRequest.operations;
-    require(operations.length === claims.length * 2 && claims.every((claim, index) => {
+    require(isDeepStrictEqual(operations.slice(claims.length * 2).map(row => row.command), resets) &&
+      operations.length === claims.length * 2 + resets.length && claims.every((claim, index) => {
       const [{command: save, ref}, {command: archive}] = operations.slice(index * 2, index * 2 + 2);
       return save.op === 'save_object' && `${save.kind}:${save.id}` === claim.address && save.data?.commit === sha &&
         save.data.stage === stages[index] &&
@@ -138,13 +143,14 @@ export async function finishTask(run, stateFile, result, artifacts) {
     persist();
     // Save receipts carry the saved object. Archive receipts carry the command with the resolved revision.
     const receipt = await writeOutcome(run, 'completionRequest', persist, refresh);
-    require(Array.isArray(receipt?.results) && receipt.results.length === operations.length,
+    const sent = run.completionRequest.operations;
+    require(Array.isArray(receipt?.results) && receipt.results.length === sent.length,
       'Joppa batch response is incomplete; Tasks remain held for inspection');
     claims.forEach((claim, index) => {
       const [saved, archived] = receipt.results.slice(index * 2, index * 2 + 2);
       const revision = saved.object?.revision;
       require(saved.command?.op === 'save_object' && saved.object?.address === claim.address && Number.isSafeInteger(revision) &&
-        revision >= operations[index * 2].command.revision && archived.command?.op === 'archive_object' && !archived.object &&
+        revision >= sent[index * 2].command.revision && archived.command?.op === 'archive_object' && !archived.object &&
         archived.command.target === claim.address && archived.command.revision === revision,
       'Joppa batch response does not map to the requested Task; inspect the saved request');
     });

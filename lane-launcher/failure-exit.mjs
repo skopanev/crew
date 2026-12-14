@@ -71,7 +71,8 @@ export async function failureRequest(run, objects, reason, {parent: defectParent
   for (const parent of parents.values()) {
     // A package can contain several Tasks of this AC. Count the lane only once.
     const update = {stage: defectParent ? run.config.repairDelivery.returnStage : 'to_decide'};
-    if (!defectParent && ['NOTHING_DONE', 'REVIEW_LOOP', 'SCOPE_MISMATCH'].includes(code)) {
+    // A final timeout can return the AC to planning without a retry.
+    if (!defectParent && !infrastructureFailure(code) && run.overtimeRecord?.requeued !== false) {
       const previous = parent.document.data.lane_no_commit ?? 0;
       if (!Number.isSafeInteger(previous) || previous < 0 || !Number.isSafeInteger(previous + 1))
         throw new Error('Invalid lane failure count');

@@ -20,7 +20,7 @@ export function validatePendingDelivery(config) {
   'Branch delivery needs pendingDeliveryData: a nonempty native data patch without host-owned fields');
 }
 
-export async function recordPendingDelivery({run, objects, sha, branch, runId, persist, result, refresh}) {
+export async function recordPendingDelivery({run, objects, sha, branch, runId, persist, result, refresh, resets = []}) {
   validatePendingDelivery(run.config);
   require(!run.completionRequest, 'An earlier branch completion request needs recovery before pending delivery');
   const saved = run.pendingDeliveryRequest?.operations[0]?.command.data.delivery;
@@ -40,7 +40,7 @@ export async function recordPendingDelivery({run, objects, sha, branch, runId, p
   };
   const commandsFor = nodes => nodes.map(node => saveNode(node, {...overtimeTerminalFields(run, node), ...changes, ...(run.repairDelivery ? clearRepairMarkers(run.config, node) : staleRed(node))},
     `Checked branch ${branch} at ${sha} waits for target ${run.repository.targetBranch}. Run: ${runId}`));
-  const commands = commandsFor(objects);
+  const commands = [...commandsFor(objects), ...resets];
   if (run.pendingDeliveryRequest) {
     require(isDeepStrictEqual(run.pendingDeliveryRequest.operations.map(row => row.command), commands),
       'Saved branch handoff differs from the checked publication; inspect its receipt');
