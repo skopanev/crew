@@ -88,7 +88,7 @@ export async function failTask(run, stateFile, result, artifacts, {claims, objec
       (!savedChanges.tags || isDeepStrictEqual(confirmed.document.data.tags, savedChanges.tags)),
     'Joppa did not confirm the infrastructure counter and hold tag');
     result.tasks.push({address: claim.address, status: infrastructure
-      ? confirmed.document.data.tags?.includes(INFRA_HOLD_TAG) ? 'infra_hold' : 'requeued'
+      ? confirmed.document.data.tags?.includes(run.config.infrastructureHoldTag ?? INFRA_HOLD_TAG) ? 'infra_hold' : 'requeued'
       : 'blocked', revision: confirmed.current_revision});
   }
   result.blockConfirmed = !infrastructure;

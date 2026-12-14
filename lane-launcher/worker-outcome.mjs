@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {save, read} from './runtime.mjs';
 import {finishTask, noteHeldTask} from './joppa.mjs';
+import {INFRA_HOLD_TAG} from './failure-exit.mjs';
 import {removeEmptyDiscardCheckout} from './failed-checkout.mjs';
 import {stopRunContainers} from './container-cleanup.mjs';
 import {branchOutcome} from './branch-outcome.mjs';
@@ -130,7 +131,7 @@ export async function recordTaskOutcome({run, stateFile, result, artifacts, anno
     if (result.released) {
       announce(result.checkpointed
         ? `[lane] RELEASED ${tasks} · checkpoint ${run.recovery.sha.slice(0, 12)} saved on ${run.recovery.ref}; Joppa confirmed`
-        : result.infrastructureFailure ? `[lane] RELEASED ${tasks} · infrastructure failure; ${result.infrastructureHeld ? 'infra-hold' : 'retry available'}; defect counters unchanged; Joppa confirmed`
+        : result.infrastructureFailure ? `[lane] RELEASED ${tasks} · infrastructure failure; ${result.infrastructureHeld ? (run.config.infrastructureHoldTag ?? INFRA_HOLD_TAG) : 'retry available'}; defect counters unchanged; Joppa confirmed`
         : result.recoveryConflict ? `[lane] REQUEUED ${tasks} · recovery failed; fresh implementation without the patch; Joppa confirmed`
         : result.requeued ? `[lane] REQUEUED ${tasks} · time budget ${result.overtime.count}/${result.overtime.limit}; saved work will resume; Joppa confirmed`
         : result.repairPending ? `[lane] REPAIR_PENDING ${tasks} · original branch and failure evidence preserved; Joppa confirmed`

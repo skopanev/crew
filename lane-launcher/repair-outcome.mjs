@@ -32,7 +32,7 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
     need(heldBy(run, task), 'only this run can release its repair claim');
     run.repairFailureInfrastructure = infrastructure;
     const commands = [infrastructure
-      ? infrastructureSave(task, origin.signal, `${origin.signal}: ${finding}`)
+      ? infrastructureSave(task, origin.signal, `${origin.signal}: ${finding}`, run.config.infrastructureHoldTag)
       : saveNode(task, {...overtimeTerminalFields(run, task), assignee: undefined, ...failedRepairChanges(run.config, task),
         ...(defect ? {stage: policy.defectTaskStage} : {})}, 'Release this repair claim and preserve the original pending branch.')];
     if (defect) {
@@ -74,7 +74,7 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
   result.released = true; result.repairPending = true; result.held = false; result.blocked = false;
   if (infrastructure) {
     result.infrastructureFailure = true;
-    result.infrastructureHeld = confirmed.document.data.tags?.includes(INFRA_HOLD_TAG) === true;
+    result.infrastructureHeld = confirmed.document.data.tags?.includes(run.config.infrastructureHoldTag ?? INFRA_HOLD_TAG) === true;
   }
   result.tasks = [{address: task.address, revision: confirmed.current_revision,
     status: result.infrastructureHeld ? 'infra_hold' : parentSave ? 'returned' : 'pending'}];

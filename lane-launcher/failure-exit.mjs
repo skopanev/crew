@@ -19,28 +19,28 @@ export function failureOrigin(result, artifacts) {
   return origin;
 }
 
-function infrastructureChanges(object, code) {
+function infrastructureChanges(object, code, tag) {
   const previous = object.document.data.infra_failures ?? 0, count = previous + 1;
   if (!Number.isSafeInteger(previous) || previous < 0 || !Number.isSafeInteger(count))
     throw new Error('Task infra_failures must be a nonnegative integer below its limit');
   const tags = object.document.data.tags ?? [];
   if (!Array.isArray(tags)) throw new Error('Task tags must be an array');
   return {infra_failures: count, ...(count >= 3 || code === 'WORKTREE_PREEXISTED'
-    ? {tags: [...new Set([...tags, INFRA_HOLD_TAG])]} : {})};
+    ? {tags: [...new Set([...tags, tag])]} : {})};
 }
 
-function infrastructureReason(reason, changes) {
+function infrastructureReason(reason, changes, tag) {
   return `${reason} Infrastructure failure count: ${changes.infra_failures}/3.` +
-    (changes.tags?.includes(INFRA_HOLD_TAG)
-      ? ` Retry paused by ${INFRA_HOLD_TAG}. Fix the environment, reset infra_failures and remove the hold tag before retrying.`
+    (changes.tags?.includes(tag)
+      ? ` Retry paused by ${tag}. Fix the environment, reset infra_failures and remove the hold tag before retrying.`
       : ' Keep this Task available for a retry.');
 }
 
-export function infrastructureSave(object, code, reason) {
+export function infrastructureSave(object, code, reason, tag = INFRA_HOLD_TAG) {
   const stage = nodeStage(object);
   if (typeof stage !== 'string' || !stage.trim()) throw new Error('Infrastructure retry needs the current Task stage');
-  const infra = infrastructureChanges(object, code);
-  return saveNode(object, {assignee: undefined, stage, ...infra}, infrastructureReason(reason, infra));
+  const infra = infrastructureChanges(object, code, tag);
+  return saveNode(object, {assignee: undefined, stage, ...infra}, infrastructureReason(reason, infra, tag));
 }
 
 // Persist this single request before sending it. Replays use its request ID and never increment a counter again.
@@ -51,7 +51,7 @@ export async function failureRequest(run, objects, reason, {parent: defectParent
     if (assignee && assignee !== run.claim?.assignee) throw new Error('Task holder changed; failure outcome refused');
     if (infrastructure) {
       if (!assignee) throw new Error('Infrastructure retry needs an active Task claim');
-      operations.push({command: infrastructureSave(object, infrastructure, reason)});
+      operations.push({command: infrastructureSave(object, infrastructure, reason, run.config.infrastructureHoldTag)});
       continue;
     }
     const policy = repairSettings(run.config), taskChanges = {...overtimeTerminalFields(run, object), ...changes};

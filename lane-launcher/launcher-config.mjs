@@ -88,6 +88,12 @@ export function configFrom(file, env = process.env, {dryRun = false, bytes = nul
   if (config.hooks === undefined) config.hooks = defaultHooks;
   if (config.workflow === undefined) config.workflow = defaultWorkflow;
   validateWorkflowVars(config.workflow, config.vars);
+  if (config.infrastructureHoldTag !== undefined) {
+    const tag = config.infrastructureHoldTag;
+    if (typeof tag !== 'string' || !tag || tag.trim() !== tag || /[\x00-\x1f\x7f]/.test(tag) ||
+        !config.joppa.excludeTags?.includes(tag))
+      throw new Error('infrastructureHoldTag must name a single-line Task tag in joppa.excludeTags');
+  }
   if (!config.launchLanes) return config;
   validateHooks(config.hooks);
   validateWorkflow(config.workflow);
