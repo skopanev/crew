@@ -26,19 +26,24 @@ export async function configuredSelection({config, root, tokenFile, signal, rows
   };
   const profiles=(config.inputs || [{}]).map((profile,input)=>({input,
     profile:{...config,...profile,inputs:undefined}}));
-  // Tag profiles share one native queue. Admission still uses the matching input.
-  const grouped=urgentTag(config)!==undefined&&config.inputs?.length&&!config.batch&&!config.slot&&
-    config.selection?.data?.tags===undefined&&profiles.some(({profile})=>profile.selection?.data?.tags===undefined)&&
+  // Compatible stages and tags share one query. Each row keeps its matching input.
+  const urgentTagName=urgentTag(config);
+  const selection=config.selection ?? profiles.find(({profile})=>profile.selection?.data?.tags===undefined)?.profile.selection;
+  const grouped=config.inputs?.length&&selection&&!config.batch&&!config.slot&&
+    selection.data?.tags===undefined&&
+    (profiles.every(({profile})=>typeof profile.selection?.data?.stage==='string') ||
+      profiles.every(({profile})=>isDeepStrictEqual(profile.selection?.data?.stage,selection.data?.stage)))&&profiles.some(({profile})=>profile.selection?.data?.tags===undefined)&&
     profiles.every(({profile})=>!profile.slot&&!profile.batch&&
-      isDeepStrictEqual({...profile.selection,data:{...profile.selection?.data,tags:undefined}},
-        {...config.selection,data:{...config.selection?.data,tags:undefined}})&&
+      isDeepStrictEqual({...profile.selection,data:{...profile.selection?.data,tags:undefined,stage:undefined}},
+        {...selection,data:{...selection.data,tags:undefined,stage:undefined}})&&
       ['order','exclude_tags','wait_for_dependencies'].every(key=>isDeepStrictEqual(profile[key],config[key]))&&
       (profile.selection.data?.tags===undefined||Array.isArray(profile.selection.data.tags)));
-  const repositories=profiles.map(({profile})=>profile.selection?.data?.repository);
+  const repositories=profiles.filter(({profile})=>!profile.slot || !occupied?.get(profile.slot))
+    .map(({profile})=>profile.selection?.data?.repository);
   const scopes=profiles.map(({profile})=>JSON.stringify({selection:{...profile.selection,
     data:{...profile.selection?.data,repository:undefined}},order:profile.order,
     exclude_tags:profile.exclude_tags,exclude_children:profile.exclude_children,wait_for_dependencies:profile.wait_for_dependencies}));
-  const slotted=profiles.every(({profile},index)=>profile.slot&&typeof repositories[index]==='string'&&scopes[index]===scopes[0]);
+  const slotted=profiles.every(({profile},index)=>profile.slot&&typeof profile.selection?.data?.repository==='string'&&scopes[index]===scopes[0]);
   const snapshots=new Map();
   const service={joppa:{url:config.url,mcpCommand:config.mcp_command}};
   const selectedRead=async(tool,args)=>{
@@ -49,7 +54,7 @@ export async function configuredSelection({config, root, tokenFile, signal, rows
   };
   let count=0,filtered=0,next=null,queueComplete=true;
   if(pool.size>=concurrency)return {count,filtered,next,candidates,queue,occupied,stats,queueComplete:false};
-  const passes=grouped?[{profile:{...config,inputs:undefined}}]:config.priority_children&&profiles.length>1?[...profiles.map(entry=>({...entry,priority:true})),
+  const passes=grouped?[{profile:{...config,selection,inputs:undefined}}]:config.priority_children&&profiles.length>1?[...profiles.map(entry=>({...entry,priority:true})),
     ...profiles.map(entry=>({...entry,priority:false}))]:profiles;
   for(const entry of passes){
     const {input,profile}=entry;
@@ -65,15 +70,18 @@ export async function configuredSelection({config, root, tokenFile, signal, rows
         return snapshots.get(key);
       }
       const {repository,...data}=args.data ?? {};
-      const query={...args,workspace:profile.workspace,...(slotted?{limit:100,data,
+      const query={...args,workspace:profile.workspace,...(slotted?{limit:profile.batch?args.limit:Math.min(100,concurrency-pool.size),data,
         data_any:{...args.data_any,repository:repositories},fields:[...new Set([...(args.fields ?? []),'data.repository'])]}:{})};
       if(grouped){
-        query.tiers=[true,false].flatMap(urgent=>(config.priority_children?[true,false]:[undefined]).flatMap(priority=>
+        const stages=profiles.map(({profile})=>profile.selection.data?.stage);
+        if(stages.every(stage=>typeof stage==='string')){
+          query.data={...query.data}; delete query.data.stage;
+          query.data_any={stage:[...new Set(stages)],...query.data_any};
+        }
+        query.tiers=(urgentTagName?[true,false]:[false]).flatMap(urgent=>(config.priority_children?[true,false]:[undefined]).flatMap(priority=>
           profiles.flatMap(({profile},index)=>{
             const scoped=selectionQuery(profile,profile.selection,{fields:args.fields,order:args.order});
-            // Parent ranking reads one tier at a time. Keep that boundary across grouped profiles.
-            scoped.tiers=scoped.tiers.filter(tier=>Boolean(tier.data_any?.tags?.includes(urgentTag(config)))===urgent &&
-              (args.tiers?.length!==1 || isDeepStrictEqual(tier,args.tiers[0])));
+            scoped.tiers=(scoped.tiers ?? [{}]).filter(tier=>Boolean(tier.data_any?.tags?.includes(urgentTagName))===urgent);
             return childQuery(profile,scoped,{priority}).tiers.flatMap(tier=>missingProfileTags(profiles,index).map(tags=>
               ({...tier,data:{...profile.selection.data,...tier.data},...(tags.length?{data_none:{...tier.data_none,
                 tags:[...new Set([...(tier.data_none?.tags||[]),...tags])]}}:{})})));
@@ -82,14 +90,15 @@ export async function configuredSelection({config, root, tokenFile, signal, rows
         return selectedRead(tool,query);
       }
       const page=await selectedRead(tool,childQuery(profile,query,{priority:entry.priority}));
-      return slotted?{...page,items:page.items.filter(row=>batchField(row,'data.repository')===profile.selection.data.repository)}:page;
+      return slotted?{...page,items:page.items.filter(row=>batchField(row,'data.repository')===profile.selection.data.repository).slice(0,args.limit)}:page;
     };
     const allow=async row=>{
       if(candidates.some(candidate=>candidate.address===row.address))return true;
       const retry={};
       if(skipRetry(row,retry))return reject(row,retry.reason);
-      const matched=grouped?profiles.find(({profile})=>(profile.selection.data?.tags||[])
-        .every(tag=>(batchField(row,'data.tags')||[]).includes(tag))):entry;
+      const matched=grouped?profiles.find(({profile})=>
+        (profile.selection.data?.stage===undefined || [profile.selection.data.stage].flat().includes(batchField(row,'data.stage'))) &&
+        (profile.selection.data?.tags||[]).every(tag=>(batchField(row,'data.tags')||[]).includes(tag))):entry;
       if(!matched)return true;
       const profile=matched.profile;
       if(grouped)row.input=matched.input;
@@ -104,7 +113,7 @@ export async function configuredSelection({config, root, tokenFile, signal, rows
       return false;
     };
     const result=await nextConfiguredItem(profile,tokenFile,signal,allow,stats,
-      {freeSlots:profile.slot||profile.related?1:concurrency-pool.size-candidates.length,read,readParents:selectedRead});
+      {freeSlots:profile.slot||profile.related?1:concurrency-pool.size-candidates.length,read});
     count+=result.count;filtered+=result.filtered;queue.push(...result.queue);queueComplete &&= result.exhausted;
     for(const row of result.candidates ?? (result.next?[result.next]:[])){
       if(candidates.length>=concurrency-pool.size)break;

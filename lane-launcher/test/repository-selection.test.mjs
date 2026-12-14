@@ -104,7 +104,11 @@ for (const body of ['Goal: no repository', 'Repository: unknown\nModule: unknown
     task.document.data.body = body;
     task.document.parent = 'ac:unavailable';
     const before = structuredClone(task);
-    const selected = await nextTask(f.run.config);
+    const first = await selectTask(f.run.config, {freeSlots: 1});
+    assert.equal(first.candidate, null);
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0].args.limit, 1);
+    const selected = await selectTask(f.run.config, {freeSlots: 2});
     assert.equal(selected.candidate.id, 'task:t2');
     assert.equal(selected.selectionIssues[0].task, task.address);
     assert.equal(selected.available, 2);
@@ -124,7 +128,7 @@ test('filtered Tasks report missing repository choices and preserve literal matc
     f.run.config.taskFields = {repository: declaration.startsWith('Target repo:') ? 'body:Target repo' : 'body:Repository'};
     task.document.data = {...original, body: 'Goal: scoped change\n' + declaration};
     const before = structuredClone(task);
-    const selected = await nextTask(f.run.config);
+    const selected = await selectTask(f.run.config, {freeSlots: 2});
     assert.equal(selected.candidate.id, 'task:t2');
     assert.equal(selected.available, 2);
     assert.equal(selected.selectionIssues[0].task, task.address);
@@ -140,7 +144,7 @@ test('filtered Tasks report missing repository choices and preserve literal matc
 test('the selected ambiguous repository fails before any claim write', async t => {
   const f = await packageFixture(t), task = f.objects.get('task:t1');
   task.document.data.body = 'Goal: change\nRepository: app\nRepository: app';
-  assert.equal((await nextTask(f.run.config)).candidate.id, 'task:t2');
+  assert.equal((await selectTask(f.run.config, {freeSlots: 2})).candidate.id, 'task:t2');
   f.run.tasks = [{address: task.address, revision: task.current_revision}];
   await assert.rejects(claimTask(f.run, f.persist, f.runId), /ambiguous/);
   assert.equal(f.calls.some(call => call.name === 'joppa_batch'), false);
