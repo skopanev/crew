@@ -115,7 +115,8 @@ test('failed repair releases only its claim and preserves the original pending b
   const f = await fixture(t); chooseRepair(f);
   await claimTask(f.run, f.persist, f.runId);
   const artifacts = path.join(f.root, 'failed-artifacts'); fs.mkdirSync(artifacts);
-  fs.writeFileSync(path.join(artifacts, 'failure.txt'), 'The gate did not complete.');
+  fs.writeFileSync(path.join(artifacts, 'origin.json'), JSON.stringify({signal: 'GATE_FAIL'}));
+  fs.writeFileSync(path.join(artifacts, 'failure.txt'), 'The verification check failed.');
   const result = {code: 2, status: 'failed'};
   await finishTask(f.run, f.stateFile, result, artifacts);
   assert.equal(result.repairPending, true);
@@ -132,9 +133,10 @@ test('the configured attempt limit excludes a persistent repair and preserves it
   const f = await fixture(t); chooseRepair(f);
   f.task.document.data.repair_attempt = {branch: f.branch, head: f.head, count: 1};
   await claimTask(f.run, f.persist, f.runId);
-  const result = {code: 2, status: 'failed'};
+  const result = {code: 2, status: 'failed', reasonCode: 'GATE_FAIL'};
   await finishTask(f.run, f.stateFile, result, null);
   assert.equal(f.task.document.data.repair_attempt.count, 2);
+  assert.deepEqual(f.objects.get('ac:a2').document.data.tags, undefined);
   assert.ok(f.task.document.data.tags.includes('stuck'));
   assert.equal(f.task.document.data.delivery.head, f.head);
   assert.equal((await nextTask(f.run.config)).candidate.id, 'task:t1');
@@ -162,6 +164,8 @@ test('a stopped failed repair releases its claim and preserves a real unmerged c
   await finishTask(f.run,f.stateFile,result,null);
   assert.equal(result.released,true);assert.equal(result.repairPending,true);assert.equal(f.run.releaseConfirmed,true);
   assert.equal(f.task.document.data.assignee,undefined);
+  assert.equal(f.task.document.data.repair_attempt,undefined);
+  assert.equal(f.task.document.data.infra_failures,1);
   assert.equal(f.task.document.data.delivery.head,f.head);assert.equal(f.task.document.data.delivery.branch,f.branch);
   assert.equal(git(checkout,'rev-parse','HEAD'),head);
   assert.deepEqual(fs.readFileSync(path.join(directory,'index')),index);

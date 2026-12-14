@@ -1,4 +1,4 @@
-// Repair failures keep the original pending branch. Only an explicit AC defect returns its acceptance parent.
+// Preserve the pending branch. Return the parent for a defect or an exhausted deadline.
 import fs from 'node:fs';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
@@ -8,7 +8,7 @@ import {nodeAssignee, nodeStage, saveNode} from './joppa-nodes.mjs';
 import {heldBy} from './joppa-claims.mjs';
 import {writerGone, checkoutPath} from './retained-checkout.mjs';
 import {repairSettings, repairCandidate, repairParentReady, failedRepairChanges} from './repair-delivery.mjs';
-import {failureRequest, failureOrigin, infrastructureFailure, infrastructureSave, INFRA_HOLD_TAG} from './failure-exit.mjs';
+import {failureRequest, failureOrigin, infrastructureSave, INFRA_HOLD_TAG} from './failure-exit.mjs';
 import {overtimeTerminalFields} from './overtime-policy.mjs';
 const need = (ok, message) => { if (!ok) throw new Error('DELIVERY_REPAIR: ' + message); };
 
@@ -23,19 +23,23 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
   need(repairCandidate(run.config, task) && task.document.data.delivery.head === source.head &&
     task.document.data.delivery.branch === source.branch, 'the saved branch identity changed during repair');
   const origin = failureOrigin(result, artifacts);
-  const defect = origin.signal === 'AC_DEFECT';
+  // Only an explicit finding can consume a repair attempt.
+  const terminal = run.overtimeRecord?.requeued === false;
+  const findingSignal = ['AC_DEFECT', 'GATE_FAIL', 'GATE_REPAIR_LIMIT', 'REVIEW_LOOP', 'SCOPE_MISMATCH',
+    'REQUIREMENT_GATE_FAIL', 'VERIFICATION_FAILED', 'NOTHING_DONE'].includes(origin.signal);
   const infrastructure = run.repairFailureRequest ? run.repairFailureInfrastructure === true :
-    infrastructureFailure(origin.signal);
+    !terminal && !findingSignal;
+  const defect = !infrastructure && origin.signal === 'AC_DEFECT';
   const file = artifacts && path.join(artifacts, 'failure.txt');
   const finding = (file && fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : origin.message || result.error || 'Repair did not finish').slice(0, 2500);
   if (!run.repairFailureRequest) {
     need(heldBy(run, task), 'only this run can release its repair claim');
     run.repairFailureInfrastructure = infrastructure;
     const commands = [infrastructure
-      ? infrastructureSave(task, origin.signal, `${origin.signal}: ${finding}`, run.config.infrastructureHoldTag)
-      : saveNode(task, {...overtimeTerminalFields(run, task), assignee: undefined, ...failedRepairChanges(run.config, task),
-        ...(defect ? {stage: policy.defectTaskStage} : {})}, 'Release this repair claim and preserve the original pending branch.')];
-    if (defect) {
+      ? infrastructureSave(task, origin.signal, finding, run.config.infrastructureHoldTag)
+      : saveNode(task, {...overtimeTerminalFields(run, task), assignee: undefined, ...(terminal ? {} : failedRepairChanges(run.config, task)),
+        ...(defect || terminal ? {stage: policy.defectTaskStage} : {})}, 'Release this repair claim and preserve the original pending branch.')];
+    if (defect || terminal) {
       const parent = await read('joppa_objects', {address: task.document.parent});
       const schema = (await read('joppa_tree', {})).schema, field = schema.types?.[parent.kind]?.fields?.stage;
       need(schema.types[task.kind]?.fields?.stage?.values?.includes(policy.defectTaskStage) &&
@@ -45,7 +49,7 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
         claims[0].parent?.address === parent.address && sameContract(parent, claims[0].parent, run.claim),
       'the acceptance parent changed or its configured return stage is not editable');
       run.repairFailureRequest = await failureRequest(run, [task], finding,
-        {parent, changes: {[policy.attemptField]: commands[0].data[policy.attemptField]}});
+        {parent, changes: commands[0].data});
     }
     run.repairFailureRequest ||= batchRequest(run, commands);
     save(stateFile, run);

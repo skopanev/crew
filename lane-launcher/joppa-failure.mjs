@@ -52,7 +52,8 @@ export async function failTask(run, stateFile, result, artifacts, {claims, objec
   const {signal} = failureOrigin(result, artifacts);
   const code = infrastructureFailure(signal) ? signal : reasonCode(completionEvent(run, result, artifacts));
   // A saved request keeps its original classification and operations during recovery.
-  const infrastructure = run.blockRequest ? run.failureInfrastructure === true : infrastructureFailure(code);
+  const infrastructure = run.blockRequest ? run.failureInfrastructure === true :
+    run.overtimeRecord?.requeued !== false && infrastructureFailure(code);
   // Record a clean retained checkout once its writer is gone. A later claim of this Task may reuse it.
   if (!preexisting && claims.length === 1 && !run.blockRequest && run.retained === undefined) {
     run.retained = recordRetained(run, artifacts);
@@ -63,7 +64,7 @@ export async function failTask(run, stateFile, result, artifacts, {claims, objec
   if (!run.blockRequest) {
     run.failureInfrastructure = infrastructure;
     run.blockRequest = await failureRequest(run, objects, `${code}: ${(failure || 'Lane failed').trim()}`,
-      {infrastructure: infrastructure ? code : null});
+      {infrastructure: infrastructure ? code : null, code});
   }
   persist();
   await mutateTasks(run, run.blockRequest);

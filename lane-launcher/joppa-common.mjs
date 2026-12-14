@@ -36,6 +36,8 @@ const authoredDigest = (object, includeCounters = false, includeReturnNote = fal
     delete data.returns;
     delete data.max_stage;
     delete data.dolber_failures;
+    delete data.lane_no_commit;
+    delete data.archive_refusals;
     delete data.infra_failures;
   }
   return digestOf(object, data);

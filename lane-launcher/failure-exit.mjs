@@ -2,12 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {api, batchRequest} from './joppa-common.mjs';
 import {nodeAssignee, nodeStage, saveNode} from './joppa-nodes.mjs';
-import {repairSettings, repairAttempts} from './repair-delivery.mjs';
 import {overtimeTerminalFields} from './overtime-policy.mjs';
 
-// Match explicit environment codes. A generic timeout or gate refusal does not prove an environment fault.
+// A process failure or timeout does not establish a defect.
 export const infrastructureFailure = code => ['GATE_INFRA', 'JOPPA_UNAVAILABLE', 'JOPPA_BUDGET_EXHAUSTED',
-  'NO_GIT_KEY', 'FETCH_FAILED', 'WORKTREE_PREEXISTED', 'LANE_STARTUP_FAILED', 'STARTUP_INTERRUPTED'].includes(code);
+  'NO_GIT_KEY', 'FETCH_FAILED', 'WORKTREE_PREEXISTED', 'LANE_STARTUP_FAILED', 'STARTUP_INTERRUPTED',
+  '__failed__', '__timeout__', 'TIMEOUT', 'RATE_LIMIT', 'PLAN_LIMIT', 'OVER_TIME', 'PUBLISH_BUDGET_LOW', 'E_DEADLINE'].includes(code);
 export const INFRA_HOLD_TAG = 'infra-hold';
 
 // A journal timeout can hide the original gate signal in the notification.
@@ -15,7 +15,8 @@ export function failureOrigin(result, artifacts) {
   if (result.code === 73) return {signal: 'WORKTREE_PREEXISTED'};
   const file = artifacts && path.join(artifacts, 'origin.json');
   const origin = file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
-  if (!origin.signal && infrastructureFailure(result.reasonCode)) return { ...origin, signal: result.reasonCode };
+  if (result.reasonCode && (!origin.signal || !infrastructureFailure(origin.signal) && infrastructureFailure(result.reasonCode)))
+    return {...origin, signal: result.reasonCode};
   return origin;
 }
 
@@ -44,7 +45,7 @@ export function infrastructureSave(object, code, reason, tag = INFRA_HOLD_TAG) {
 }
 
 // Persist this single request before sending it. Replays use its request ID and never increment a counter again.
-export async function failureRequest(run, objects, reason, {parent: defectParent, changes = {}, infrastructure = null} = {}) {
+export async function failureRequest(run, objects, reason, {parent: defectParent, changes = {}, infrastructure = null, code = null} = {}) {
   const operations = [], parents = new Map();
   for (const object of objects) {
     const assignee = nodeAssignee(object);
@@ -54,44 +55,34 @@ export async function failureRequest(run, objects, reason, {parent: defectParent
       operations.push({command: infrastructureSave(object, infrastructure, reason, run.config.infrastructureHoldTag)});
       continue;
     }
-    const policy = repairSettings(run.config), taskChanges = {...overtimeTerminalFields(run, object), ...changes};
-    let stuck = false, failure = reason;
-    if (policy) {
-      const field = policy.attemptField, prior = object.document.data[field], supplied = changes[field];
-      const previous = repairAttempts(run.config, object), count = supplied?.count ?? previous + 1;
-      if (!Number.isSafeInteger(count) || count !== previous + 1) throw new Error('Task failure must add one repair attempt');
-      const delivery = object.document.data.delivery;
-      taskChanges[field] = supplied || {...prior, ...(delivery?.branch && delivery?.head ?
-        {branch: delivery.branch, head: delivery.head} : {}), count};
-      stuck = count >= policy.maxAttempts;
-      if (stuck) taskChanges.tags = [...new Set([...(object.document.data.tags || []), ...(changes.tags || []), policy.exhaustedTag])];
-      failure = `${reason} Dolber failure count: ${count}/${policy.maxAttempts}.${stuck ?
-        ' Resolve the cause before removing ' + policy.exhaustedTag + '.' : ''}`;
-    }
+    const taskChanges = {...overtimeTerminalFields(run, object), ...changes};
     if (object.document.data.commit && !defectParent) {
-      operations.push({command: saveNode(object, {...taskChanges, assignee: undefined, stage: run.config.FAILED_TASK_STAGE}, failure)});
+      operations.push({command: saveNode(object, {...taskChanges, assignee: undefined, stage: run.config.FAILED_TASK_STAGE}, reason)});
       continue;
     }
     const address = object.document.parent;
     if (!parents.has(address)) {
       const parent = defectParent ?? await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address});
       if (parent?.address !== address || parent.kind !== 'ac') throw new Error('Failed Task needs its parent AC');
-      const count = parent.document?.data?.dolber_failures ?? 0;
-      if (!Number.isSafeInteger(count) || count < 0) throw new Error('AC dolber_failures must be a nonnegative integer');
-      parents.set(address, {parent, count, stuck: false});
+      parents.set(address, parent);
     }
-    const entry = parents.get(address);
-    entry.count++;
-    if (stuck || entry.count >= 3) entry.stuck = true;
-    const tags = object.document.data.tags ?? [];
-    operations.push({command: saveNode(object, {...taskChanges, assignee: undefined, stage: 'failed',
-      ...(entry.count >= 3 ? {tags: [...new Set([...(taskChanges.tags || tags), 'stuck'])]} : {})}, failure)});
+    operations.push({command: saveNode(object, {stage: 'failed', ...taskChanges, assignee: undefined}, reason)});
   }
-  for (const {parent, count, stuck} of parents.values()) {
-    if (!Number.isSafeInteger(count)) throw new Error('AC dolber_failures exceeds the integer limit');
-    const tags = parent.document.data.tags ?? [];
-    operations.unshift({command: saveNode(parent, {stage: 'to_decide', dolber_failures: count,
-      ...(stuck && !tags.includes('stuck') ? {tags: [...tags, 'stuck']} : {})}, reason)});
+  for (const parent of parents.values()) {
+    // A package can contain several Tasks of this AC. Count the lane only once.
+    const update = {stage: defectParent ? run.config.repairDelivery.returnStage : 'to_decide'};
+    if (!defectParent && ['NOTHING_DONE', 'REVIEW_LOOP', 'SCOPE_MISMATCH'].includes(code)) {
+      const previous = parent.document.data.lane_no_commit ?? 0;
+      if (!Number.isSafeInteger(previous) || previous < 0 || !Number.isSafeInteger(previous + 1))
+        throw new Error('Invalid lane failure count');
+      update.lane_no_commit = previous + 1;
+      if (update.lane_no_commit === 3) operations.push({command: {
+        op: 'note', target: parent.address, id: 'owner-question-lane-' + parent.current_revision,
+        text: 'OPEN QUESTION (Owner): Three lanes ended without a commit. Change the scope or keep the current plan?\n' +
+          reason.slice(0, 800),
+      }});
+    }
+    operations.unshift({command: saveNode(parent, update, reason)});
   }
   return batchRequest(run, operations.map(row => row.command));
 }
