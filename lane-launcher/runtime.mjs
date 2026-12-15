@@ -102,6 +102,7 @@ export function runDirectories(stateDir) {
   let names;
   try { names = fs.readdirSync(root); }
   catch (error) { if (error.code === 'ENOENT') return []; throw error; }
-  return names.map(name => path.join(root, name))
+  // Hidden entries belong to services, not runs. They can disappear before stat.
+  return names.filter(name => !name.startsWith('.')).map(name => path.join(root, name))
     .filter(dir => fs.statSync(dir).isDirectory());
 }
