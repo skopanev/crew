@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {closeOrphanedDocker} from './orphan-docker-cli.mjs';
 
 // Medulla writes the final outcome before it removes session containers.
 function finalOutcome(run, started) {
@@ -35,8 +36,10 @@ export function waitLaneExit(child, run, started, announce) {
   // The host can still run the 120-second afterLand hook with a five-second kill delay.
   const grace = (run.config.laneExitGraceSeconds ?? 60) * 1000 + (run.repository?.afterLand ? 125000 : 0);
   return new Promise((resolve, reject) => {
-    let exit, marker, fallback, stoppedAt, escalated;
-    function finish(outcome, error) {
+    let exit, marker, fallback, stoppedAt, escalated, finishing = false;
+    async function finish(outcome, error) {
+      if (finishing) return;
+      finishing = true;
       clearInterval(timer);
       child.off('exit', onExit);
       child.off('close', onClose);
@@ -45,6 +48,11 @@ export function waitLaneExit(child, run, started, announce) {
         child.stdout?.destroy();
         child.stderr?.destroy();
         child.unref();
+        try {
+          const final = finalOutcome(run, started);
+          if (final?.code === outcome?.code && !signalGroup(child, 0)) await closeOrphanedDocker(run, announce);
+        }
+        catch (failure) { announce(`[lane] ORPHAN_DOCKER_CLI_RETAINED · ${failure.message}`); }
       }
       if (error) reject(error);
       else resolve(outcome);

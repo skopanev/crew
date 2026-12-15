@@ -359,3 +359,9 @@ the ticket outcome.
 node --test lane-launcher/test/*.test.mjs
 python3 -m unittest discover -s lane/tests
 ```
+
+A recovered lane closes its output pipes after the launch process exits.
+A confirmed final outcome also permits cleanup of orphan Docker clients for that exact run.
+The engine checks the run label, parent PID, process start time and absent container before each signal.
+It sends TERM, then KILL after five seconds if the same client remains.
+A running container or an unconfirmed inspection keeps the client. The lane reports inspection failures.
