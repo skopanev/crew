@@ -148,6 +148,7 @@ try {
       LANE_MEMORY_DIR: contextDir || '',
       LANE_HOOKS_DIR: hooksDir || '',
       LANE_WORKFLOW_FILE: laneWorkflow,
+      LANE_OVERTIME_RECOVERY: run.claim.ticket?.overtimeRecovery ? '1' : '0',
       LANE_RESUME_RUN: run.resume?.run || '', LANE_RESUME_NODE: run.resume?.node || '',
       LANE_CLAIM_FILE: claimFile, LANE_REUSE_HEAD: reuseHead, LANE_OWNED_CHECKOUT: ownedCheckout}, detached: true,
     stdio: ['ignore', 'pipe', 'pipe']});

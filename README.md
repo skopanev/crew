@@ -29,6 +29,7 @@ Each panel reads its project, filters, repositories and limits from its configur
 | `bun run cbm:connect --joppa OUTPUT` | Create the Joppa connector from the configured command environment. |
 | `bun run private:paths TICKET` | Validate configured private directories and print their checkout targets. |
 | `bun run ready:branch import\|check\|guard` | Import a configured source branch or check it inside the current lane environment. |
+| `bun run outcome:recover /path/to/launch.json [--dry-run\|--apply]` | Inspect or retry the native outcome of one stopped, held lane. |
 | `bun run cbm:probe CONNECTOR [PROJECT...] [--image IMAGE]` | Check the connector and required CBM tools. |
 | `bun run auditor:context` | Read the claimed criterion's parent and siblings for an audit. |
 | `bun run review:synthesis` | Combine the configured reviewers' reports and verdicts. |

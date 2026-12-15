@@ -10,6 +10,7 @@ import {checkoutPath, writerGone, laneGit} from './retained-checkout.mjs';
 import {overtimePolicy, overtimeState, OVERTIME_FIELD} from './overtime-policy.mjs';
 import {save} from './runtime.mjs';
 import {preserveOvertimeWork} from './overtime-recovery.mjs';
+import {confirmRecoveryCleanup} from './recovery-cleanup.mjs';
 const need = (ok, message) => { if (!ok) throw new Error('RECOVERY_CONFLICT: ' + message); };
 
 export async function requeueRecoveryConflict(run, stateFile, result, artifacts, objects) {
@@ -37,23 +38,32 @@ export async function requeueRecoveryConflict(run, stateFile, result, artifacts,
     report.base === recovery.base, 'recovery conflict does not match this checkout preparation');
   const checkout = checkoutPath(run), task = objects[0];
   need(!result.cleanupError && writerGone(run, checkout), 'stopped writers are not confirmed');
-  const git = laneGit(checkout, {allowInProgress: true});
-  need(git('symbolic-ref', '-q', 'HEAD') === `refs/heads/ticket-${run.executionId}`,
-    'the checkout belongs to another branch');
   if (!run.recoveryConflictRequest) {
     need(heldBy(run, task) && sameContract(task, claims[0], run.claim), 'Task holder or contract changed');
     const prior = overtimeState(task);
     need(prior?.recovery?.sha256 === recovery.sha256 && prior.requeued === true, 'Task recovery changed');
-    const head = git('rev-parse', 'HEAD');
-    if (report.head) git('merge-base', '--is-ancestor', report.head, head);
-    if (head !== (report.head || run.recoveryBase) || git('status', '--porcelain', '--untracked-files=all')) {
-      const owner = run.discardCheckout, current = fs.lstatSync(checkout);
+    const current = fs.lstatSync(checkout, {throwIfNoEntry: false});
+    if (!current) {
+      run.recoveryCleanup = confirmRecoveryCleanup(run, stateFile, artifacts, task, report, checkout);
+      save(stateFile, run);
+    } else {
+      const owner = run.discardCheckout;
       need(owner?.path === checkout && owner.dev === current.dev && owner.ino === current.ino,
         'the host cannot confirm this checkout owner');
-      // notify_failure can commit partially restored work. Preserve its complete source before release.
-      run.recoveryFailureBackup = preserveOvertimeWork(run, stateFile, artifacts, task);
-      need(run.recoveryFailureBackup, 'the failed restore could not be preserved');
-      save(stateFile, run);
+      const git = laneGit(checkout, {allowInProgress: true});
+      need(git('symbolic-ref', '-q', 'HEAD') === `refs/heads/ticket-${run.executionId}`,
+        'the checkout belongs to another branch');
+      const head = git('rev-parse', 'HEAD');
+      if (report.head) git('merge-base', '--is-ancestor', report.head, head);
+      if (head !== (report.head || run.recoveryBase) || git('status', '--porcelain', '--untracked-files=all')) {
+        const owner = run.discardCheckout, current = fs.lstatSync(checkout);
+        need(owner?.path === checkout && owner.dev === current.dev && owner.ino === current.ino,
+          'the host cannot confirm this checkout owner');
+        // notify_failure can commit partially restored work. Preserve its complete source before release.
+        run.recoveryFailureBackup = preserveOvertimeWork(run, stateFile, artifacts, task);
+        need(run.recoveryFailureBackup, 'the failed restore could not be preserved');
+        save(stateFile, run);
+      }
     }
     const record = {...prior, recovery: null, skippedRecovery: prior.recovery,
       ...(run.recoveryFailureBackup ? {restoreFailureRecovery: Object.fromEntries(

@@ -9,6 +9,7 @@
     "cbm:probe": "bun lane/bridge/cbm-probe.mjs",
     "private:paths": "bun lane-launcher/private-dirs.mjs",
     "ready:branch": "bun lane/bin/ready-branch.mjs",
+    "outcome:recover": "bun lane-launcher/outcome-recovery.mjs",
     "auditor:context": "bun ac-auditor/context.mjs",
     "review:synthesis": "bun lane/bin/review-synthesis.mjs",
     "hook:state": "bun lane/hooks/memory-state.mjs",

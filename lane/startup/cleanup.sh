@@ -72,6 +72,8 @@ cleanup() {
       fi
     elif deferred_request; then
       say "run.sh: retained checkout for host handoff: $worktree"
+    elif [[ "${LANE_OVERTIME_RECOVERY:-0}" == 1 ]]; then
+      say "run.sh: retained checkout for host recovery outcome: $worktree"
     elif [[ "${LANE_FINALIZE_ONLY:-false}" == true && -d "$worktree/.git" ]] \
       && changes="$(git --no-optional-locks -C "$worktree" status --porcelain --untracked-files=all 2>/dev/null)" \
       && [[ -z "$changes" ]]; then

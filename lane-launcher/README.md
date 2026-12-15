@@ -241,6 +241,15 @@ A child workspace status is a display summary. It does not prove the parent AC p
 
 `dolber-joppa.sh` passes `--source joppa`; `launcher.mjs` accepts it for compatibility.
 The dispatcher selects one executable Task per lane.
+Use `bun run outcome:recover /path/to/launch.json --dry-run` to inspect one held terminal failure.
+The command checks the current Task holder, contract, stopped writers and native failure evidence.
+It refuses active runs and uncertain publication or handoff.
+Use `--apply` to retry the normal outcome write after a successful inspection.
+The command acquires the worker lock, preserves existing source changes and keeps the checkout.
+It never starts a lane or sets a Task stage directly.
+An absent recovery checkout requires an intact original patch, its manifest and evidence of unchanged removal.
+An incomplete or changed record remains held. A different current holder also causes refusal.
+
 An optional `readyBranches` map supplies existing work for one normally selected Task:
 
 ```json
