@@ -252,6 +252,14 @@ It never starts a lane or sets a Task stage directly.
 An absent recovery checkout requires an intact original patch, its manifest and evidence of unchanged removal.
 An incomplete or changed record remains held. A different current holder also causes refusal.
 
+Use `bun run infra:recover LAUNCH.json CONFIG.json FIX_COMMIT` for a confirmed infrastructure hold after MCP preparation failed.
+The default inspection performs current reads and writes nothing. It refuses any existing checkout, changed contract or current owner.
+The preview pins the Task revision, unchanged counters, original outcome and current dispatcher configuration.
+The current pinned engine must contain the declared fix before rearming.
+After operator review, `--apply PLAN_DIGEST` removes only the configured infrastructure hold tag through a revision-checked save.
+It preserves the stage, counters and old evidence. Another infrastructure failure adds the hold again.
+The command saves an audit request before writing. An uncertain reply requires receipt reconciliation, never a blind second apply.
+
 An optional `readyBranches` map supplies existing work for one normally selected Task:
 
 ```json

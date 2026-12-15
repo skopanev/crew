@@ -30,6 +30,7 @@ Each panel reads its project, filters, repositories and limits from its configur
 | `bun run private:paths TICKET` | Validate configured private directories and print their checkout targets. |
 | `bun run ready:branch import\|check\|guard` | Import a configured source branch or check it inside the current lane environment. |
 | `bun run outcome:recover /path/to/launch.json [--dry-run\|--apply]` | Inspect or retry the native outcome of one stopped, held lane. |
+| `bun run infra:recover LAUNCH.json CONFIG.json FIX_COMMIT [--dry-run]` | Inspect one confirmed preparation infrastructure hold. Preserve its counters and source. |
 | `bun run cbm:probe CONNECTOR [PROJECT...] [--image IMAGE]` | Check the connector and required CBM tools. |
 | `bun run auditor:context` | Read the claimed criterion's parent and siblings for an audit. |
 | `bun run review:synthesis` | Combine the configured reviewers' reports and verdicts. |

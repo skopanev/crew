@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process';
 import {StringDecoder} from 'node:string_decoder';
-import {joppaRpcError} from './joppa-errors.mjs';
+import {acceptMcpChunk} from './mcp-frames.mjs';
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const maxBytes = 8 * 1024 * 1024;
@@ -134,55 +134,7 @@ McpClient.prototype._spawn = function () {
     if (this.child === child) this._failAll(new JoppaTransportError());
   });
 
-  child.stdout.on('data', chunk => {
-    if (this.child !== child) return;
-    this.bufferBytes += chunk.byteLength;
-    if (this.bufferBytes > this.limit) {
-      this._failAll(new Error('Joppa response exceeds 8 MiB'));
-      return;
-    }
-    this.buffer += this.decoder.write(chunk);
-    let newline;
-    while ((newline = this.buffer.indexOf('\n')) !== -1) {
-      const raw = this.buffer.slice(0, newline).replace(/\r$/, '');
-      this.buffer = this.buffer.slice(newline + 1);
-      this.bufferBytes = Buffer.byteLength(this.buffer, 'utf8');
-      if (!raw.trim()) continue;
-      let message;
-      try {
-        message = JSON.parse(raw);
-      } catch {
-        this._failAll(new JoppaTransportError());
-        return;
-      }
-      if (!object(message)) {
-        this._failAll(new Error('Joppa returned a different MCP response'));
-        return;
-      }
-      if ('method' in message && !('id' in message)) continue;
-      if ('method' in message && 'id' in message) {
-        const reply = message.method === 'ping'
-          ? {jsonrpc: '2.0', id: message.id, result: {}}
-          : {jsonrpc: '2.0', id: message.id, error: {code: -32601, message: 'Method not found'}};
-        try { child.stdin.write(JSON.stringify(reply) + '\n'); } catch {}
-        continue;
-      }
-      const entry = this.pending.get(message.id);
-      if (!entry) {
-        this._failAll(new Error('Joppa returned a different MCP response'));
-        return;
-      }
-      this.pending.delete(message.id);
-      clearTimeout(entry.timer);
-      if (entry.signal && entry.onAbort) entry.signal.removeEventListener('abort', entry.onAbort);
-      this._syncRef();
-      if ('error' in message || !('result' in message)) {
-        entry.reject(joppaRpcError(message.error));
-      } else {
-        entry.resolve(message.result);
-      }
-    }
-  });
+  child.stdout.on('data', chunk => acceptMcpChunk(this, child, chunk, () => new JoppaTransportError()));
 
   const onExit = () => {
     if (this.child !== child) return;
