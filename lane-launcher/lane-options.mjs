@@ -24,6 +24,10 @@ export function reviewerInputs(reviewers) {
 export function validateLaneOptions(config) {
   require(config.scout === undefined || typeof config.scout === 'boolean', 'scout must be true or false');
   reviewerInputs(config.reviewers);
+  const cpus = config.dockerCpus;
+  require(cpus === undefined || (typeof cpus === 'number' || typeof cpus === 'string') &&
+    /^[0-9]+(\.[0-9]+)?$/.test(String(cpus)) && Number.isFinite(Number(cpus)) && Number(cpus) > 0,
+  'dockerCpus must be a positive decimal CPU count');
   for (const key of ['dockerMemory', 'dockerMemorySwap']) {
     const value = config[key];
     require(value === undefined || typeof value === 'string' &&
@@ -52,5 +56,6 @@ export function laneOptionsEnv(config) {
   return {LANE_SCOUT: String(config.scout ?? true),
     LANE_REVIEWERS_JSON: reviewers ? JSON.stringify(reviewers) : '',
     ...(config.dockerMemory !== undefined ? {MEDULLA_DOCKER_MEMORY: config.dockerMemory} : {}),
-    ...(config.dockerMemorySwap !== undefined ? {MEDULLA_DOCKER_MEMORY_SWAP: config.dockerMemorySwap} : {})};
+    ...(config.dockerMemorySwap !== undefined ? {MEDULLA_DOCKER_MEMORY_SWAP: config.dockerMemorySwap} : {}),
+    ...(config.dockerCpus !== undefined ? {MEDULLA_DOCKER_CPUS: String(config.dockerCpus)} : {})};
 }

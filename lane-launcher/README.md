@@ -129,7 +129,20 @@ their `workspace` settings. Only `*.example.json` templates belong in the reposi
 | `sharedLockDir` | Required for target and requirement delivery: one existing shared directory directly under `sourceRoot`, mounted writable at `/workspace/<directory-name>` |
 | `image` | Lane runtime image; defaults to `medulla-crew:latest` |
 | `dockerEngine` | Enable private Docker inside the lane for integration tests; defaults to `false` |
+| `dockerMemory` | Optional memory limit, passed to the Medulla host launcher as `MEDULLA_DOCKER_MEMORY` |
+| `dockerMemorySwap` | Optional combined memory and swap limit, passed as `MEDULLA_DOCKER_MEMORY_SWAP`; equal memory and swap values disable additional swap |
+| `dockerCpus` | Optional positive decimal CPU count, such as `2` or `0.5`, passed as `MEDULLA_DOCKER_CPUS` |
 | `workflow` | Optional absolute path to a project `workflow.yaml`; defaults to Crew's `lane/workflow.yaml`. Medulla validates it before Dolber reads or claims a Task |
+
+For a 6 GiB memory limit with no additional swap and two CPUs, use:
+
+```json
+{"dockerMemory": "6g", "dockerMemorySwap": "6g", "dockerCpus": 2}
+```
+
+These settings require a Medulla host launcher that applies the requested Docker limits.
+Older launchers can ignore these variables.
+Enable launches only after the host launcher supports the limits and checks reused containers for matching limits.
 
 The entire `sourceRoot`, including canonical Git metadata, is read-only.
 The Task names its configured repository; there is no repository override.
