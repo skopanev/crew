@@ -17,7 +17,10 @@ export class ClaimRefused extends Error {
 export const runId = target => path.basename(path.dirname(resolvePath(target)));
 export const marker = target => `${PREFIX}${os.hostname()}:${runId(target)}`;
 export const addressOf = command => command.ac || command.target || command.kind + ':' + command.id;
-export const assigneeOf = object => (object.document ?? object).data?.assignee ?? null;
+export const assigneeOf = object => {
+  const assignee = (object.document ?? object).data?.assignee;
+  return assignee === '' ? null : assignee ?? null;
+};
 
 export function saveCommand(object, assignee, reason, stage = KEEP) {
   const data = {};
