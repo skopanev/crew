@@ -4,6 +4,8 @@ timeout: 3600
 defaults:
   timeout: 300
 vars:
+  CEO_TAG: ''
+  CTO_TAG: ''
   RETAINED_CHECKOUT_PROTOCOL: '1'
   OVERTIME_RECOVERY_PROTOCOL: '1'
   REJECT_ROUNDS: '2'
@@ -165,6 +167,7 @@ nodes:
       OK: create_worktree          # закрытый набор скаута: OK, DUPLICATE, OUT_OF_MODULE, PREMISE_BROKEN
       DUPLICATE: create_worktree
       PREMISE_BROKEN: notify_failure
+      SOURCE_GAP: notify_failure
       OUT_OF_MODULE: notify_failure
       __failed__: notify_failure
       __timeout__: notify_failure
@@ -388,6 +391,7 @@ nodes:
     on_signal:
       OK: prepare_review
       AC_DEFECT: notify_failure
+      SOURCE_GAP: notify_failure
       GATE_FAIL: notify_failure
       __failed__: notify_failure
       __timeout__: notify_failure
@@ -581,8 +585,8 @@ nodes:
     post: |
       [ "$MEDULLA_BODY_RC" = 0 ] || exit 1
       case "$MEDULLA_BODY_SIGNAL" in
-        CLEAR|REJECT|SCOPE_MISMATCH) exit 0 ;;
-        *) echo 'Return CLEAR, REJECT or SCOPE_MISMATCH as a signal. A report with NONE does not supply a verdict.' >&2
+        CLEAR|REJECT|SCOPE_MISMATCH|SOURCE_GAP) exit 0 ;;
+        *) echo 'Return one supported review signal. A report with NONE does not supply a verdict.' >&2
            exit 1 ;;
       esac
     prompt: |
@@ -595,6 +599,7 @@ nodes:
       CLEAR: git_landing
       REJECT: reject_gate
       SCOPE_MISMATCH: notify_failure
+      SOURCE_GAP: notify_failure
       REVIEW_INCOMPLETE: notify_failure
       __failed__: notify_failure
       __timeout__: notify_failure
@@ -903,6 +908,7 @@ nodes:
       LANE_WORKTREE: '{{var:LANE_WORKTREE}}'
     on_signal:
       OK: prepare_review
+      SOURCE_GAP: notify_failure
       GATE_FAIL: notify_failure
       __failed__: notify_failure
       __timeout__: notify_failure

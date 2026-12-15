@@ -1,4 +1,5 @@
 import {urgentTag} from '../planning-joppa/urgent.mjs';
+import {sourceGapTags} from './source-gap.mjs';
 import {overtimePolicy} from './overtime-policy.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,6 +20,7 @@ export function validateJoppa(config) {
   const joppa = config.joppa;
   require(joppa && text(joppa.url), 'Config needs joppa.url');
   validateTaskFilter(config);
+  sourceGapTags(config);
   validateTaskFields(config);
   validateClaimRetries(config);
   validatePendingDelivery(config);

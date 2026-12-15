@@ -10,6 +10,8 @@ on_timeout: failed
 defaults:
   timeout: *workflow_timeout
 vars:
+  CEO_TAG: ''
+  CTO_TAG: ''
   CREW_ENGINE_ROOT: ''
   # The launcher supplies the shared flow stages, the selected item and the publication policy.
   CREW_FLOW_STAGES: ''
@@ -67,7 +69,8 @@ nodes:
         ([.selected.kind, "requirement"] + [.references[]?[]?.kind]) as $kinds |
         del(.help, .claim_revision, .claim_revisions) | .children = [] |
         .schema.types |= with_entries(select(.key as $kind | $kinds | index($kind) != null)) |
-        . + {requirement: $requirement[0].requirement, sibling_acs: $requirement[0].siblings} |
+        . + {requirement: $requirement[0].requirement, sibling_acs: $requirement[0].siblings} +
+          ($requirement[0] | with_entries(select(.key == "sourceGap"))) |
         tojson | gsub("\\{\\{"; "\\u007b\\u007b")' "$a/input.json" > "$a/audit-assignment.json.tmp"
       mv "$a/audit-assignment.json.tmp" "$a/audit-assignment.json"
       # A prompt holds the role prompt and the AC address. Each model finds its contract, the assignment and for the
@@ -188,6 +191,11 @@ nodes:
       set -eu
       a="$MEDULLA_RUN_DIR/artifacts"
       file="$(printf '%s' "$FLOW_PUBLICATION" | jq -er '.file | select(type == "string" and test("^[A-Za-z0-9._-]+[.]json$"))')"
+      if [ "$(jq -r .verdict "$a/judge.json")" = SOURCE_GAP ]; then
+        bun run --cwd "$CREW_ENGINE_ROOT" auditor:context source-gap
+        echo '<signal:DECIDED>The judge identified a missing mandatory Source.</signal:DECIDED>'
+        exit 0
+      fi
       problems="$(jq -c -f "$MEDULLA_WORKFLOW_DIR/judge-shape.jq" "$a/judge.json")"
       if [ "$problems" != '[]' ]; then
         jq -r '"ac-auditor technical failure: the judge output is invalid. " + join(" ") | .[0:1000]' <<< "$problems" > "$a/failure.txt"

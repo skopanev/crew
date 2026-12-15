@@ -16,3 +16,7 @@ Return ONLY one JSON object. Add no signal tags:
  "accepted":[{"criterion":"G|A|U|M|V|R","ac_quote":"exact AC text","source_quote":"exact Source or sibling text","source":"kind:id","fix":"exact text change"}],
  "rejected":[{"ac_quote":"exact text","reason":"one line"}],
  "summary":"One line: the decision"}
+
+If the assignment includes sourceGap, also evaluate that rule and any finder evidence for it.
+For a confirmed gap, return the specified JSON with one additional field, "verdict":"SOURCE_GAP".
+Use selected.address and selected.current_revision. Use INCOMPLETE for missing access or an incomplete check.

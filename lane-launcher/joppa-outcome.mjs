@@ -13,6 +13,7 @@ import {frozenBindings, packageBudget, coveredBy} from './test-bindings.mjs';
 import {missingTestNodes} from './test-nodes.mjs';
 import {recordPendingDelivery} from './pending-delivery.mjs';
 import {finishRepairFailure} from './repair-outcome.mjs';
+import {finishSourceGap} from './source-gap-outcome.mjs';
 import {requeueOvertime} from './overtime-outcome.mjs';
 import {overtimeTerminalFields} from './overtime-policy.mjs';
 import {requeueRecoveryConflict} from './recovery-conflict.mjs';
@@ -29,6 +30,7 @@ export async function finishTask(run, stateFile, result, artifacts) {
   const claims = claimTasks(run);
   const unclaimed = released;
   const owned = object => heldBy(run, object);
+  if (run.sourceGapRequest) return finishSourceGap(run, result, artifacts, [], persist);
   if (result.code !== 0 && run.blockRequest)
     return failTask(run, stateFile, result, artifacts, {claims, objects: [], owned, persist});
   const currentTasks = async (validate = false, allowReleased = false) => {
@@ -78,6 +80,7 @@ export async function finishTask(run, stateFile, result, artifacts) {
   const objects = await currentTasks(result.code === 0, result.code !== 0);
   if (await requeueRecoveryConflict(run, stateFile, result, artifacts, objects)) return;
   if (await requeueOvertime(run, stateFile, result, artifacts, objects)) return;
+  if (await finishSourceGap(run, result, artifacts, objects, persist)) return;
   if (result.code !== 0 && run.repairDelivery && objects.some(object => object.document?.present === true))
     return finishRepairFailure(run, stateFile, result, objects, artifacts);
   if (result.code === 0) {

@@ -16,3 +16,5 @@ Return ONLY one JSON object. Add no signal tags:
  "summary":"One line: what you checked"}
 
 No violation: "findings":[].
+If the assignment includes sourceGap, follow it for a missing mandatory Source.
+Keep the findings list. Add the specified evidence object under sourceGap for the judge.

@@ -1,5 +1,5 @@
 // Criteria that a Task covers besides its parent, through the configured Task reference joppa.coversReference.
-import {nodeAssignee} from './joppa-nodes.mjs';
+import {nodeAssignee, excludedNodeTag} from './joppa-nodes.mjs';
 const require = (condition, message) => { if (!condition) throw new Error(message); };
 
 // Return {field, target} for the Task type, or null when the feature is off.
@@ -24,13 +24,14 @@ export function taskCovers(spec, object) {
 }
 
 // A covered criterion must be current, present, not waiting, unassigned and free of unmet dependencies.
-export function coveredProblem(object, address, dependency, requirement) {
+export function coveredProblem(object, address, dependency, requirement, excluded) {
   if (object?.address !== address || object.historical !== false || object.document?.present !== true ||
       !Number.isSafeInteger(object.current_revision)) return `${address} is absent or historical`;
   if (requirement !== undefined && object.document.parent !== requirement) {
     return `${address} belongs to another Requirement`;
   }
   if (nodeAssignee(object)) return `${address} is held by ${nodeAssignee(object)}`;
+  if (excludedNodeTag(object, excluded)) return `${address} has an excluded tag`;
   if (!dependency?.ready) return `${address} waits for ${dependency?.blocker}`;
   return null;
 }

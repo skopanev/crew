@@ -7,7 +7,8 @@ export function main() {
   if (!manifest || !fs.statSync(manifest, {throwIfNoEntry: false})?.isFile()) throw new Error('Review manifest is missing');
   const rows = fs.readFileSync(manifest, 'utf8').split('\n').filter(line => line.trim()).map(line => JSON.parse(line));
   const inputs = JSON.parse(fs.readFileSync(path.join(path.dirname(manifest), 'inputs.json'), 'utf8'));
-  const expected = inputs.map(item => item.slug), verdicts = new Set(['CLEAR', 'REJECT', 'SCOPE_MISMATCH']);
+  const expected = inputs.map(item => item.slug), verdicts = new Set(['CLEAR', 'REJECT', 'SCOPE_MISMATCH', 'SOURCE_GAP']);
+  const gaps = [];
   if (!expected.length || new Set(expected).size !== expected.length ||
       expected.some(seat => typeof seat !== 'string' || !/^[A-Za-z0-9_-]+$/.test(seat)))
     throw new Error('Reviewer inputs need distinct valid slugs');
@@ -21,6 +22,13 @@ export function main() {
     const names = new Set((row.signals || []).map(signal => signal.name).filter(name => verdicts.has(name)));
     let verdict = names.size === 1 ? [...names][0] : '', result = verdict || 'no verdict';
     const who = row.harness || '?', seat = row.slug || row.input?.slug;
+    if (verdict === 'SOURCE_GAP') {
+      try {
+        const value = JSON.parse(row.message);
+        if (!value?.ac || !value.gap || !value.revision) throw new Error();
+        gaps.push(value);
+      } catch { incomplete.push(who + ': invalid SOURCE_GAP message'); }
+    }
     let report = '';
     if (expected.includes(seat)) {
       try { report = fs.readFileSync(path.join(art, seat + '.md'), 'utf8'); }
@@ -52,6 +60,14 @@ export function main() {
   const filename = path.join(art, 'panel-findings.txt');
   fs.appendFileSync(filename, notes.join('\n') + '\n---\n');
   console.error(`panel: ${clear} of ${rows.length} returned CLEAR`);
+  if (!incomplete.length && gaps.length) {
+    if (gaps.every(value => value.ac === gaps[0].ac && value.revision === gaps[0].revision &&
+      value.gap.owner === gaps[0].gap.owner && value.gap.question === gaps[0].gap.question)) {
+      console.log('<signal:SOURCE_GAP>' + JSON.stringify(gaps[0]).replaceAll('<', '\\u003c') + '</signal:SOURCE_GAP>');
+      return;
+    }
+    incomplete.push('Reviewers reported different Source gaps.');
+  }
   const code = incomplete.length ? 'REVIEW_INCOMPLETE' : scope.length ? 'SCOPE_MISMATCH' : clear === rows.length ? 'CLEAR' : 'REJECT';
   const detail = incomplete.length ? incomplete.join('; ') : scope.length ? scope.join('; ') :
     code === 'CLEAR' ? `All ${rows.length} reviewers returned CLEAR` : 'Reviewer blockers';

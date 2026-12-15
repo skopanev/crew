@@ -1,7 +1,7 @@
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
-import {api, batchRequest, mutateTasks, runTasks, claimTasks, contractDigest, sameContract, sameContext, verifyRemoteDependencies} from './joppa-common.mjs';
+import {api, batchRequest, mutateTasks, runTasks, contractDigest} from './joppa-common.mjs';
 import {nodeAssignee, nodeStageDone, nodeStage, saveNode, validateFailedTaskStage, doneTaskStage, excludedNodeTag} from './joppa-nodes.mjs';
 import {packageInput, taskInput, testAcceptance} from './joppa-input.mjs';
 import {packageBudget, estimatedNodes, coveredBy, FAILURE_OPERATIONS} from './test-bindings.mjs';
@@ -9,9 +9,12 @@ import {dependencyCheck} from './dependencies.mjs';
 import {coversSpec, taskCovers, coveredProblem} from './joppa-covers.mjs';
 import {criterionTests} from './test-nodes.mjs';
 import {criterionSources} from './source-context.mjs';
+import {sourceGapTags, sourceGapInstructions} from './source-gap.mjs';
 import {filteredTasks, validateTaskFilter} from './task-filter.mjs';
 import {sendClaim} from './claim-retry.mjs';
 import {validateRepairTask, attachDeliveryRepair} from './repair-delivery.mjs';
+import {checkClaimTag, current, contextLive, heldBy, releaseTaskClaims, guardTaskClaims} from './claim-guard.mjs';
+export {contextLive, heldBy, released, releaseTasks, releaseTaskClaims, guardTaskClaims} from './claim-guard.mjs';
 const require = (condition, message) => { if (!condition) throw Object.assign(new Error(message), {claimValidation:true}); };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -36,35 +39,8 @@ export const laneAssignee = runId => {
   require(uuid.test(runId || ''), 'Task claim needs the launch UUID');
   return `crew-lane:${os.hostname()}:${runId}`;
 };
-const current = object => object?.historical === false && object.document?.present === true &&
-  Number.isSafeInteger(object.current_revision) && object.current_revision > 0;
-// The run holds a Task only through its own run-specific assignee.
-export const heldBy = (run, object) => current(object) && typeof run.claim?.assignee === 'string' &&
-  nodeAssignee(object) === run.claim.assignee;
-export const released = object => current(object) && !nodeAssignee(object);
-// Acceptance context is live when it is current and not held by a planner.
-export const contextLive = object => current(object) && !nodeAssignee(object);
 const kindOf = object => object.address.slice(0, object.address.indexOf(':'));
 const read = (run, address) => api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address});
-
-// Release saves remove only data.assignee at the read revision. Joppa must then show every Task unassigned.
-export async function releaseTasks(run, persist, objects, reason, code) {
-  if (objects.length) {
-    run.releaseRequest = batchRequest(run, objects.map(object => saveNode(object, {assignee: undefined}, reason)));
-    persist();
-    try { await mutateTasks(run, run.releaseRequest); }
-    catch (error) { throw new Error(`${code}: ${error.message}`); }
-  }
-  run.releaseResults = [];
-  for (const claim of claimTasks(run)) {
-    const object = await read(run, claim.address);
-    require(object?.address === claim.address && released(object),
-      `${code}: Joppa did not confirm every Task as current and unassigned`);
-    run.releaseResults.push({address: claim.address, revision: object.current_revision, status: 'open'});
-  }
-  run.releaseConfirmed = true;
-  persist();
-}
 
 export async function claimTask(run, persist, runId, options = {}) {
   if (run.dependencyFailureRequest) {
@@ -72,6 +48,8 @@ export async function claimTask(run, persist, runId, options = {}) {
     throw Object.assign(new Error('DEPENDENCY_REPLAN: saved failure outcome'), {code: 'DEPENDENCY_REPLAN', rejected: true});
   }
   const tasks = runTasks(run);
+  const gapTags = sourceGapTags(run.config);
+  const excluded = gapTags ? Object.values(gapTags) : [];
   require(tasks.length > 0 && tasks.length * FAILURE_OPERATIONS <= 100,
     'Repository package exceeds the Joppa 100-operation atomic batch limit; no Tasks claimed');
   require(new Set(tasks.map(task => task.address)).size === tasks.length, 'Repository package contains duplicate Tasks');
@@ -124,7 +102,7 @@ export async function claimTask(run, persist, runId, options = {}) {
         const covered = taskCovers(coversSpec(run.config, types, kindOf(object)), object);
         const requirement = covered.length ? (await read(run, object.document.parent))?.document?.parent : undefined;
         for (const address of covered) {
-          const problem = coveredProblem(await read(run, address), address, await check(address), requirement);
+          const problem = coveredProblem(await read(run, address), address, await check(address), requirement, excluded);
           require(!problem, `COVERED_CONTEXT_NOT_READY: ${problem}; no Tasks claimed`);
         }
       }
@@ -178,7 +156,7 @@ export async function claimTask(run, persist, runId, options = {}) {
       seen.add(address);
       if (!parents.has(address)) parents.set(address, await read(run, address));
       const parent = parents.get(address);
-      require(!excludedNodeTag(parent, run.config.joppa.excludeTags), `QUESTION_TAG: ${address}; lane did not start`);
+      await checkClaimTag(run, persist, parent, address);
       require(parent.address === address && contextLive(parent),
         'Task parent context is absent, historical, waiting or held for planning');
       const context = {use: 'Acceptance reference. Execute only this Task contract.',
@@ -206,7 +184,7 @@ export async function claimTask(run, persist, runId, options = {}) {
     for (const address of covered) {
       // Read again after the claim. A change since the pre-claim check releases this run's Tasks.
       const criterion = await read(run, address);
-      const problem = coveredProblem(criterion, address, await fresh(address), parents.get(object.document.parent)?.document?.parent);
+      const problem = coveredProblem(criterion, address, await fresh(address), parents.get(object.document.parent)?.document?.parent, excluded);
       if (problem) {
         await releaseTaskClaims(run, persist, `Covered criterion is not ready: ${problem}. Lane did not start.`);
         throw new Error(`COVERED_CONTEXT_NOT_READY: ${problem}; this run released its own Tasks before startup`);
@@ -242,50 +220,11 @@ export async function claimTask(run, persist, runId, options = {}) {
   // Keep the original receipt fields for readers of single-Task runs.
   if (objects.length === 1) Object.assign(run.claim, run.claim.tasks[0]);
   if (objects.length === 1) attachDeliveryRepair(run, objects[0]);
+  if (gapTags) run.claim.ticket.sourceGap = sourceGapInstructions;
   if (sources.size) run.claim.ticket.sources = [...sources.values()].map(item => item.input);
   // The lane refuses more distinct (AC, test) node saves than the completion batch can hold.
   run.claim.ticket = {...run.claim.ticket, bindingNodeLimit: packageBudget(objects.length, 0)};
   persist();
   await guardTaskClaims(run, persist);
   return run.claim;
-}
-
-export async function guardTaskClaims(run, persist) {
-  require(run.releaseConfirmed !== true, 'PACKAGE_CLAIMS_RELEASED: This run no longer holds its Tasks');
-  require(!run.releaseRequest, 'PACKAGE_RELEASE_UNCONFIRMED: Inspect the saved release request before retrying');
-  const claims = claimTasks(run);
-  const dependencies = dependencyCheck((tool, args) =>
-    api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}));
-  for (const claim of claims) {
-    const object = await read(run, claim.address);
-    require(!excludedNodeTag(object, run.config.joppa.excludeTags), `QUESTION_TAG: ${claim.address}; lane did not start`);
-    require(object?.address === claim.address && heldBy(run, object),
-      'Task holder changed before lane startup; claims remain held for inspection');
-    if (run.repairDelivery) await validateRepairTask(run.config, object, (tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}), run.repairDelivery);
-    verifyRemoteDependencies(object);
-    const dependency = await dependencies(claim.address);
-    require(dependency.ready, `DEPENDENCY_NOT_READY: ${dependency.blocker}`);
-    require(sameContract(object, claim, run.claim), 'Task contract changed before lane startup');
-  }
-  for (const context of run.claim.contexts || []) {
-    const object = await read(run, context.address);
-    require(!excludedNodeTag(object, run.config.joppa.excludeTags), `QUESTION_TAG: ${context.address}; lane did not start`);
-    verifyRemoteDependencies(object);
-    const dependency = await dependencies(context.address);
-    require(object?.address === context.address && contextLive(object) &&
-      dependency.ready &&
-      sameContext(object, context, run.claim),
-      `Acceptance context changed before lane startup: ${context.address}`);
-  }
-}
-
-export async function releaseTaskClaims(run, persist, reason) {
-  const objects = [];
-  for (const claim of claimTasks(run)) {
-    const object = await read(run, claim.address);
-    require(object.address === claim.address && heldBy(run, object) && sameContract(object, claim, run.claim),
-      'PACKAGE_RELEASE_UNCONFIRMED: Task holder or contract changed');
-    objects.push(object);
-  }
-  await releaseTasks(run, persist, objects, reason, 'PACKAGE_RELEASE_UNCONFIRMED');
 }

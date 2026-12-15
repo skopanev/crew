@@ -244,6 +244,39 @@ The result maps each Task address to its confirmed status and revision in `resul
 A confirmed workflow failure blocks all held Tasks atomically.
 An uncertain claim, worker state, or outcome retains the Tasks for inspection.
 
+### Missing mandatory Source
+
+To enable this outcome, set `vars.CEO_TAG` and `vars.CTO_TAG` to distinct tag names.
+Include both in Dolber `joppa.excludeTags` and AC Auditor `exclude_tags`.
+Omit both variables to keep the previous behavior.
+
+Use the existing search evidence when it covers the required rule.
+An empty field, a failed read or an incomplete search does not prove a missing rule.
+If a comment contains the decision, ask only for its publication.
+
+Dolber accepts a `SOURCE_GAP` signal with this message. The auditor adds `"verdict": "SOURCE_GAP"` to its decision.
+
+```json
+{
+  "ac": "ac:example",
+  "revision": 7,
+  "search": "complete",
+  "required_by": "The release rule requires a published retention period.",
+  "checked": "The published retention rules cover active records only.",
+  "gap": {
+    "owner": "cto",
+    "question": "Which published retention period applies to archived records?",
+    "a": "Extend the active record rule.",
+    "b": "Publish a separate rule.",
+    "recommended": "A"
+  }
+}
+```
+
+The host checks the AC identity and revision. It uses the configured tag for the selected owner.
+One batch adds the tag and question and releases the claims. It preserves stages, counters and existing tags.
+Dolber checks parent tags before the claim and again before startup. A new gap tag stops startup and releases the claims.
+
 ### Optional workflow deadline requeue
 
 Configure the working stage and consecutive deadline limit in the dispatcher:

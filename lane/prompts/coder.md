@@ -3,6 +3,8 @@ Read the complete handoff, checks, test command and report path: {{var:RUN_ARTIF
 Ticket {{var:ticket_id}} in workspace {{var:project_name}}:
   rtk proxy node /workspace/lane/bin/ticket-input.mjs --read {{var:ticket_id}} --workspace {{var:project_name}}
 Read {{var:RUN_ARTIFACTS}}/scout.txt.
+Only when the ticket includes sourceGap, follow that rule for a missing mandatory Source.
+In that case, stop with the SOURCE_GAP signal. Use the specified JSON as its entire message.
 If the ticket has tasks, execute them in executionOrder in this coder session.
 Read each Task's acceptanceTests as its required checks.
 Keep each Task within its contract and writable roots. Record each Task result in coder-report.txt.

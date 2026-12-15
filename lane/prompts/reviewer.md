@@ -6,6 +6,8 @@ For SCOPE_MISMATCH, include an open HIGH finding and exactly one JSON line in th
 SCOPE_MISMATCH: {"restriction":"Task/AC address and exact quoted restriction","evidence":"Code location and observed behavior","required_change":"Required contract or prerequisite change"}
 Cite the current Task/AC. An approved plan omission alone does not prove a scope conflict.
 Finish with one signal: CLEAR, REJECT or SCOPE_MISMATCH.
+Only when the ticket includes sourceGap, you can also report SOURCE_GAP under that rule.
+Keep the coverage report. Use the specified JSON as the entire SOURCE_GAP signal message.
 Ticket: {{var:ticket_id}}. Perspective: {{input.slug}}.
 Read the workspace, worktree and verification mode: {{var:RUN_ARTIFACTS}}/reviewer-{{input.slug}}-context.json.
 Input: {{var:RUN_ARTIFACTS}}/scout.txt; {{var:RUN_ARTIFACTS}}/gates/current.json;
