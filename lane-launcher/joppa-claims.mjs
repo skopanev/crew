@@ -155,7 +155,8 @@ export async function claimTask(run, persist, runId, options = {}) {
   const schema = await api(run.config, run.joppaWorker, 'joppa_tree', {workspace: run.workspace});
   run.claim.contexts = [];
   const sourceContext = async (criterion, taskContexts) => {
-    for (const {snapshot} of await criterionSources(run, schema.schema.types, criterion, sources)) {
+    // The final claim guard owns post-claim refusals and their safe release.
+    for (const {snapshot} of await criterionSources(run, schema.schema.types, criterion, sources, {checkParent: false})) {
       if (!taskContexts.some(item => item.address === snapshot.address)) taskContexts.push(snapshot);
       if (!run.claim.contexts.some(item => item.address === snapshot.address)) run.claim.contexts.push(snapshot);
     }

@@ -4,7 +4,7 @@ import {readDetails} from './joppa-api.mjs';
 import {PARENT_DETAIL_FIELDS, requireCurrentParent} from './parent-state.mjs';
 const require = (condition, message) => { if (!condition) throw new Error(`SOURCE_CONTEXT_INVALID: ${message}`); };
 
-export async function criterionSources(run, types, criterion, cache) {
+export async function criterionSources(run, types, criterion, cache, {checkParent = true} = {}) {
   const addresses = new Set();
   for (const [field, reference] of Object.entries(types[criterion.kind]?.references || {})) {
     if (types[reference.target]?.source !== true) continue;
@@ -37,7 +37,7 @@ export async function criterionSources(run, types, criterion, cache) {
         object.historical === false && object.document?.present === true &&
         Number.isSafeInteger(object.current_revision) && object.current_revision > 0,
       `${address} is absent, historical or of a different type`);
-      requireCurrentParent(object);
+      if (checkParent) requireCurrentParent(object);
       const files = sourceFiles(object);
       cache.set(address, {snapshot: {address, revision: object.current_revision, source: true,
         digest: contextDigest(object, {source: true})},
