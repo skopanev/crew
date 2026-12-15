@@ -52,6 +52,8 @@ export function repairEvidence(config, node) {
   need(repo && delivery.target === repo.targetBranch && delivery.head === data(node).commit &&
     /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(delivery.head), 'the saved branch head, commit and target must match');
   const source = fs.realpathSync(config.sourceRoot), matches = [];
+  const expected = digest(node, policy);
+  let contractChanged = false;
   // Medulla removes old run folders. The Lander keeps the evidence of a red pending Task in the evidence folders.
   const history = path.join(policy.historyFolder || policy.runsFolder + '-history', 'evidence');
   for (const [index, folder] of [policy.runsFolder, ...(policy.evidenceFolders ?? []), history].entries()) {
@@ -71,7 +73,10 @@ export function repairEvidence(config, node) {
       if (!original || original.document?.data?.delivery?.branch !== delivery.branch ||
           original.document.data.delivery.head !== delivery.head || state.repository !== repo.id || state.target !== delivery.target ||
           !state.failed?.[node.address] || !state.pins?.some(pin => pin.address === node.address && pin.head === delivery.head && pin.branch === delivery.branch)) return null;
-      need(digest(original, policy) === digest(node, policy), 'the original Task contract changed after its branch failed');
+      if (digest(original, policy) !== expected) {
+        contractChanged = true;
+        return null;
+      }
       const relative = path.relative(source, artifacts).split(path.sep).join('/');
       return {branch: delivery.branch, head: delivery.head, target: delivery.target,
         reason: state.failed[node.address], run: name,
@@ -87,7 +92,8 @@ export function repairEvidence(config, node) {
       if (match) matches.push(match);
     }
   }
-  need(matches.length > 0, 'no saved Lander failure matches this exact Task and branch head');
+  need(matches.length > 0, contractChanged ? 'the original Task contract changed after its branch failed' :
+    'no saved Lander failure matches this exact Task and branch head');
   matches.sort((a, b) => b.at - a.at);
   const {at, ...selected} = matches[0];
   return selected;
