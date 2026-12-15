@@ -52,7 +52,7 @@ export function taskQuery(config, {limit = 1} = {}) {
   const repositoryProjection = repositoryField?.startsWith('data:') ? ['data.' + repositoryField.slice(5).split('.')[0]] : ['data.body', 'data.contract'];
   const query = selectionQuery(config, {...config.joppa.filter, kind: 'task'}, {
     fields: ['title', 'revision', 'parent', 'present', 'data.assignee', 'data.commit', 'data.priority',
-      'data.stage', 'data.delivery', 'data.tags', 'kind', ...repositoryProjection, ...coversFields(config)],
+      'data.stage', 'data.delivery', 'data.tags', 'kind', 'parent_changed', ...repositoryProjection, ...coversFields(config)],
     excludeTags: tags,
     order: config.joppa.order ?? ['dependents desc', 'data.priority asc', 'age asc'], limit, candidate: true});
   const stages = acceptanceStages(config);

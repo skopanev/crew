@@ -14,6 +14,7 @@ import {filteredTasks, validateTaskFilter} from './task-filter.mjs';
 import {sendClaim} from './claim-retry.mjs';
 import {validateRepairTask, attachDeliveryRepair, repairCandidate} from './repair-delivery.mjs';
 import {verifyReadyBranch} from './ready-branches.mjs';
+import {PARENT_DETAIL_FIELDS, requireCurrentParent} from './parent-state.mjs';
 import {checkClaimTag, current, contextLive, heldBy, releaseTaskClaims, guardTaskClaims} from './claim-guard.mjs';
 export {contextLive, heldBy, released, releaseTasks, releaseTaskClaims, guardTaskClaims} from './claim-guard.mjs';
 const require = (condition, message) => { if (!condition) throw Object.assign(new Error(message), {claimValidation:true}); };
@@ -41,7 +42,7 @@ export const laneAssignee = runId => {
   return `crew-lane:${os.hostname()}:${runId}`;
 };
 const kindOf = object => object.address.slice(0, object.address.indexOf(':'));
-const read = (run, address) => api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address});
+const read = (run, address) => api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address, fields: PARENT_DETAIL_FIELDS});
 
 export async function claimTask(run, persist, runId, options = {}) {
   if (run.dependencyFailureRequest) {
@@ -66,6 +67,7 @@ export async function claimTask(run, persist, runId, options = {}) {
         const object = await read(run, task.address);
         require(object?.address === task.address && current(object) &&
           (task.revision === undefined || object.current_revision === task.revision), 'Task changed after selection; no Tasks claimed');
+        requireCurrentParent(object);
         doneTaskStage(run.config, {types}, object);
         require(!excludedNodeTag(object, run.config.joppa.excludeTags), `QUESTION_TAG: ${task.address}; no Tasks claimed`);
         require(!nodeAssignee(object), `TASK_ASSIGNED: ${task.address} already has an assignee; no Tasks claimed`);
@@ -87,6 +89,7 @@ export async function claimTask(run, persist, runId, options = {}) {
             throw Object.assign(new Error(`Task parent context is unavailable or held: ${parent}`),
               {code: 'CONTEXT_NOT_READY', rejected: true});
           }
+          requireCurrentParent(context);
           parent = context.document.parent;
         }
         try {
@@ -106,7 +109,9 @@ export async function claimTask(run, persist, runId, options = {}) {
         const covered = taskCovers(coversSpec(run.config, types, kindOf(object)), object);
         const requirement = covered.length ? (await read(run, object.document.parent))?.document?.parent : undefined;
         for (const address of covered) {
-          const problem = coveredProblem(await read(run, address), address, await check(address), requirement, excluded);
+          const criterion = await read(run, address);
+          requireCurrentParent(criterion);
+          const problem = coveredProblem(criterion, address, await check(address), requirement, excluded);
           require(!problem, `COVERED_CONTEXT_NOT_READY: ${problem}; no Tasks claimed`);
         }
       }

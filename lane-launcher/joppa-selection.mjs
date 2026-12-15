@@ -5,6 +5,7 @@ import {selectionPages} from '../planning-joppa/urgent.mjs';
 import {taskRepositoryChoice} from './task-contract.mjs';
 import {batchField} from '../planning-joppa/flow-batch.mjs';
 import {nodeAssignee} from './joppa-nodes.mjs';
+import {parentStateIssue} from './parent-state.mjs';
 const require = (condition, message) => { if (!condition) throw new Error(message); };
 const text = value => typeof value === 'string' && value.trim();
 
@@ -34,12 +35,14 @@ export async function nextTask(config, {freeSlots = config.limit ?? 1, accept = 
   const result = () => ({candidate: candidates[0] ?? null, candidates, worker, available,
     dependencyIssues: [], selectionIssues});
   if (freeSlots <= 0) return result();
-  const pages = selectionPages(read, taskQuery(config, {limit: Math.min(100, freeSlots)}), {selectionIssues});
+  const pages = selectionPages(read, taskQuery(config, {limit: Math.min(100, freeSlots)}), {selectionIssues, paginate: true});
   for await (const page of pages) {
     available = page.total ?? available;
     for (const row of page.items) {
       require(text(row.address) && Number.isSafeInteger(row.revision) && row.revision > 0,
         'Task selection needs a full address and revision');
+      const parentIssue = parentStateIssue(row);
+      if (parentIssue) { selectionIssues.push({task: row.address, revision: row.revision, ...parentIssue}); continue; }
       const data = {...(batchField(row, 'data') ?? {})};
       for (const [key, value] of Object.entries(row)) {
         if (key.startsWith('data.') && (value !== null || Object.hasOwn(data, key.slice(5)))) data[key.slice(5)] = value;

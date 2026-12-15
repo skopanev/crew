@@ -184,6 +184,14 @@ The selected Task address is bold cyan, followed by its title in yellow without 
 
 The dispatcher waits 60 seconds after each iteration and continues until Ctrl+C, with a default limit of one lane. With actual launches enabled, it opens a tab and starts the lane worker there. The worker claims the selected Task in Joppa before preflight or Docker. The container workflow adopts that confirmed receipt without claiming again. A preview does not claim work. Each tick starts at most one lane.
 
+Dolber requires native `parent_changed: false` on the Task and its acceptance context before implementation.
+It checks the Task during selection, before its claim, after the claim and again before starting the lane.
+`PARENT_CHANGED` identifies work that needs planning review. `PARENT_STATE_UNAVAILABLE` refuses a missing native flag.
+Refused rows remain visible through selection issues and the configured notification route. Selection continues through later pages until slots fill or the cursor ends.
+The engine does not confirm parent hashes or change stages, tags or retry counters for this refusal.
+If the parent changes after a claim, the engine releases only its own unchanged Task claim before startup.
+Repair flows can read the same native flag through their configured read-only admission modules.
+
 In a terminal, the loop shows a live table of the latest 30 lane runs.
 Each row shows the start date, ticket ID, status, Medulla stage, run ID, and duration.
 The start date uses `YYYY-MM-DD HH:mm:ss` in the local time zone. Duration uses `HH:MM:SS`.

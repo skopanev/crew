@@ -3,9 +3,17 @@ import {excludedNodeTag, nodeAssignee, saveNode} from './joppa-nodes.mjs';
 import {dependencyCheck} from './dependencies.mjs';
 import {validateRepairTask} from './repair-delivery.mjs';
 import {sourceGapTags} from './source-gap.mjs';
+import {PARENT_DETAIL_FIELDS, parentStateIssue, requireCurrentParent} from './parent-state.mjs';
 
 const require = (condition, message) => { if (!condition) throw Object.assign(new Error(message), {claimValidation:true}); };
-const read = (run, address) => api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address});
+const read = (run, address) => api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address, fields: PARENT_DETAIL_FIELDS});
+
+async function guardParent(run, persist, object) {
+  const issue = parentStateIssue(object);
+  if (!issue) return;
+  await releaseTaskClaims(run, persist, `${issue.code}: ${issue.message}; lane did not start`);
+  requireCurrentParent(object);
+}
 
 export const current = object => object?.historical === false && object.document?.present === true &&
   Number.isSafeInteger(object.current_revision) && object.current_revision > 0;
@@ -54,6 +62,7 @@ export async function guardTaskClaims(run, persist) {
     await checkClaimTag(run, persist, object, claim.address);
     require(object?.address === claim.address && heldBy(run, object),
       'Task holder changed before lane startup; claims remain held for inspection');
+    await guardParent(run, persist, object);
     if (run.repairDelivery) await validateRepairTask(run.config, object, (tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}), run.repairDelivery);
     verifyRemoteDependencies(object);
     const dependency = await dependencies(claim.address);
@@ -63,6 +72,8 @@ export async function guardTaskClaims(run, persist) {
   for (const context of run.claim.contexts || []) {
     const object = await read(run, context.address);
     await checkClaimTag(run, persist, object, context.address);
+    require(object?.address === context.address && contextLive(object), `Acceptance context is unavailable: ${context.address}`);
+    await guardParent(run, persist, object);
     verifyRemoteDependencies(object);
     const dependency = await dependencies(context.address);
     require(object?.address === context.address && contextLive(object) &&

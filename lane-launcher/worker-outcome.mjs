@@ -51,7 +51,8 @@ export function cleanupWorkerResources({run, result, child, secrets, folders, an
 export function startupFailure(run, error, signal, claimRefused) {
   const code = String(error.code || '');
   const reasonCode = signal ? 'STARTUP_INTERRUPTED' :
-    code === OVERTIME_CONTEXT_CHANGED || code.startsWith('PRE_LAUNCH_') || !run.claimRequest && code.startsWith('DISPATCH_GATE_') ? code :
+    ['PARENT_CHANGED', 'PARENT_STATE_UNAVAILABLE'].includes(code) || code === OVERTIME_CONTEXT_CHANGED ||
+      code.startsWith('PRE_LAUNCH_') || !run.claimRequest && code.startsWith('DISPATCH_GATE_') ? code :
       run.claim ? 'LANE_STARTUP_FAILED' : claimRefused || error.rejected ? 'CLAIM_REFUSED' : 'CLAIM_UNCERTAIN';
   const message = reasonCode === 'CLAIM_UNCERTAIN' ?
     `${error.message}. Check ${run.ticket} in Joppa before a retry.` : error.message;

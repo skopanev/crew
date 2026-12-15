@@ -123,6 +123,7 @@ try {
   }
   await clearPreviousCheckout(run, dir, () => save(stateFile, run), announce);
   const ownedCheckout = prepareDiscardCheckout(run, () => save(stateFile, run));
+  await guardTaskClaims(run, () => save(stateFile, run));
   const claimFile = writeLaunchClaim(run, dir);
   readerDir = prepareClaimReader(run);
   {
