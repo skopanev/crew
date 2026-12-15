@@ -1,6 +1,7 @@
 // Optional recovery for consecutive workflow deadlines. Project stages stay in config.
 import {supportsOvertimeRecovery} from './workflow-config.mjs';
 export const OVERTIME_FIELD = 'crew_overtime';
+export const OVERTIME_CONTEXT_CHANGED = 'OVERTIME_CONTEXT_CHANGED';
 const need = (ok, message) => { if (!ok) throw new Error('OVERTIME_REQUEUE: ' + message); };
 export function overtimePolicy(config) {
   const value = config.overtimeRequeue;

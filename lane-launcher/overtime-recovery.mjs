@@ -7,7 +7,7 @@ import {saveRecovery} from './failed-checkout.mjs';
 import {checkoutPath} from './retained-checkout.mjs';
 import {save} from './runtime.mjs';
 import {contractDigest} from './joppa-common.mjs';
-import {overtimeState, overtimeContexts} from './overtime-policy.mjs';
+import {overtimeState, overtimeContexts, OVERTIME_CONTEXT_CHANGED} from './overtime-policy.mjs';
 import {supportsOvertimeRecovery} from './workflow-config.mjs';
 const need = (ok, message) => { if (!ok) throw new Error('OVERTIME_RECOVERY: ' + message); };
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -54,8 +54,12 @@ export function overtimeRecoveryInput(config, object, contexts, repository) {
   need(fs.realpathSync(directory) === directory && plain(manifest) &&
     isDeepStrictEqual(JSON.parse(fs.readFileSync(manifest, 'utf8')), proof), 'Task recovery differs from its host manifest');
   const expected = JSON.stringify([config.workspace, config.joppa.url, repository.id, repository.path, repository.targetBranch]);
-  need(proof.task === object.address && proof.contract === contractDigest(object) && proof.identity === expected &&
-    (!Array.isArray(contexts) || proof.contexts === overtimeContexts(contexts)), 'Task, repository or acceptance context changed');
+  need(proof.task === object.address && proof.contract === contractDigest(object) && proof.identity === expected,
+    'Task or repository changed');
+  if (Array.isArray(contexts) && proof.contexts !== overtimeContexts(contexts)) {
+    throw Object.assign(new Error('OVERTIME_RECOVERY: Acceptance context changed; return this Task to planning'),
+      {code: OVERTIME_CONTEXT_CHANGED});
+  }
   const bytes = fs.readFileSync(proof.patch);
   need(bytes.length === proof.bytes && digest(bytes) === proof.sha256, 'Recovery patch hash changed');
   if (!bytes.length) return null;

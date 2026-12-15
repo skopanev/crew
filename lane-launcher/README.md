@@ -320,7 +320,11 @@ The first requeue preserves the Task tags and leaves its acceptance parent uncha
 The Task stores the count and recovery path in `data.crew_overtime`.
 Before requeue, Crew verifies that writers stopped and saves the complete source patch outside expiring run folders.
 The next lane checks the patch hash, Task contract, repository, acceptance context and writable paths.
-It applies the saved changes to a fresh checkout. Current checks and independent review still run.
+If the acceptance context changed, Crew reports `OVERTIME_CONTEXT_CHANGED` and does not apply the patch.
+It marks the Task `failed` and returns its acceptance parent to `to_decide`, even when the Task has a commit.
+It disables automatic recovery but preserves the patch and its manifest.
+This refusal does not increase `infra_failures` or `lane_no_commit`.
+If the checks pass, Crew applies the saved changes to a fresh checkout. Current checks and independent review still run.
 Recovery first creates a private commit on the saved base. `git merge-tree` combines its objects with the current target.
 Only a successful object merge applies changed files. Recovery creates no stash and performs no full-checkout rollback.
 Any source recovery error returns the Task for fresh implementation without the patch.

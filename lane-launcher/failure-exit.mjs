@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {api, batchRequest} from './joppa-common.mjs';
 import {nodeAssignee, nodeStage, saveNode} from './joppa-nodes.mjs';
-import {overtimeTerminalFields} from './overtime-policy.mjs';
+import {overtimeTerminalFields, OVERTIME_CONTEXT_CHANGED} from './overtime-policy.mjs';
 
 // A process failure or timeout does not establish a defect.
 export const infrastructureFailure = code => ['GATE_INFRA', 'JOPPA_UNAVAILABLE', 'JOPPA_BUDGET_EXHAUSTED',
@@ -47,6 +47,7 @@ export function infrastructureSave(object, code, reason, tag = INFRA_HOLD_TAG) {
 // Persist this single request before sending it. Replays use its request ID and never increment a counter again.
 export async function failureRequest(run, objects, reason, {parent: defectParent, changes = {}, infrastructure = null, code = null} = {}) {
   const operations = [], parents = new Map();
+  const staleRecovery = code === OVERTIME_CONTEXT_CHANGED;
   for (const object of objects) {
     const assignee = nodeAssignee(object);
     if (assignee && assignee !== run.claim?.assignee) throw new Error('Task holder changed; failure outcome refused');
@@ -56,7 +57,7 @@ export async function failureRequest(run, objects, reason, {parent: defectParent
       continue;
     }
     const taskChanges = {...overtimeTerminalFields(run, object), ...changes};
-    if (object.document.data.commit && !defectParent) {
+    if (object.document.data.commit && !defectParent && !staleRecovery) {
       operations.push({command: saveNode(object, {...taskChanges, assignee: undefined, stage: run.config.FAILED_TASK_STAGE}, reason)});
       continue;
     }
@@ -72,7 +73,7 @@ export async function failureRequest(run, objects, reason, {parent: defectParent
     // A package can contain several Tasks of this AC. Count the lane only once.
     const update = {stage: defectParent ? run.config.repairDelivery.returnStage : 'to_decide'};
     // A final timeout can return the AC to planning without a retry.
-    if (!defectParent && !infrastructureFailure(code) && run.overtimeRecord?.requeued !== false) {
+    if (!defectParent && !staleRecovery && !infrastructureFailure(code) && run.overtimeRecord?.requeued !== false) {
       const previous = parent.document.data.lane_no_commit ?? 0;
       if (!Number.isSafeInteger(previous) || previous < 0 || !Number.isSafeInteger(previous + 1))
         throw new Error('Invalid lane failure count');
