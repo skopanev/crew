@@ -11,7 +11,13 @@ const read = (run, address) => api(run.config, run.joppaWorker, 'joppa_objects',
 async function guardParent(run, persist, object) {
   const issue = parentStateIssue(object);
   if (!issue) return;
-  await releaseTaskClaims(run, persist, `${issue.code}: ${issue.message}; lane did not start`);
+  try { await releaseTaskClaims(run, persist, `${issue.code}: ${issue.message}; lane did not start`); }
+  catch (error) {
+    run.parentReleaseUnconfirmed = {code: issue.code, error: error.message};
+    persist();
+    throw Object.assign(new Error(`${issue.code}: ${issue.message}; release requires inspection: ${error.message}`),
+      {code: issue.code, claimValidation: true});
+  }
   requireCurrentParent(object);
 }
 

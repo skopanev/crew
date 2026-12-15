@@ -78,6 +78,7 @@ export async function claimTask(run, persist, runId, options = {}) {
         selected.push(object);
       }
       const check = dependencyCheck((tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}));
+      const sourcePreflight = new Map();
       for (const object of selected) {
         let parent = object.document.parent;
         const seen = new Set();
@@ -90,6 +91,7 @@ export async function claimTask(run, persist, runId, options = {}) {
               {code: 'CONTEXT_NOT_READY', rejected: true});
           }
           requireCurrentParent(context);
+          if (types[context.kind]?.role === 'ac') await criterionSources(run, types, context, sourcePreflight);
           parent = context.document.parent;
         }
         try {
@@ -111,6 +113,7 @@ export async function claimTask(run, persist, runId, options = {}) {
         for (const address of covered) {
           const criterion = await read(run, address);
           requireCurrentParent(criterion);
+          await criterionSources(run, types, criterion, sourcePreflight);
           const problem = coveredProblem(criterion, address, await check(address), requirement, excluded);
           require(!problem, `COVERED_CONTEXT_NOT_READY: ${problem}; no Tasks claimed`);
         }

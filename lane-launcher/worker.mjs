@@ -21,7 +21,7 @@ import {prepareHooks} from './hooks-config.mjs';
 import {workflowFile, workflowDigest, defaultWorkflow} from './workflow-config.mjs';
 import {prepareReuse} from './retained-checkout.mjs';
 import {clearPreviousCheckout} from './prelaunch-checkout.mjs';
-import {prepareDiscardCheckout, discardFailedCheckout} from './failed-checkout.mjs';
+import {prepareDiscardCheckout, discardFailedCheckout, removeEmptyDiscardCheckout} from './failed-checkout.mjs';
 import {laneOptionsEnv} from './lane-options.mjs';
 import {runPreLaunch} from './pre-launch.mjs';
 import {prepareRunSecrets} from './run-secrets.mjs';
@@ -122,8 +122,8 @@ try {
     save(stateFile, run);
   }
   await clearPreviousCheckout(run, dir, () => save(stateFile, run), announce);
-  const ownedCheckout = prepareDiscardCheckout(run, () => save(stateFile, run));
   await guardTaskClaims(run, () => save(stateFile, run));
+  const ownedCheckout = prepareDiscardCheckout(run, () => save(stateFile, run));
   const claimFile = writeLaunchClaim(run, dir);
   readerDir = prepareClaimReader(run);
   {
@@ -186,15 +186,20 @@ try {
     result.blocked = false;
     if (result.released) result.tasks = run.releaseResults;
     announce(`[lane] ${result.released ? 'RELEASED' : 'HELD'} ${run.task} · startup failed; lane did not start`);
+  } else if (run.parentReleaseUnconfirmed && !child?.pid) {
+    result.held = true; result.blocked = false;
+    announce(`[lane] HELD ${run.task} · parent refusal release requires inspection; counters unchanged`);
   } else {
     ({result, artifacts} = await recordTaskOutcome({run, stateFile, result, artifacts, announce}));
   }
-  await releaseHeldClaim({run, stateFile, result, announce, child});
+  if (!run.parentReleaseUnconfirmed) await releaseHeldClaim({run, stateFile, result, announce, child});
   // Record completion first: closing this pane can terminate this process immediately.
   run.result = {...result, finishedAt: new Date().toISOString()};
   process.exitCode = result.code || (result.status === 'exited' || branchOutcome(run, result) ? 0 : 2);
   save(stateFile, run);
   // Opt-in test evidence after the completed result is durable. It never changes that result.
+  removeEmptyDiscardCheckout(run, announce);
+  if (run.discardCheckout?.removed) save(stateFile, run);
   if (!result.handoffPending) discardFailedCheckout(run, stateFile, announce, artifacts);
   if (result.completed) {
     await publishLandedResults({run, stateFile, result, artifacts, announce});

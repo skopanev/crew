@@ -190,6 +190,8 @@ It checks the Task during selection, before its claim, after the claim and again
 Refused rows remain visible through selection issues and the configured notification route. Selection continues through later pages until slots fill or the cursor ends.
 The engine does not confirm parent hashes or change stages, tags or retry counters for this refusal.
 If the parent changes after a claim, the engine releases only its own unchanged Task claim before startup.
+An uncertain release keeps the claim and its evidence for inspection. It does not update failure counters.
+Source parent checks run before and after the claim. An unused owned checkout is removed only if it is empty.
 Repair flows can read the same native flag through their configured read-only admission modules.
 
 In a terminal, the loop shows a live table of the latest 30 lane runs.
