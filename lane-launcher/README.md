@@ -1,5 +1,14 @@
 # Lane launcher
 
+## Shared index mode
+
+Set `cbmMode: "read-only"` to use an existing shared index without indexing or watching it.
+The default `refresh` retains source refresh and shared indexing. Both modes keep Git source checks.
+Read-only startup checks the configured project, canonical index root, readiness, coverage and both search tools.
+Partial coverage keeps CBM connected. Index time does not prove freshness.
+Use `check_index_coverage` for exact paths, verify hits in the checkout, and use rg and file reads for gaps.
+`cbmRequired` still controls whether an unavailable CBM prevents startup.
+
 ## Pin each run
 
 Each new run resolves `current-runtime` to a detached Git runtime. Active runs keep that runtime path.

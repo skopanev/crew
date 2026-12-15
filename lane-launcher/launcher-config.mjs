@@ -23,7 +23,7 @@ const hostOwned = key => /^(MEDULLA_|LANE_|CBM_|REQUIREMENT_|DELIVERY(?:_|$))/.t
 
 export function configFrom(file, env = process.env, {dryRun = false, bytes = null} = {}) {
   const config = {limit: 1, intervalSeconds: 60, launchLanes: false, closeTabOnExit: false,
-    discardFailedWorktree: false, cbmRequired: true, cbmInitializeTimeoutSeconds: 90, env: {}, vars: {},
+    discardFailedWorktree: false, cbmRequired: true, cbmMode: 'refresh', cbmInitializeTimeoutSeconds: 90, env: {}, vars: {},
     readOnlyRepos: [], readWriteDirs: [], sharedLockDir: null, testCommand: [], gateTimeoutSeconds: 900, laneExitGraceSeconds: 60, image: 'medulla-crew:latest', dockerEngine: false,
     stateDir: path.join(os.homedir(), '.medulla/lane-launcher'),
     herdr: env.HERDR_BIN_PATH || 'herdr', herdrWorkspace: env.HERDR_WORKSPACE_ID,
@@ -53,6 +53,7 @@ export function configFrom(file, env = process.env, {dryRun = false, bytes = nul
   if (typeof config.launchLanes !== 'boolean') throw new Error('launchLanes must be true or false');
   if (typeof config.closeTabOnExit !== 'boolean') throw new Error('closeTabOnExit must be true or false');
   if (typeof config.discardFailedWorktree !== 'boolean') throw new Error('discardFailedWorktree must be true or false');
+  if (!['refresh', 'read-only'].includes(config.cbmMode)) throw new Error('cbmMode must be refresh or read-only');
   if (typeof config.cbmRequired !== 'boolean') throw new Error('cbmRequired must be true or false');
   if (!config.vars || typeof config.vars !== 'object' || Array.isArray(config.vars) ||
       Object.entries(config.vars).some(([key, value]) => !/^[A-Z_][A-Z0-9_]*$/.test(key) ||

@@ -4,6 +4,7 @@ import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {session} from '../lane/bridge/cbm-probe.mjs';
+import {readSharedIndex} from '../lane/bridge/cbm-read-only.mjs';
 import {withFileLock} from '../planning-joppa/file-lock.mjs';
 
 const execute = promisify(execFile);
@@ -23,7 +24,7 @@ async function tool(call, name, args) {
   return value;
 }
 
-async function sync(repo, call, config, optional) {
+async function sync(repo, call, config, optional, mode) {
   const start = performance.now(), name = path.basename(repo), filename = path.join(repo, '.git/sync.lock');
   console.log('[sync] waiting for ' + name);
   fs.closeSync(fs.openSync(filename, 'a', 0o600));
@@ -49,14 +50,17 @@ async function sync(repo, call, config, optional) {
     const sha = await git(repo, 'rev-parse', 'HEAD');
     if (sha !== await git(repo, 'rev-parse', 'origin/' + target)) throw new Error(repo + ' is ahead of origin/' + target);
     const cbm = performance.now();
-    console.log(`[sync] ${name} ${target} ${sha.slice(0, 12)}; wait ${((begun - start) / 1000).toFixed(1)}s · Git ${seconds(begun)}s; updating shared CBM`);
+    console.log(`[sync] ${name} ${target} ${sha.slice(0, 12)}; wait ${((begun - start) / 1000).toFixed(1)}s · Git ${seconds(begun)}s; ${mode === 'read-only' ? 'reading existing shared CBM' : 'updating shared CBM'}`);
     let available = true;
     try {
-      const project = config.cbmProject;
-      const result = await tool(call, 'index_repository', {repo_path: repo, name: project, mode: 'moderate', persistence: false});
-      if (result.status !== 'indexed' || result.project !== project) throw new Error('CBM did not complete indexing ' + name);
-      const status = await tool(call, 'index_status', {project, format: 'json'});
-      if (status.status !== 'ready' || status.root_path !== repo) throw new Error('CBM is not ready for ' + name);
+      if (mode === 'read-only') await readSharedIndex(call, repo, config);
+      else {
+        const project = config.cbmProject;
+        const result = await tool(call, 'index_repository', {repo_path: repo, name: project, mode: 'moderate', persistence: false});
+        if (result.status !== 'indexed' || result.project !== project) throw new Error('CBM did not complete indexing ' + name);
+        const status = await tool(call, 'index_status', {project, format: 'json'});
+        if (status.status !== 'ready' || status.root_path !== repo) throw new Error('CBM is not ready for ' + name);
+      }
     } catch (error) {
       if (!optional) throw error;
       available = false;
@@ -70,6 +74,8 @@ async function sync(repo, call, config, optional) {
 }
 
 export async function main(source, connector, image = null) {
+  const mode = process.env.LANE_CBM_MODE ?? 'refresh';
+  if (!['refresh', 'read-only'].includes(mode)) throw new Error('LANE_CBM_MODE must be refresh or read-only');
   const root = fs.realpathSync(source), configured = JSON.parse(process.env.LANE_REPOSITORIES_JSON || '[]');
   const settings = new Map(configured.map(item => [fs.realpathSync(item.path), item]));
   if (!settings.size) throw new Error('LANE_REPOSITORIES_JSON names no configured repositories');
@@ -104,7 +110,7 @@ export async function main(source, connector, image = null) {
         const index = cursor++;
         if (index >= entries.length) return;
         const [repo, config] = entries[index];
-        try { if (!await sync(repo, call, config, optional)) skipped = true; }
+        try { if (!await sync(repo, call, config, optional, mode)) skipped = true; }
         catch (error) { failures.push({repo, error}); }
       }
     }));

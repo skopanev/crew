@@ -14,3 +14,6 @@ If the ticket or its tasks have testAcceptance, write {{var:RUN_ARTIFACTS}}/test
 Give each testAcceptance row of each Task at least one row. Copy task, ac and check exactly.
 Use a test that verifies that check and passes. Use the exact name that the test report identity gives.
 Add no other rows. Review checks refuse a missing, unknown or failing name.
+
+When CBM is connected, check exact-path coverage and verify its hits in the current checkout.
+Use rg and file reads for missing paths, changed files and unknown freshness.
