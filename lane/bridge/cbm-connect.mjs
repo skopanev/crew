@@ -10,6 +10,8 @@ export function connect(args) {
     if (args.length !== 2) throw new Error('Use cbm:connect --joppa OUTPUT');
     output = args[1];
     command = JSON.parse(process.env.LANE_JOPPA_MCP_COMMAND_JSON);
+    // Keep the host server in the caller's root across package updates.
+    options = ['--root', fs.realpathSync(process.cwd())];
   } else {
     if (args.length !== 4) throw new Error('Use cbm:connect COMMAND SOURCE_ROOT CACHE_DIR OUTPUT');
     const [executable, source, cache, out] = args;
