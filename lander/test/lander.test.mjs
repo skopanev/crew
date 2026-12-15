@@ -77,7 +77,7 @@ test('a landed branch emits the configured completion stage before archive', t =
   fs.writeFileSync(path.join(artifacts, 'input.json'), JSON.stringify({selected: item, items: [item],
     claim_revisions: {[item.address]: 3}, schema: {types: {task: {role: 'task',
       fields: {stage: {type: 'enum', values: ['pending', 'closed']}}}}}}));
-  fs.writeFileSync(configFile, JSON.stringify({repositories: [f.repo], DONE_TASK_STAGE: 'closed',
+  fs.writeFileSync(configFile, JSON.stringify({runs_folder: folder, repositories: [f.repo], DONE_TASK_STAGE: 'closed',
     publication: {file: 'operations.json'}}));
   const script = path.resolve('lander/lander.mjs');
   const env = {...process.env, MEDULLA_RUN_DIR: folder, MEDULLA_RUN_ID: 'stage-proof',
@@ -107,7 +107,7 @@ for (const count of [0, 2]) test(`a red branch preserves its pending evidence an
   const configFile = path.join(f.root, 'red-config.json');
   const dolberConfig = path.join(f.root, 'dolber.json');
   fs.writeFileSync(dolberConfig, JSON.stringify({repairDelivery: {attemptField: 'repair_attempt', maxAttempts: 2, exhaustedTag: 'stuck'}}));
-  fs.writeFileSync(configFile, JSON.stringify({repositories: [f.repo], retain_failed_delivery: true,
+  fs.writeFileSync(configFile, JSON.stringify({runs_folder: folder, repositories: [f.repo], retain_failed_delivery: true,
     repair_budget: dolberConfig,
     exclude_tags: ['integration-red', 'stuck'], publication: {file: 'operations.json'}}));
   const result = spawnSync(process.execPath, [path.resolve('lander/lander.mjs'), 'build'], {encoding: 'utf8', env: {
@@ -483,7 +483,7 @@ function publicationFixture(f, names) {
     claim_revisions:Object.fromEntries(items.map(item => [item.address,3])),
     schema:{types:{task:{role:'task',fields:{stage:{values:['pending','done']}}}}}}));
   const configFile = path.join(f.root,'publication-config.json');
-  fs.writeFileSync(configFile,JSON.stringify({repositories:[f.repo],publication:{file:'operations.json'}}));
+  fs.writeFileSync(configFile,JSON.stringify({runs_folder:folder,repositories:[f.repo],publication:{file:'operations.json'}}));
   const verify = path.join(f.root,'verify.py');
   fs.writeFileSync(verify,'import sys\nsys.exit(0)\n');
   const env = {...process.env,MEDULLA_RUN_DIR:folder,MEDULLA_RUN_ID:'publication-proof',
@@ -496,8 +496,9 @@ function publicationFixture(f, names) {
   }, read(name) {return JSON.parse(fs.readFileSync(path.join(artifacts,name+'.json')));}};
 }
 
-test('a mixed batch publishes completed Tasks and excluded Tasks with PARTIAL_LANDING',t=>{
+test('a mixed batch publishes completed Tasks and excluded Tasks with PARTIAL_LANDING',async t=>{
   const f=fixture(t);conflictingBranches(f);
+  f.repo.afterLanded=['sh','-c','echo "$2 $4"','hook'];
   const flow=publicationFixture(f,['one','two','later']);
   flow.run('build');flow.run('push');
   const state=flow.read('lander'), result=flow.read('operations');
@@ -512,6 +513,18 @@ test('a mixed batch publishes completed Tasks and excluded Tasks with PARTIAL_LA
   const target=targetHead(state);
   for(const name of ['one','later'])git(state.checkout,'merge-base','--is-ancestor',f.heads[name],target);
   assert.equal(spawnSync('git',['-C',state.checkout,'merge-base','--is-ancestor',f.heads.two,target]).status,1);
+  const save=(file,value)=>fs.writeFileSync(path.join(flow.artifacts,file+'.json'),JSON.stringify(value));
+  const log=path.join(flow.artifacts,'after-landed.log');
+  save('result',{...result.outcome,claim_released:true});
+  save('publication',{status:'confirmed',arguments:{operations:result.operations}});
+  save('lander',{...state,checked:{...state.checked,tree:'0'.repeat(40)}});
+  flow.run('cleanup');
+  assert.equal(fs.existsSync(log),false);
+  save('lander',state);
+  flow.run('cleanup');flow.run('cleanup');
+  for(let i=0;i<100 && !fs.statSync(log).size;i++) await new Promise(resolve=>setTimeout(resolve,10));
+  const digest=createHash('sha256').update(fs.readFileSync(state.checked.receipt)).digest('hex');
+  assert.equal(fs.readFileSync(log,'utf8'),target+' '+digest+'\n');
 });
 
 test('Lander excludes a Task without implements and lands valid siblings',t=>{

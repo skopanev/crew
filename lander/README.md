@@ -306,6 +306,12 @@ After claim release confirms publication, that result routes to normal cleanup.
 An uncertain target, unresolved publication, or missing failure reason still fails the run.
 The hourly report counts `PARTIAL_LANDING` separately.
 
+Lander starts the optional `afterLanded` command at most once per run for `LANDED` or `PARTIAL_LANDING`.
+The push must succeed and advance the configured target. Confirmed publication must archive a Task from the landed branches.
+The delivered Git tree must match the passing gate receipt. Lander checks the receipt digest again before starting the command.
+The command receives the repository path, delivered commit, receipt path and SHA-256 digest.
+Cleanup skips earlier runs without this evidence.
+
 The next run selects a fresh batch through the configured queue order and reads the current target again.
 The rejected Task retains its configured failure fields and repair evidence. Other Tasks remain pending.
 After confirmed rejection publication and claim release, `ac-completion.mjs` emits `TASK_REJECTED` and routes to normal cleanup.
