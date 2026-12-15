@@ -19,6 +19,7 @@ function sync(file) {
   try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
 export function preserveOvertimeWork(run, stateFile, artifacts, object) {
+  if (run.claim?.ticket?.readyBranch) return null;
   const checkout = checkoutPath(run);
   if (!fs.existsSync(checkout) || !fs.readdirSync(checkout).length) return null;
   need(fs.existsSync(path.join(checkout, '.git')), 'The checkout has files but no private Git directory');
