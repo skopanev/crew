@@ -225,6 +225,13 @@ else
   exit 73
 fi
 mounts+=(--mount-rw "$worktree")
+if [[ "${LANE_PRIVATE_DIRS_JSON:-[]}" != '[]' ]]; then
+  private_targets="$(bun run --cwd "$TOOLING_ROOT" private:paths "$ticket")"
+  while IFS= read -r private_target; do
+    [[ -z "$private_target" ]] || mounts+=(--private "$private_target")
+  done <<< "$private_targets"
+fi
+unset LANE_PRIVATE_DIRS_JSON
 # Joppa service credentials belong to the host worker, not lane agents.
 unset JOPPA_TOKEN JOPPA_TOKEN_FILE
 # Keep Crew's workflow, hooks and verification scripts read-only.

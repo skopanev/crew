@@ -151,6 +151,14 @@ metadata. It is an independent checkout with its own `.git`. Run artifacts and c
 A retained nonempty checkout is preserved and startup fails.
 
 For a shared Gradle cache, set `"readWriteDirs": ["/absolute/path/gradle-cache"]`.
+For isolated Linux storage, set `privateDirs` on the selected repository, for example `"privateDirs": ["node_modules/.bun"]`.
+Each target uses a separate anonymous Docker volume inside that lane's checkout. Other repositories keep their current storage.
+The source checkout and Git metadata keep their existing mounts. Private directories cannot hide tracked source files or Git metadata.
+This option requires `dockerEngine`, Medulla with `--private`, and a rebuilt image with `medulla.bootstrap.chown="1"`.
+The Crew entrypoint checks canonical mount targets and assigns only their root directories before the existing agent UID change.
+It refuses symlinks, invalid mount targets and ownership failures. It does not add agent privileges or run recursive ownership changes.
+Docker removes the anonymous volumes with their container. A kept container retains its private storage until removal.
+Omit `privateDirs` to preserve the default behavior. Prepare and review a new image before activating this option.
 For a shared tooling lock, set `sharedLockDir` to its existing parent directory under `sourceRoot`.
 That directory holds the lock and its queue. Repository, key and CBM directories remain protected.
 Create that directory before launch. Set `GRADLE_USER_HOME=/workspace/gradle-cache` in the project's check command.

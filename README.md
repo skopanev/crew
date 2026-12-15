@@ -27,6 +27,7 @@ Each panel reads its project, filters, repositories and limits from its configur
 | `bun run sources:sync SOURCE_ROOT CONNECTOR [IMAGE]` | Refresh the configured canonical repositories and shared CBM. |
 | `bun run cbm:connect COMMAND SOURCE_ROOT CACHE_DIR OUTPUT` | Ask Broker to create the lane's CBM connector. |
 | `bun run cbm:connect --joppa OUTPUT` | Create the Joppa connector from the configured command environment. |
+| `bun run private:paths TICKET` | Validate configured private directories and print their checkout targets. |
 | `bun run cbm:probe CONNECTOR [PROJECT...] [--image IMAGE]` | Check the connector and required CBM tools. |
 | `bun run auditor:context` | Read the claimed criterion's parent and siblings for an audit. |
 | `bun run review:synthesis` | Combine the configured reviewers' reports and verdicts. |

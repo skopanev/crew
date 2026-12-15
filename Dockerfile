@@ -49,6 +49,7 @@ ENV PATH="/home/medulla/.local/bin:${PATH}"
 
 # Chain into Medulla credential setup.
 COPY --chown=${USER_UID}:${USER_GID} lane/bin/entrypoint.sh /usr/local/bin/lane-entrypoint.sh
+LABEL medulla.bootstrap.chown="1"
 USER root
 RUN chmod 755 /usr/local/bin/lane-entrypoint.sh
 # Repository checks use a pinned OpenTofu binary; Gitleaks comes from broker-box.

@@ -11,6 +11,7 @@ import {validateClaimRetries} from './claim-retry.mjs';
 import {validatePendingDelivery} from './pending-delivery.mjs';
 import {repairSettings} from './repair-delivery.mjs';
 import {selectionOrder} from './joppa-selection.mjs';
+import {privateDirs} from './private-dirs.mjs';
 const require = (condition, message) => { if (!condition) throw new Error(message); };
 const text = value => typeof value === 'string' && value.trim();
 const inside = (file, root) => file === root || file.startsWith(root + path.sep);
@@ -53,6 +54,12 @@ export function validateJoppa(config) {
     command('git', ['check-ref-format', `refs/heads/${repo.targetBranch}`]);
     require(text(repo.cbmProject), 'Repository needs cbmProject');
     require(!Object.hasOwn(repo, 'modules'), 'Replace modules[].paths with repositories[].paths');
+    const storage = privateDirs(repo.privateDirs);
+    if (storage.length) {
+      require(config.dockerEngine === true, 'privateDirs requires the existing dockerEngine bootstrap');
+      require(!command('git', ['--literal-pathspecs', '-C', folder, 'ls-files', '-z', '--', ...storage]),
+        'privateDirs must not hide tracked source files');
+    }
     repo.paths ??= ['.'];
     require(Array.isArray(repo.paths) && repo.paths.length, 'Repository paths must be a nonempty list');
     for (const scope of repo.paths) {

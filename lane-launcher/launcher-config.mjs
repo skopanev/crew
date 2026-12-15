@@ -151,13 +151,17 @@ export function preflight(config) {
     }
   }
   const coderTimeout = config.coderTimeoutSeconds != null || config.repositories?.some(repo => repo.coderTimeoutSeconds != null);
-  if (config.launchLanes && (config.dockerEngine || coderTimeout)) {
+  const privateStorage = config.repositories?.some(repo => repo.privateDirs?.length);
+  if (config.launchLanes && (config.dockerEngine || coderTimeout || privateStorage)) {
     const help = command('medulla', ['--help']);
     if (config.dockerEngine && !help.includes('--docker-engine')) {
       throw new Error('dockerEngine requires Medulla with --docker-engine support; no ticket was claimed');
     }
     if (coderTimeout && !help.includes('--node-timeout')) {
       throw new Error('coderTimeoutSeconds requires Medulla with --node-timeout support; no ticket was claimed');
+    }
+    if (privateStorage && !/--private(?:[ =,\n]|$)/.test(help)) {
+      throw new Error('privateDirs requires Medulla with --private support; no ticket was claimed');
     }
   }
 }
