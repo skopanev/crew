@@ -36,6 +36,9 @@ Keep helper calls and local imports inside the workflow directory. An authored s
 For example, `scripts -> ../workflow/scripts` becomes ordinary files inside each run snapshot.
 Call these helpers through `$MEDULLA_WORKFLOW_DIR/scripts`. Do not call their original absolute live paths.
 The engine follows authored symlinks while copying, rejects cycles, and checks the copied content hash.
+If the tracked file list or content changes during copying, the engine discards its incomplete copy and repeats the whole snapshot.
+It permits three attempts before returning the error. The automatic planner repeats selection on its next tick without claiming work.
+Existing definitions and active workers remain unchanged.
 Supply external data through explicit paths.
 Do not edit a detached runtime or a saved definition. Publish a new version instead.
 The run table shows `ENGINE` when the terminal has enough width.

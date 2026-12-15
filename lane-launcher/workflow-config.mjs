@@ -50,6 +50,16 @@ export function workflowTreeDigest(directory) {
   return hash.digest('hex');
 }
 export function snapshotWorkflow(file, folder, runtime, timeoutSeconds) {
+  for (let attempt = 1; ; attempt++) {
+    try { return snapshotWorkflowOnce(file, folder, runtime, timeoutSeconds); }
+    catch (error) {
+      if (error.code !== 'WORKFLOW_CHANGED_DURING_SNAPSHOT' || attempt === 3) throw error;
+      console.error(`WORKFLOW_CHANGED_DURING_SNAPSHOT: repeat complete copy, attempt ${attempt + 1} of 3`);
+    }
+  }
+}
+
+function snapshotWorkflowOnce(file, folder, runtime, timeoutSeconds) {
   file = fs.realpathSync(validateWorkflow(file));
   let source = path.dirname(file), files = null;
   const git = (...args) => execFileSync('git', ['-C', source, ...args],
@@ -82,30 +92,41 @@ export function snapshotWorkflow(file, folder, runtime, timeoutSeconds) {
     }
     return hash.digest('hex');
   };
-  const sourceDigest = selectedDigest(source);
-  if (files) {
-    for (const name of files) {
-      const destination = path.join(target, name);
-      fs.mkdirSync(path.dirname(destination), {recursive: true});
-      fs.cpSync(path.join(source, name), destination, {recursive: true, dereference: true, errorOnExist: true, force: false});
+  fs.mkdirSync(path.dirname(storage), {recursive: true});
+  // Refuse an existing snapshot. Cleanup can remove only this call's new directory.
+  fs.mkdirSync(storage, {mode: 0o700});
+  try {
+    const sourceDigest = selectedDigest(source);
+    if (files) {
+      for (const name of files) {
+        const destination = path.join(target, name);
+        fs.mkdirSync(path.dirname(destination), {recursive: true});
+        fs.cpSync(path.join(source, name), destination, {recursive: true, dereference: true, errorOnExist: true, force: false});
+      }
+    } else fs.cpSync(source, target, {recursive: true, dereference: true, errorOnExist: true, force: false});
+    const currentFiles = files && git('ls-files', '--cached', '-z').split('\0').filter(Boolean).sort();
+    if (JSON.stringify(currentFiles) !== JSON.stringify(files) ||
+        selectedDigest(target) !== sourceDigest || selectedDigest(source) !== sourceDigest) {
+      throw Object.assign(new Error('WORKFLOW_CHANGED_DURING_SNAPSHOT: retry with one complete definition'),
+        {code: 'WORKFLOW_CHANGED_DURING_SNAPSHOT'});
     }
-  } else fs.cpSync(source, target, {recursive: true, dereference: true, errorOnExist: true, force: false});
-  if (selectedDigest(target) !== sourceDigest || selectedDigest(source) !== sourceDigest) {
-    throw new Error('WORKFLOW_CHANGED_DURING_SNAPSHOT: retry with one complete definition');
+    const pinned = path.join(target, path.relative(source, file));
+    if (timeoutSeconds !== undefined && timeoutSeconds !== null) {
+      const yaml = fs.readFileSync(pinned, 'utf8');
+      if (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds <= 0 ||
+          !/^  CONFIGURED_TIMEOUT_PROTOCOL: ['"]?1['"]?[ \t]*$/m.test(yaml)) throw new Error('Workflow does not support the configured timeout');
+      let count = 0;
+      const rendered = yaml.replace(/^(timeout:[ \t]*(?:&[\w-]+[ \t]+)?)[0-9]+([ \t]*(?:#.*)?)$/gm,
+        (_, prefix, suffix) => { count++; return prefix + timeoutSeconds + suffix; });
+      if (count !== 1) throw new Error('Configured workflow timeout needs one top-level integer timeout');
+      fs.writeFileSync(pinned, rendered);
+    }
+    fs.writeFileSync(path.join(storage, 'owner.json'), JSON.stringify({folder: path.resolve(folder)}), {mode: 0o600});
+    return {file: pinned, source: file, root: target, sourceDigest, digest: workflowDigest(pinned), treeDigest: workflowTreeDigest(target)};
+  } catch (error) {
+    fs.rmSync(storage, {recursive: true, force: true});
+    throw error;
   }
-  const pinned = path.join(target, path.relative(source, file));
-  if (timeoutSeconds !== undefined && timeoutSeconds !== null) {
-    const yaml = fs.readFileSync(pinned, 'utf8');
-    if (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds <= 0 ||
-        !/^  CONFIGURED_TIMEOUT_PROTOCOL: ['"]?1['"]?[ \t]*$/m.test(yaml)) throw new Error('Workflow does not support the configured timeout');
-    let count = 0;
-    const rendered = yaml.replace(/^(timeout:[ \t]*(?:&[\w-]+[ \t]+)?)[0-9]+([ \t]*(?:#.*)?)$/gm,
-      (_, prefix, suffix) => { count++; return prefix + timeoutSeconds + suffix; });
-    if (count !== 1) throw new Error('Configured workflow timeout needs one top-level integer timeout');
-    fs.writeFileSync(pinned, rendered);
-  }
-  fs.writeFileSync(path.join(storage, 'owner.json'), JSON.stringify({folder: path.resolve(folder)}), {mode: 0o600});
-  return {file: pinned, source: file, root: target, sourceDigest, digest: workflowDigest(pinned), treeDigest: workflowTreeDigest(target)};
 }
 
 export function validateWorkflowVars(file, values) {
