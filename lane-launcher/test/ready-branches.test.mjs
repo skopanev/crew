@@ -44,12 +44,12 @@ function fixture(t, {conflict = false, outside = false} = {}) {
   gitAt(checkout, 'config', 'user.email', 'fixture@example.invalid');
   const run = path.join(root, 'run'), artifacts = path.join(run, 'artifacts'); fs.mkdirSync(artifacts, {recursive: true});
   const readyBranch = {branch: 'prepared', head, target: 'main'};
-  const claim = {id: 'task-one', source: 'joppa', claimed: true, status: 'in_progress',
+  const claim = {id: 'task-one', source: 'joppa', workspace: 'fixture', run_dir: run, claimed: true, status: 'in_progress',
     ticket: {id: 'task-one', address: 'task:one', repository: 'app', paths: ['src'], readyBranch}};
   const hostFile = path.join(root, 'host-claim.json'), artifactFile = path.join(artifacts, 'claim.json');
   fs.writeFileSync(hostFile, JSON.stringify(claim)); fs.writeFileSync(artifactFile, JSON.stringify(claim));
   const env = {...process.env, LAUNCH_CLAIM_FILE: hostFile, MEDULLA_RUN_DIR: run, LANE_WORKTREE: checkout,
-    TARGET_BRANCH: 'main', ticket_id: claim.id, project_dir: repo};
+    TARGET_BRANCH: 'main', ticket_id: claim.id, project_name: 'fixture', project_dir: repo};
   return {root, repo, origin, checkout, artifacts, hostFile, artifactFile, claim, readyBranch, env, base, git,
     lane: (...args) => gitAt(checkout, ...args)};
 }
@@ -82,6 +82,9 @@ test('normal admission checks a pinned source before a Task can enter the lane',
   Object.assign(server.run.config.repositories[0], {path: f.repo, targetBranch: 'main'});
   server.run.config.readyBranches = {'task:t1': {branch: 'prepared', head: 'b'.repeat(40)}};
   await assert.rejects(claimTask(server.run, server.persist, server.runId), /no longer has/);
+  server.run.config.readyBranches['task:t1'].head = f.readyBranch.head;
+  server.run.config.delivery = 'branch'; server.run.deliveryBranch = 'prepared';
+  await assert.rejects(claimTask(server.run, server.persist, server.runId), /publication branch/);
   assert.equal(server.calls.some(call => call.name === 'joppa_batch'), false);
 });
 
@@ -93,6 +96,8 @@ test('import replays target changes and stages one normal lane commit without pu
   assert.equal(fs.readFileSync(path.join(f.checkout, 'target.txt'), 'utf8'), 'target\n');
   assert.equal(fs.readFileSync(path.join(f.checkout, 'src/value.txt'), 'utf8'), 'prepared\n');
   assert.deepEqual(checkReadyBranch(f.env), record);
+  const collision = spawnSync(process.execPath, [helper.pathname, 'check', 'prepared'], {env: f.env, encoding: 'utf8'});
+  assert.equal(collision.status, 2); assert.match(collision.stderr, /publication branch/);
   f.lane('commit', '-qm', 'Fixture lane commit\n\nJoppa-Task: task-one');
   assert.match(f.lane('log', '-1', '--format=%B'), /Joppa-Task: task-one/);
   assert.deepEqual(checkReadyBranch(f.env), record);
@@ -120,6 +125,15 @@ test('conflicts stop with rc3 and changes outside Task paths stop with rc2', t =
   const result = spawnSync(process.execPath, [helper.pathname, 'import'], {env: conflict.env, encoding: 'utf8'});
   assert.equal(result.status, 3, result.stderr); assert.match(result.stderr, /MERGE_CONFLICT/);
   assert.equal(fs.existsSync(path.join(conflict.artifacts, 'ready-branch.json')), false);
+  const index = fs.readFileSync(path.join(conflict.checkout, '.git/index')), head = conflict.lane('rev-parse', 'HEAD');
+  const workflow = fs.readFileSync(new URL('../../lane/workflow.yaml', import.meta.url), 'utf8');
+  const body = workflow.split('  notify_failure:')[1].split('  notify_success:')[0].split('    shell: |\n')[1];
+  const notification = spawnSync('bash', ['-c', body.split('\n').map(line => line.slice(6)).join('\n')],
+    {env: {...conflict.env, MEDULLA_LAST_NODE: 'create_worktree', MEDULLA_LAST_SIGNAL: 'MERGE_CONFLICT'}, encoding: 'utf8'});
+  assert.equal(notification.status, 1, notification.stderr);
+  assert.match(notification.stderr, /preserved without Git writes/);
+  assert.deepEqual(fs.readFileSync(path.join(conflict.checkout, '.git/index')), index);
+  assert.equal(conflict.lane('rev-parse', 'HEAD'), head);
   const outside = fixture(t, {outside: true});
   assert.throws(() => importReadyBranch(outside.env), /outside the Task paths/);
 });

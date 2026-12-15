@@ -93,7 +93,7 @@ export async function claimTask(run, persist, runId, options = {}) {
           const input = taskInput(run.config, object, undefined, taskCovers(coversSpec(run.config, types, kindOf(object)), object));
           require(!input.ticket.readyBranch || !repairCandidate(run.config, object),
             'READY_BRANCH_INVALID: ready branch cannot replace a pending delivery repair');
-          await verifyReadyBranch(run.config, input, tasks.length);
+          await verifyReadyBranch(run.config, input, tasks.length, run.deliveryBranch || 'ticket-' + run.executionId);
           preparedRepository ||= input.repo;
         } catch (error) { error.rejected = true; throw error; }
       }

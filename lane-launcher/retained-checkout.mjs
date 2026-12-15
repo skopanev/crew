@@ -120,6 +120,7 @@ export function checkoutState(checkout, executionId) {
 // Record the retained checkout in the failed launch state. Null when it cannot be proven.
 export function recordRetained(run, artifacts) {
   try {
+    if (run.claim?.ticket?.readyBranch) return null;
     if (run.finalizeOnly || run.requirementDelivery || !['target', 'branch'].includes(run.config.delivery) ||
         !workflowUnchanged(run)) return null;
     const checkout = checkoutPath(run);
@@ -173,6 +174,7 @@ function owner(run, dir, checkout) {
     .sort((a, b) => String(a.run.createdAt).localeCompare(String(b.run.createdAt))).at(-1);
   require(failed, 'no failed run of this Task recorded a checkout');
   const prior = failed.run, retained = prior.retained;
+  require(!prior.claim?.ticket?.readyBranch, 'a ready branch must keep its frozen input and start a fresh reviewed run');
   require(prior.result.status === 'failed' && prior.result.blockConfirmed === true && !prior.result.completed,
     'the latest run of this Task has no confirmed failure');
   require(retained?.checkout === checkout, 'the latest failed run recorded no checkout');

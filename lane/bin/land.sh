@@ -99,7 +99,7 @@ for delay in "${delays[@]}"; do
   fi
   budget_check
   if [ -n "${LAUNCH_CLAIM_FILE:-}" ]; then
-    bun run "$(dirname "${BASH_SOURCE[0]}")/ready-branch.mjs" check
+    bun run "$(dirname "${BASH_SOURCE[0]}")/ready-branch.mjs" check "$target"
   fi
   rc=0
   started=$SECONDS

@@ -103,6 +103,7 @@ nodes:
       # Full Task contract and acceptance criteria, read from the host claim receipt.
       node "${TOOLING_ROOT}/lane/bin/ticket-input.mjs"
       if jq -e '.ticket.readyBranch != null' "$claim" >/dev/null; then
+        printf '%s\n' 'Prepared source branch supplied by the host. Check the Task contract and ready-branch.json.' > "$MEDULLA_RUN_DIR/artifacts/scout.txt"
         echo '<signal:READY_BRANCH>Prepare the frozen source branch for checks and review.</signal:READY_BRANCH>'
         exit 0
       fi
@@ -841,6 +842,11 @@ nodes:
          (.id | ascii_downcase) == ($id | ascii_downcase) and .workspace == $ws and .run_dir == $run' \
         "$MEDULLA_RUN_DIR/artifacts/claim.json" >/dev/null 2>&1; then
         printf '%s\nNo confirmed claim; Joppa was not modified.\n' "$msg" > "$MEDULLA_RUN_DIR/artifacts/failure.txt"
+        cat "$MEDULLA_RUN_DIR/artifacts/failure.txt" >&2
+        exit 1
+      fi
+      if jq -e '.ticket.readyBranch != null' "$MEDULLA_RUN_DIR/artifacts/claim.json" >/dev/null 2>&1; then
+        printf '%s\nPrepared checkout preserved without Git writes.\n' "$msg" > "$MEDULLA_RUN_DIR/artifacts/failure.txt"
         cat "$MEDULLA_RUN_DIR/artifacts/failure.txt" >&2
         exit 1
       fi

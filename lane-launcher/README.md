@@ -264,9 +264,10 @@ Conflicts or rejected checks stop the lane without invoking a coder.
 Crew checks the source head again before publication. It never pushes the source branch.
 
 Start the normal dispatcher with `bun run dolber /path/to/config.json --once`.
-The internal command `bun run ready:branch import|check|guard` needs the current lane environment.
+The internal command `bun run ready:branch import|guard|check [publication-branch]` needs the current lane environment.
 It reads `LAUNCH_CLAIM_FILE`, `MEDULLA_RUN_DIR`, `LANE_WORKTREE`, `TARGET_BRANCH`, `ticket_id` and `project_dir`.
 Import returns 0 for success, 2 for invalid input and 3 for a conflict.
+Pass the actual publication branch to `check` before a push. It must differ from the source branch.
 Remove the map entry when the prepared work no longer needs a lane.
 Do not use a Medulla node jump to submit unreviewed work.
 

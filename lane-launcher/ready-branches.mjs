@@ -32,11 +32,13 @@ export function readyBranchInput(config, address, repo) {
   need(supportsReadyBranches(config.workflow ?? defaultWorkflow), 'the configured workflow must support ready-branch-v1');
   return branchInput(config.readyBranches[address], repo.targetBranch);
 }
-export async function verifyReadyBranch(config, input, taskCount, git = repositoryGit) {
+export async function verifyReadyBranch(config, input, taskCount, deliveryBranch) {
   const ready = input.ticket.readyBranch;
   if (!ready) return;
   need(taskCount === 1, 'a ready branch must run as one Task');
-  const refs = (await git(config, input.repo, ['ls-remote', 'origin',
+  need(config.delivery !== 'branch' || ready.branch !== (deliveryBranch || 'ticket-' + input.ticket.id),
+    'source branch must differ from the publication branch');
+  const refs = (await repositoryGit(config, input.repo, ['ls-remote', 'origin',
     'refs/heads/' + ready.branch, 'refs/heads/' + ready.target])).split('\n').map(line => line.split(/\s+/));
   need(refs.some(([head, ref]) => head === ready.head && ref === 'refs/heads/' + ready.branch),
     'source branch no longer has the configured head');

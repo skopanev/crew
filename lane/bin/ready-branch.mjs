@@ -91,9 +91,10 @@ export function importReadyBranch(env = process.env) {
   return record;
 }
 
-export function checkReadyBranch(env = process.env) {
+export function checkReadyBranch(env = process.env, publicationBranch) {
   const c = context(env);
   if (!c) return null;
+  need(publicationBranch !== c.ready.branch, 'source branch must differ from the publication branch');
   const record = read(path.join(c.artifacts, 'ready-branch.json'));
   need(record.source_branch === c.ready.branch && record.source_head === c.ready.head && record.target === c.ready.target &&
     [record.source_base, record.base, record.replay_head, record.tree].every(sha), 'invalid import record');
@@ -106,7 +107,8 @@ export function checkReadyBranch(env = process.env) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const action = process.argv[2];
-    need(process.argv.length === 3 && ['import', 'check', 'guard'].includes(action), 'use ready:branch import|check|guard');
+    need((process.argv.length === 3 || action === 'check' && process.argv.length === 4) &&
+      ['import', 'check', 'guard'].includes(action), 'use ready:branch import|guard|check [publication-branch]');
     if (action === 'guard') {
       const host = read(process.env.LAUNCH_CLAIM_FILE);
       if (host.ticket?.readyBranch) {
@@ -114,6 +116,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         process.exitCode = 2;
       }
     } else if (action === 'import') importReadyBranch();
-    else checkReadyBranch();
+    else checkReadyBranch(process.env, process.argv[3]);
   } catch (error) { console.error(error.message); process.exitCode = error.exitCode ?? 2; }
 }
