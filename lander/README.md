@@ -182,7 +182,12 @@ Urgency does not bypass `min_size`. Normal age, idle and manual starts still app
 
 Use the actual stage values from the workspace tree.
 With `unit_field`, both size limits count units, such as branches. Without it, they count Tasks.
-Keep `wait_for_urgent: false` for the older urgency behavior, including the early-start bypass.
+Set `batch.mix_urgent: true` and `batch.wait_for_urgent: false` to combine ready urgent and ordinary branches.
+Ready urgent branches enter first. Unfinished urgent work does not hold this batch.
+The configured minimum, age and idle rules still apply. Urgency does not bypass the minimum.
+An explicit manual flag can start a smaller ready batch and is consumed during claim preparation.
+For eight distinct branches, set `batch.size: 8`, `batch.min_size: 8`, and `batch.unit_field: "data.delivery.branch"`.
+Without `mix_urgent`, `wait_for_urgent: false` keeps separate urgent batches and their early-start bypass.
 The panel shows the pending queue total and each `batch.by` group from the selection reads.
 It counts distinct `batch.unit_field` values when configured. Otherwise, it counts selected objects.
 The queue refreshes at the configured polling interval, including while a batch runs.

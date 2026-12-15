@@ -72,7 +72,7 @@ async function unitCandidates(api, config, selected, fields, batch, urgentParent
     if (!permitted) continue;
     const urgent = members.some(item => batchApi.isUrgent(item, tag, urgentParents));
     if (anchor) anchorUrgent = urgent;
-    if (anchorUrgent === null || !batch.wait_for_urgent && urgent !== anchorUrgent) continue;
+    if (anchorUrgent === null || !batchApi.mixesUrgent(batch) && urgent !== anchorUrgent) continue;
     if (batch.by && members.some(item => batchApi.field(item, batch.by) !== group)) continue;
     candidates.push(...members);
     const packed = batchApi.select(batch, candidates, tag, urgentParents);
@@ -93,7 +93,7 @@ export async function load(api, config, address) {
     return skipped('selected object has excluded children');
   }
   const batch = batchApi.settings(config), urgentTag = config.urgent_tag, urgentParents = new Set();
-  if (batch?.wait_for_urgent && urgentTag) {
+  if (batchApi.mixesUrgent(batch) && urgentTag) {
     for await (const row of pages(api, workspace, {parent: '*', data_any: {tags: [urgentTag]}, fields: ['data.tags']})) urgentParents.add(row.address);
   }
   const anchor = {...selected, revision: selected.current_revision, parent: selected.document.parent};

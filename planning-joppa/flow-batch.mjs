@@ -45,7 +45,7 @@ export function producerIdle(pattern, repository) {
 export function batchSettings(batch) {
   if (batch === undefined) return null;
   if (!batch || typeof batch !== 'object' || Array.isArray(batch) ||
-      Object.keys(batch).some(key => !['size', 'by', 'unit_field', 'min_size', 'manual_start_file', 'wait_for_urgent', 'urgent_in_progress',
+      Object.keys(batch).some(key => !['size', 'by', 'unit_field', 'min_size', 'manual_start_file', 'wait_for_urgent', 'mix_urgent', 'urgent_in_progress',
         'max_wait_seconds', 'age_field', 'flush_when_idle'].includes(key)) ||
       !Number.isSafeInteger(batch.size) || batch.size < 1 || batch.size > 50 ||
       batch.by !== undefined && !fieldName(batch.by) ||
@@ -55,10 +55,10 @@ export function batchSettings(batch) {
       (batch.max_wait_seconds !== undefined) !== (batch.age_field !== undefined) ||
       batch.age_field !== undefined && !fieldName(batch.age_field) ||
       batch.flush_when_idle !== undefined && !lockGlob(batch.flush_when_idle) ||
-      batch.wait_for_urgent !== undefined && typeof batch.wait_for_urgent !== 'boolean' ||
+      ['wait_for_urgent', 'mix_urgent'].some(key => batch[key] !== undefined && typeof batch[key] !== 'boolean') ||
       batch.manual_start_file !== undefined &&
         (typeof batch.manual_start_file !== 'string' || !isAbsolute(batch.manual_start_file))) {
-    throw new Error('batch needs size 1..50, min_size <= size, paired age fields, an absolute flush_when_idle glob with whole * segments, an absolute manual_start_file, and boolean wait_for_urgent');
+    throw new Error('batch needs size 1..50, min_size <= size, paired age fields, an absolute flush_when_idle glob with whole * segments, an absolute manual_start_file, and boolean wait_for_urgent and mix_urgent');
   }
   return batch;
 }
@@ -116,11 +116,13 @@ export function batchUrgent(row, tag, parents) {
   return Boolean(tag && ((batchField(row, 'data.tags') || []).includes(tag) || parents?.has(batchField(row, 'parent'))));
 }
 
+export const batchMixesUrgent = batch => Boolean(batch?.wait_for_urgent || batch?.mix_urgent);
+
 export function batchItems(batch, rows, urgentTag, parents) {
-  if (batch.wait_for_urgent && urgentTag) rows = [...rows.filter(row => batchUrgent(row, urgentTag, parents)),
+  if (batchMixesUrgent(batch) && urgentTag) rows = [...rows.filter(row => batchUrgent(row, urgentTag, parents)),
     ...rows.filter(row => !batchUrgent(row, urgentTag, parents))];
   if (!batch.unit_field) {
-    if (rows.length && urgentTag && !batch.wait_for_urgent) {
+    if (rows.length && urgentTag && !batchMixesUrgent(batch)) {
       const urgent = batchUrgent(rows[0], urgentTag, parents);
       rows = rows.filter(row => batchUrgent(row, urgentTag, parents) === urgent);
     }
@@ -136,7 +138,7 @@ export function batchItems(batch, rows, urgentTag, parents) {
   const selected = [];
   let count = 0;
   const urgent = members => members.some(row => batchUrgent(row, urgentTag, parents));
-  const anchorUrgent = urgentTag && !batch.wait_for_urgent && rows.length ? urgent(units.get(batchField(rows[0], batch.unit_field))) : undefined;
+  const anchorUrgent = urgentTag && !batchMixesUrgent(batch) && rows.length ? urgent(units.get(batchField(rows[0], batch.unit_field))) : undefined;
   for (const members of units.values()) {
     if (anchorUrgent !== undefined && urgent(members) !== anchorUrgent) continue;
     if (!count && members.length > 50) throw new Error('batch anchor unit exceeds the native 50-item claim limit');
@@ -153,7 +155,7 @@ export function batchFlag(batch) {
 }
 
 export function batchReady(batch, rows, urgentTag, parents, now = Date.now()) {
-  if (!batch?.wait_for_urgent && rows.some(row => batchUrgent(row, urgentTag, parents))) return true;
+  if (!batchMixesUrgent(batch) && rows.some(row => batchUrgent(row, urgentTag, parents))) return true;
   const size = batch?.unit_field ? new Set(rows.map(row => batchField(row, batch.unit_field))).size : rows.length;
   if (!batch || rows.length && (size >= (batch.min_size ?? 1) || batchFlag(batch))) return true;
   if (!rows.length) return false;

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import {batchSettings, batchField, batchProjection, batchItems, batchUrgent, batchReady} from './flow-batch.mjs';
 import {urgentBatchSettings} from './urgent-batch.mjs';
 
+export {batchMixesUrgent as mixesUrgent} from './flow-batch.mjs';
 export {batchField as field, batchProjection as projection, batchItems as select, batchUrgent as isUrgent};
 export const members = assignment => assignment.items?.length ? assignment.items : [assignment.selected];
 export function settings(config) {

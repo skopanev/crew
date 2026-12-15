@@ -5,7 +5,7 @@ import {occupiedSlots} from './slots.mjs';
 import {contextAdmission} from './context-admission.mjs';
 import {api} from '../lane-launcher/joppa-common.mjs';
 import {admissionAllowed} from './configured-admission.mjs';
-import {batchField} from './flow-batch.mjs';
+import {batchField, batchMixesUrgent} from './flow-batch.mjs';
 import {childQuery, missingProfileTags} from './child-query.mjs';
 import {selectionQuery, urgentTag} from './urgent.mjs';
 import {isDeepStrictEqual} from 'node:util';
@@ -64,7 +64,7 @@ export async function configuredSelection({config, root, tokenFile, signal, rows
     }
     const read=async(tool,args)=>{
       if(tool!=='joppa_objects'||args.address)throw new Error('Queue discovery uses native lists only');
-      if(profile.batch?.wait_for_urgent && (args.group_by || args.kind === undefined)){
+      if(batchMixesUrgent(profile.batch) && (args.group_by || args.kind === undefined)){
         const key=JSON.stringify(args);
         if(!snapshots.has(key))snapshots.set(key,await selectedRead(tool,args));
         return snapshots.get(key);
