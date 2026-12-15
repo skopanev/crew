@@ -127,9 +127,9 @@ test('a missing failure report is refused before recovery writes state', async t
   assert.deepEqual(fs.readFileSync(f.stateFile), before);
 });
 
-test('native recovery still supports a clean checkout when discard is disabled', async t => {
+test('native recovery accepts an unchanged checkout without optional ownership metadata', async t => {
   const f = await fixture(t); laneCheckout(f.checkout, f.run.executionId);
-  f.run.config.discardFailedWorktree = false; delete f.run.discardCheckout;
+  delete f.run.discardCheckout;
   f.report.head = f.run.recoveryBase = git(f.checkout, 'rev-parse', 'HEAD');
   save(path.join(f.artifacts, 'overtime-restored.json'), f.report);
   const result = {status: 'failed', code: 2};
