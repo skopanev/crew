@@ -133,3 +133,11 @@ export function supportsOvertimeRecovery(file = defaultWorkflow) {
   return /^  OVERTIME_RECOVERY_PROTOCOL:[ \t]+(?:1|'1'|"1")[ \t]*\r?$/m.test(vars) &&
     yaml.includes('lane/bin/overtime-restore.mjs');
 }
+
+export function supportsReadyBranches(file = defaultWorkflow) {
+  const yaml = fs.readFileSync(file, 'utf8');
+  const blocks = yaml.split(/^vars:[ \t]*\r?$/m);
+  const vars = blocks.length === 2 ? blocks[1].split(/^\S/m)[0] : '';
+  return /^  READY_BRANCH_PROTOCOL:[ \t]+(?:ready-branch-v1|'ready-branch-v1'|"ready-branch-v1")[ \t]*\r?$/m.test(vars) &&
+    yaml.includes('lane/bin/ready-branch.mjs') && /^      READY_BRANCH: prepare_review[ \t]*\r?$/m.test(yaml);
+}

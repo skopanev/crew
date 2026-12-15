@@ -241,6 +241,35 @@ A child workspace status is a display summary. It does not prove the parent AC p
 
 `dolber-joppa.sh` passes `--source joppa`; `launcher.mjs` accepts it for compatibility.
 The dispatcher selects one executable Task per lane.
+An optional `readyBranches` map supplies existing work for one normally selected Task:
+
+```json
+{
+  "readyBranches": {
+    "task:sample": {"branch": "prepared/sample", "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+  }
+}
+```
+
+The Task still needs to match the configured filter, dependencies, holds and attempt limits.
+The repository configuration supplies the target branch. A ready branch runs as one Task.
+An older workflow must refuse this option. A supported workflow declares `READY_BRANCH_PROTOCOL: 'ready-branch-v1'`.
+It calls `lane/bin/ready-branch.mjs` and routes `READY_BRANCH` to `prepare_review`.
+
+Crew checks the exact remote source head before the claim and during import.
+It replays the source on the current target in a fresh checkout, then stages the resulting changes.
+Normal dependency setup, commit hooks, gates, review and delivery still run.
+The import record describes the input and replay. It does not prove that checks passed.
+Conflicts or rejected checks stop the lane without invoking a coder.
+Crew checks the source head again before publication. It never pushes the source branch.
+
+Start the normal dispatcher with `bun run dolber /path/to/config.json --once`.
+The internal command `bun run ready:branch import|check|guard` needs the current lane environment.
+It reads `LAUNCH_CLAIM_FILE`, `MEDULLA_RUN_DIR`, `LANE_WORKTREE`, `TARGET_BRANCH`, `ticket_id` and `project_dir`.
+Import returns 0 for success, 2 for invalid input and 3 for a conflict.
+Remove the map entry when the prepared work no longer needs a lane.
+Do not use a Medulla node jump to submit unreviewed work.
+
 An optional `repairDelivery` config resumes an excluded integration branch before new work:
 
 ```json

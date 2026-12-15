@@ -115,7 +115,7 @@ try {
   save(stateFile, run);
   fs.mkdirSync(run.runFolder, {recursive: true});
   // A retained checkout of this Task runs only after validation. Otherwise run.sh refuses it with exit 73.
-  const reuseHead = await prepareReuse(run, dir, announce, () => save(stateFile, run));
+  const reuseHead = run.claim.ticket.readyBranch ? '' : await prepareReuse(run, dir, announce, () => save(stateFile, run));
   if (run.config.discardFailedWorktree === true) {
     run.recoveryBase = await repositoryGit(run.config, run.repository,
       ['rev-parse', '--verify', `refs/remotes/origin/${run.repository.targetBranch}^{commit}`]);

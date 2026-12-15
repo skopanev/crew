@@ -15,11 +15,12 @@ import {validatePreLaunch} from './pre-launch.mjs';
 import {validateDispatchGate} from './dispatch-gate.mjs';
 import {validateHostMaintenance} from './host-maintenance.mjs';
 import {validateEngine} from './engine-version.mjs';
+import {validateReadyBranches} from './ready-branches.mjs';
 
 const hostOwned = key => /^(MEDULLA_|LANE_|CBM_|REQUIREMENT_|DELIVERY(?:_|$))/.test(key) ||
   ['TOOLING_ROOT', 'TARGET_BRANCH', 'IMAGE', 'TICKET_SOURCE', 'LAUNCH_CLAIM_FILE', 'SCOUT_ENABLED',
     'FINALIZE_ONLY', 'JOPPA_READER_COMMAND_JSON', 'REPOSITORY_PREFLIGHT', 'GIT_SSH_COMMAND',
-    'REVIEWERS_JSON', 'REPAIR_BASELINE_ENABLED', 'RETAINED_CHECKOUT_PROTOCOL', 'OVERTIME_RECOVERY_PROTOCOL'].includes(key);
+    'REVIEWERS_JSON', 'REPAIR_BASELINE_ENABLED', 'RETAINED_CHECKOUT_PROTOCOL', 'OVERTIME_RECOVERY_PROTOCOL', 'READY_BRANCH_PROTOCOL'].includes(key);
 
 export function configFrom(file, env = process.env, {dryRun = false, bytes = null} = {}) {
   const config = {limit: 1, intervalSeconds: 60, launchLanes: false, closeTabOnExit: false,
@@ -88,6 +89,7 @@ export function configFrom(file, env = process.env, {dryRun = false, bytes = nul
   config.stateDir = scopeDirectory(config.stateDir, config.id);
   if (config.hooks === undefined) config.hooks = defaultHooks;
   if (config.workflow === undefined) config.workflow = defaultWorkflow;
+  validateReadyBranches(config);
   validateWorkflowVars(config.workflow, config.vars);
   if (config.infrastructureHoldTag !== undefined) {
     const tag = config.infrastructureHoldTag;

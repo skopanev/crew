@@ -12,7 +12,8 @@ import {criterionSources} from './source-context.mjs';
 import {sourceGapTags, sourceGapInstructions} from './source-gap.mjs';
 import {filteredTasks, validateTaskFilter} from './task-filter.mjs';
 import {sendClaim} from './claim-retry.mjs';
-import {validateRepairTask, attachDeliveryRepair} from './repair-delivery.mjs';
+import {validateRepairTask, attachDeliveryRepair, repairCandidate} from './repair-delivery.mjs';
+import {verifyReadyBranch} from './ready-branches.mjs';
 import {checkClaimTag, current, contextLive, heldBy, releaseTaskClaims, guardTaskClaims} from './claim-guard.mjs';
 export {contextLive, heldBy, released, releaseTasks, releaseTaskClaims, guardTaskClaims} from './claim-guard.mjs';
 const require = (condition, message) => { if (!condition) throw Object.assign(new Error(message), {claimValidation:true}); };
@@ -90,6 +91,9 @@ export async function claimTask(run, persist, runId, options = {}) {
         }
         try {
           const input = taskInput(run.config, object, undefined, taskCovers(coversSpec(run.config, types, kindOf(object)), object));
+          require(!input.ticket.readyBranch || !repairCandidate(run.config, object),
+            'READY_BRANCH_INVALID: ready branch cannot replace a pending delivery repair');
+          await verifyReadyBranch(run.config, input, tasks.length);
           preparedRepository ||= input.repo;
         } catch (error) { error.rejected = true; throw error; }
       }
