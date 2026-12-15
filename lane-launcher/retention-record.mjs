@@ -15,8 +15,20 @@ export const directory = file => {
   try { const stat = fs.lstatSync(file); return stat.isDirectory() && !stat.isSymbolicLink() ? stat : null; }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 };
+function checkoutPresent(launch) {
+  const owner = launch.discardCheckout;
+  for (const file of [owner?.path, owner?.discardedPath].filter(Boolean)) {
+    const stat = directory(file);
+    if (stat && stat.dev === owner.dev && stat.ino === owner.ino) return true;
+  }
+  const retained = launch.retained?.checkout;
+  if (retained && retained !== owner?.path && retained !== owner?.discardedPath && directory(retained)) return true;
+  return false;
+}
 export function terminalRecord(folder, config) {
   const launch = readJson(path.join(folder, 'launch.json'));
+  if (fs.lstatSync(path.join(folder, 'worker.lock'), {throwIfNoEntry: false}) ||
+      launch?.outcomeRecovery?.state === 'pending' || launch && checkoutPresent(launch)) return null;
   const owner = readJson(path.join(folder, '.retention-owner.json'));
   let lockPid;
   try { lockPid = Number(fs.readFileSync(path.join(folder, '.lock'), 'utf8').trim()); } catch {}

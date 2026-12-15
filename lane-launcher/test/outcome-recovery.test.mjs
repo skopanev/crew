@@ -12,6 +12,7 @@ import {overtimeContexts} from '../overtime-policy.mjs';
 import {overtimeRecoveryInput} from '../overtime-recovery.mjs';
 import {save} from '../runtime.mjs';
 import {recoverOutcome} from '../outcome-recovery.mjs';
+import {preserveOutcomeWork} from '../outcome-recovery-backup.mjs';
 import {retryFixture} from '../test-support/claim-retry.fixture.mjs';
 import {requeueRecoveryConflict} from '../recovery-conflict.mjs';
 
@@ -153,6 +154,18 @@ test('source from an EOF failure is backed up and its clean checkout remains aft
   assert.equal(git(f.checkout, 'rev-parse', 'HEAD'), head);
   assert.deepEqual(fs.readFileSync(path.join(f.checkout, '.git/index')), index);
   assert(!f.task.document.data.assignee);
+  assert(result.backup.startsWith(path.join(f.root, 'outcome-recovery') + path.sep));
+  const manifest = path.join(path.dirname(result.backup), 'recovery.json');
+  const proof = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+  assert.deepEqual(preserveOutcomeWork(f.run, f.stateFile, f.checkout, f.artifacts), proof);
+  const bytes = fs.readFileSync(result.backup);
+  fs.appendFileSync(result.backup, 'changed');
+  assert.throws(() => preserveOutcomeWork(f.run, f.stateFile, f.checkout, f.artifacts), /source evidence differs/);
+  fs.writeFileSync(result.backup, bytes);
+  fs.rmSync(path.dirname(f.stateFile), {recursive: true});
+  assert.deepEqual(fs.readFileSync(result.backup), bytes);
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), proof.sha256);
+  assert.equal(proof.kind, 'source-copy-only-not-an-owner-claim');
 });
 
 test('publication and handoff evidence cannot enter terminal failure recovery', async t => {

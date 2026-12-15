@@ -246,6 +246,8 @@ The command checks the current Task holder, contract, stopped writers and native
 It refuses active runs and uncertain publication or handoff.
 Use `--apply` to retry the normal outcome write after a successful inspection.
 The command acquires the worker lock, preserves existing source changes and keeps the checkout.
+It stores a verified source patch and manifest under `stateDir/outcome-recovery`, outside expiring run folders.
+Retention preserves a run while its owned checkout exists or its outcome recovery remains pending.
 It never starts a lane or sets a Task stage directly.
 An absent recovery checkout requires an intact original patch, its manifest and evidence of unchanged removal.
 An incomplete or changed record remains held. A different current holder also causes refusal.

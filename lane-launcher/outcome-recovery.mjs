@@ -6,7 +6,7 @@ import {alive, readRun, save} from './runtime.mjs';
 import {api, claimTasks, sameContract, hasRecoveryCheckpoint} from './joppa-common.mjs';
 import {heldBy, released} from './joppa-claims.mjs';
 import {checkoutPath, writerGone, laneGit} from './retained-checkout.mjs';
-import {saveRecovery} from './failed-checkout.mjs';
+import {preserveOutcomeWork} from './outcome-recovery-backup.mjs';
 import {failureDetails, recordTaskOutcome} from './worker-outcome.mjs';
 import {confirmRecoveryCleanup} from './recovery-cleanup.mjs';
 import {overtimePolicy} from './overtime-policy.mjs';
@@ -114,7 +114,7 @@ export async function recoverOutcome(file, {apply = false, announce = console.lo
     const current = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: task.address});
     need(matchingHolder(run, current) && sameContract(current, claimTasks(run)[0], run.claim), 'Task holder changed before recovery');
     let backup = run.outcomeRecovery?.backup;
-    if (inspected.checkoutPresent) backup = saveRecovery(run, checkout, artifacts, {details: true});
+    if (inspected.checkoutPresent) backup = preserveOutcomeWork(run, inspected.file, checkout, artifacts);
     run.outcomeRecovery ||= {priorResult: run.result, nativeExit: outcome.exit_code, at: new Date().toISOString()};
     Object.assign(run.outcomeRecovery, {state: 'pending', backup});
     run.result = {status: 'failed', code: outcome.exit_code, held: true, finishedAt: run.result.finishedAt};
