@@ -48,7 +48,7 @@ export async function requeueRecoveryConflict(run, stateFile, result, artifacts,
       save(stateFile, run);
     } else {
       const owner = run.discardCheckout;
-      need(owner?.path === checkout && owner.dev === current.dev && owner.ino === current.ino,
+      need(!owner || owner.path === checkout && owner.dev === current.dev && owner.ino === current.ino,
         'the host cannot confirm this checkout owner');
       const git = laneGit(checkout, {allowInProgress: true});
       need(git('symbolic-ref', '-q', 'HEAD') === `refs/heads/ticket-${run.executionId}`,

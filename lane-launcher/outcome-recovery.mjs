@@ -4,12 +4,16 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {alive, readRun, save} from './runtime.mjs';
 import {api, claimTasks, sameContract, hasRecoveryCheckpoint} from './joppa-common.mjs';
-import {heldBy} from './joppa-claims.mjs';
+import {heldBy, released} from './joppa-claims.mjs';
 import {checkoutPath, writerGone, laneGit} from './retained-checkout.mjs';
 import {saveRecovery} from './failed-checkout.mjs';
 import {failureDetails, recordTaskOutcome} from './worker-outcome.mjs';
 import {confirmRecoveryCleanup} from './recovery-cleanup.mjs';
+import {overtimePolicy} from './overtime-policy.mjs';
+import {failureOrigin, failureRequest, infrastructureFailure} from './failure-exit.mjs';
 const need = (ok, message) => { if (!ok) throw new Error('OUTCOME_RECOVERY: ' + message); };
+const matchingHolder = (run, task) => heldBy(run, task) || run.outcomeRecovery?.state === 'pending' &&
+  (run.recoveryConflictRequest || run.blockRequest) && released(task);
 const plain = file => {
   need(fs.lstatSync(file).isFile() && fs.realpathSync(file) === file, 'evidence must be a plain file');
   return JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -42,6 +46,8 @@ export async function inspectOutcomeRecovery(file) {
     need(outcome.run_id && (entry.name === outcome.run_id || entry.name.endsWith('-' + outcome.run_id)) &&
       fs.statSync(outcomeFile).mtimeMs >= Date.parse(run.worker.startedAt), 'native outcome belongs to another execution');
     need(fs.realpathSync(folder) === folder && fs.realpathSync(artifacts) === artifacts, 'native evidence escaped its run');
+    const failure = path.join(artifacts, 'failure.txt');
+    need(fs.lstatSync(failure).isFile() && fs.realpathSync(failure) === failure, 'failure report is not a plain file');
     need(!['landing.txt', 'verification.txt', 'tester-offer.json'].some(name => fs.existsSync(path.join(artifacts, name))),
       'publication or handoff evidence needs its own recovery');
     const journalFile = path.join(folder, 'journal.jsonl');
@@ -58,7 +64,7 @@ export async function inspectOutcomeRecovery(file) {
   await api(run.config, run.joppaWorker, 'joppa_tree', {workspace: run.workspace});
   await api(run.config, run.joppaWorker, 'joppa_help', {workspace: run.workspace});
   const task = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: claims[0].address});
-  need(task.address === claims[0].address && heldBy(run, task) && sameContract(task, claims[0], run.claim),
+  need(task.address === claims[0].address && matchingHolder(run, task) && sameContract(task, claims[0], run.claim),
     'current Task holder or contract differs from this run');
   const checkout = checkoutPath(run), stat = fs.lstatSync(checkout, {throwIfNoEntry: false});
   if (stat) {
@@ -84,6 +90,19 @@ export async function recoverOutcome(file, {apply = false, announce = console.lo
   const preview = {run: path.basename(path.dirname(inspected.file)), task: inspected.task.address,
     owner: inspected.run.claim.assignee, nativeExit: inspected.outcome.exit_code,
     checkoutPresent: inspected.checkoutPresent, apply};
+  const {signal, node} = failureOrigin({code: inspected.outcome.exit_code}, inspected.artifacts);
+  const reportFile = path.join(inspected.artifacts, 'overtime-restored.json');
+  const report = inspected.run.recoveryConflictReport ?? (fs.existsSync(reportFile) ? plain(reportFile) : null);
+  if (node === 'create_worktree' && inspected.run.claim.ticket?.overtimeRecovery && ['error', 'conflict'].includes(report?.status)) {
+    preview.expected = {reason: 'RECOVERY_CONFLICT_REQUEUED', stage: overtimePolicy(inspected.run.config)?.stage,
+      savedWork: 'Keep the original patch and its manifest. Disable automatic restore for this Task.'};
+  } else if (infrastructureFailure(signal)) {
+    const request = inspected.run.blockRequest ?? await failureRequest(inspected.run, [inspected.task],
+      'Preview the native infrastructure outcome.', {infrastructure: signal, code: signal});
+    const data = request.operations[0].command.data;
+    preview.expected = {reason: signal, stage: data.stage, infra_failures: data.infra_failures,
+      tags: data.tags ?? inspected.task.document.data.tags ?? [], savedWork: 'Back up source changes and keep the checkout.'};
+  }
   if (!apply) return preview;
   const lock = path.join(path.dirname(inspected.file), 'worker.lock');
   fs.mkdirSync(lock);
@@ -93,7 +112,7 @@ export async function recoverOutcome(file, {apply = false, announce = console.lo
     need(fs.readFileSync(inspected.file).equals(inspected.stateBytes), 'run state changed before recovery');
     need(!alive(run.worker?.pid) && writerGone(run, checkout), 'writers restarted before recovery');
     const current = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: task.address});
-    need(heldBy(run, current) && sameContract(current, claimTasks(run)[0], run.claim), 'Task holder changed before recovery');
+    need(matchingHolder(run, current) && sameContract(current, claimTasks(run)[0], run.claim), 'Task holder changed before recovery');
     let backup = run.outcomeRecovery?.backup;
     if (inspected.checkoutPresent) backup = saveRecovery(run, checkout, artifacts, {details: true});
     run.outcomeRecovery ||= {priorResult: run.result, nativeExit: outcome.exit_code, at: new Date().toISOString()};

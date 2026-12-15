@@ -12,9 +12,11 @@ import {overtimeContexts} from '../overtime-policy.mjs';
 import {overtimeRecoveryInput} from '../overtime-recovery.mjs';
 import {save} from '../runtime.mjs';
 import {recoverOutcome} from '../outcome-recovery.mjs';
+import {retryFixture} from '../test-support/claim-retry.fixture.mjs';
+import {requeueRecoveryConflict} from '../recovery-conflict.mjs';
 
-async function fixture(t) {
-  const f = await packageFixture(t);
+async function fixture(t, make = packageFixture) {
+  const f = await make(t);
   t.after(fakeDocker(f.root));
   Object.assign(f.run.config, {stateDir: f.root, sourceRoot: f.root, delivery: 'branch',
     worktreeRoot: path.join(f.root, 'worktrees'), discardFailedWorktree: true,
@@ -63,6 +65,7 @@ test('preview is read-only and apply uses the normal recovery requeue with its o
   const f = await fixture(t), before = fs.readFileSync(f.stateFile), calls = f.calls.length;
   const preview = await recoverOutcome(f.stateFile);
   assert.equal(preview.apply, false); assert.equal(preview.owner, f.run.claim.assignee);
+  assert.equal(preview.expected.stage, 'ready');
   assert.deepEqual(fs.readFileSync(f.stateFile), before);
   assert(!f.calls.slice(calls).some(call => call.name === 'joppa_batch'));
   const result = await recoverOutcome(f.stateFile, {apply: true, announce: () => {}});
@@ -98,6 +101,40 @@ test('a missing checkout needs the real report, intact patch and unchanged-remov
   fs.writeFileSync(f.patch, f.bytes);
   fs.writeFileSync(path.join(path.dirname(f.stateFile), 'output.log'), 'No removal proof.\n');
   await assert.rejects(recoverOutcome(f.stateFile), /did not confirm/);
+});
+
+test('a committed outcome with a lost reply replays its saved request without a second mutation', async t => {
+  const f = await fixture(t, retryFixture);
+  f.control.after = 1; f.control.refuseReplay = true;
+  await assert.rejects(recoverOutcome(f.stateFile, {apply: true, announce: () => {}}));
+  const saved = JSON.parse(fs.readFileSync(f.stateFile)), count = f.control.mutations;
+  assert.equal(saved.outcomeRecovery.state, 'pending');
+  assert(!f.task.document.data.assignee);
+  assert.equal(f.task.document.data.crew_overtime.recovery, null);
+  const request = saved.recoveryConflictRequest.request_id;
+  f.control.refuseReplay = false;
+  const result = await recoverOutcome(f.stateFile, {apply: true, announce: () => {}});
+  assert.equal(result.confirmed, true);
+  assert.equal(f.control.mutations, count);
+  assert.equal(JSON.parse(fs.readFileSync(f.stateFile)).recoveryConflictRequest.request_id, request);
+  assert.deepEqual(fs.readFileSync(f.patch), f.bytes);
+});
+
+test('a missing failure report is refused before recovery writes state', async t => {
+  const f = await fixture(t), before = fs.readFileSync(f.stateFile);
+  fs.unlinkSync(path.join(f.artifacts, 'failure.txt'));
+  await assert.rejects(recoverOutcome(f.stateFile, {apply: true}), /ENOENT/);
+  assert.deepEqual(fs.readFileSync(f.stateFile), before);
+});
+
+test('native recovery still supports a clean checkout when discard is disabled', async t => {
+  const f = await fixture(t); laneCheckout(f.checkout, f.run.executionId);
+  f.run.config.discardFailedWorktree = false; delete f.run.discardCheckout;
+  f.report.head = f.run.recoveryBase = git(f.checkout, 'rev-parse', 'HEAD');
+  save(path.join(f.artifacts, 'overtime-restored.json'), f.report);
+  const result = {status: 'failed', code: 2};
+  assert.equal(await requeueRecoveryConflict(f.run, f.stateFile, result, f.artifacts, [f.task]), true);
+  assert.equal(result.requeued, true); assert(fs.existsSync(f.checkout));
 });
 
 test('source from an EOF failure is backed up and its clean checkout remains after the native outcome', async t => {
