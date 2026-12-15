@@ -39,6 +39,15 @@ export function settings(root) {
   require(repo.gateTimeouts === undefined || Array.isArray(repo.gateTimeouts) && repo.gateTimeouts.length === repo.gateCommands.length &&
     new Set(repo.gateCommands).size === repo.gateCommands.length && repo.gateTimeouts.every(value => Number.isSafeInteger(value) && value > 0),
   'gateTimeouts must give a positive timeout for each unique gate command');
+  require(repo.gateResourceIndex === undefined || Number.isSafeInteger(repo.gateResourceIndex) &&
+    repo.gateResourceIndex >= 0 && repo.gateResourceIndex < repo.gateCommands.length && repo.gateTimeouts && repo.testReport,
+    'gateResourceIndex needs a valid command index, gateTimeouts and testReport');
+  require(repo.retryFailedFileFirst === undefined || typeof repo.retryFailedFileFirst === 'boolean',
+    'retryFailedFileFirst must be boolean');
+  require(!repo.retryFailedFileFirst || repo.notReproduced && !repo.noNewRed,
+    'retryFailedFileFirst needs notReproduced and cannot use noNewRed');
+  require(!(repo.retryFailedFileFirst || repo.gateResourceIndex !== undefined) || repo.gateTimeoutSeconds,
+    'Resource waits and file confirmation need a total gateTimeoutSeconds limit');
   require(repo.prepushTimeoutSeconds === undefined || Number.isSafeInteger(repo.prepushTimeoutSeconds) && repo.prepushTimeoutSeconds > 0,
     'prepushTimeoutSeconds must be positive');
   if (repo.compilerFailurePatterns !== undefined) require(Array.isArray(repo.compilerFailurePatterns) &&

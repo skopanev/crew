@@ -46,8 +46,8 @@ function results(root, entry, started) {
   return rows;
 }
 
-function initial(name, receipt) {
-  load(name, receipt);
+function initial(name, receipt, prefix = false) {
+  load(name, prefix ? {...receipt, commands: receipt.commands.slice(0, receipt.checks.length)} : receipt);
   const context = scope(receipt);
   require(receipt.unchanged === true && receipt.passed === false && !('not_reproduced' in receipt) &&
     receipt.checks.every(c => Number.isInteger(c.exit_code)), 'initial gate is incomplete');
@@ -88,20 +88,22 @@ async function sample(folder, receipt, config, filename, attempt, signal) {
   return value;
 }
 
-function checkedSample(root, value, context, config, filename, attempt, expected) {
+function checkedSample(root, value, context, config, filename, attempt, expected, red = false) {
   const folder = resolvePath(value.directory);
   require(within(root, folder) && folder !== root, 'sample directory leaves the original receipt');
   const log = confined(folder, value.log);
   require(equal(value.scope, context) && value.base === context.base && value.tree === context.tree &&
     equal(value.argv, [...config.command, filename]) && value.file === filename && value.attempt === attempt &&
-    value.exit_code === 0 && value.result === 'green' && digest(log) === value.sha256 &&
+    value.exit_code === (red ? 1 : 0) && value.result === (red ? 'red' : 'green') && digest(log) === value.sha256 &&
     Number.isFinite(value.started_at) && Number.isFinite(value.finished_at) && value.finished_at >= value.started_at,
   'sample command, scope, result, time or log differs');
   const rows = results(folder, value.test_report, value.started_at);
-  const passed = new Set(rows.filter(row => row.outcome === 'pass').map(row => row.test));
-  require(rows.every(row => row.file === filename && (row.outcome === 'pass' ||
+  const executed = new Set(rows.filter(row => row.outcome !== 'skip').map(row => row.test));
+  require(!red || rows.some(row => row.outcome === 'fail' && expected.get(row.test) === 'fail'),
+    'file sample did not reproduce the original failure');
+  require(rows.every(row => row.file === filename && (row.outcome === 'pass' || red && row.outcome === 'fail' ||
     (row.outcome === 'skip' && expected.get(row.test) === 'skip'))) &&
-    [...expected].every(([test, outcome]) => outcome === 'skip' || passed.has(test)),
+    [...expected].every(([test, outcome]) => outcome === 'skip' || executed.has(test)),
   'sample omits or skips an executed identity, or has a failure');
   return folder;
 }
@@ -110,6 +112,27 @@ function* attempts(rows, files, config) {
   for (const filename of files) {
     const expected = new Map(rows.filter(r => r.file === filename).map(r => [r.test, r.outcome]));
     for (let i = 1; i <= config.attempts; i++) yield [filename, i, expected];
+  }
+}
+
+// A sample can request one fresh full run. It cannot authorize publication.
+export async function fileFirst(name, receipt, signal) {
+  const config = policy(), root = path.dirname(name);
+  const {context, rows, files} = initial(name, receipt, true);
+  if (files.length !== 1) return false;
+  const [filename, attempt, expected] = attempts(rows, files, config).next().value;
+  const value = await sample(path.join(root, 'rerun-' + uuid()), receipt, config, filename, attempt, signal);
+  checkedSample(root, value, context, config, filename, attempt, expected, value.exit_code === 1);
+  receipt.file_sample = {directory: value.directory, result: value.result, sha256: digest(path.join(value.directory, 'sample.json'))};
+  return value.result === 'green';
+}
+
+export function checkCoverage(before, after) {
+  const current = new Map(after.map(row => [row.test, row]));
+  for (const row of before) {
+    const next = current.get(row.test);
+    require(next && row.file === next.file && (row.outcome === 'skip' || next.outcome !== 'skip'),
+      'full confirmation lost a test or skipped an executed test');
   }
 }
 
@@ -142,6 +165,8 @@ export async function run(name, receipt, signal) {
 
 export function verify(name, receipt) {
   if (!('not_reproduced' in receipt)) return false;
+  require(process.env.GATE_RETRY_FILE_FIRST !== '1' && !process.env.GATE_RESOURCE_INDEX,
+    'file samples cannot replace full confirmation');
   const {not_reproduced: proof, ...rest} = receipt, config = policy();
   require(config && proof?.schema === 1 && proof.status === 'not_reproduced' && equal(proof.policy, config),
     'retry proof or policy is invalid');

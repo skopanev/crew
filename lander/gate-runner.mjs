@@ -20,6 +20,8 @@ export function environment(state, repo, attempt) {
     project_dir: repo.path, module_name: '.', gate_commands: JSON.stringify(repo.gateCommands),
     gate_timeout_seconds: String(repo.gateTimeoutSeconds || 900), VERIFY_ONLY: 'false',
     LANE_TEST_BINDINGS_REQUIRED: 'false',
+    GATE_RESOURCE_INDEX: String(repo.gateResourceIndex ?? ''), GATE_DEADLINE_MS: '', CREW_GATE_RESOURCE_FILE: '',
+    GATE_RETRY_FILE_FIRST: repo.retryFailedFileFirst ? '1' : '',
     // An inherited host flag must not enable the comparison for another repository.
     NO_NEW_RED: '', test_report: repo.testReport ? JSON.stringify(repo.testReport) : '',
     NOT_REPRODUCED: repo.notReproduced ? JSON.stringify(repo.notReproduced) : '',
@@ -27,21 +29,32 @@ export function environment(state, repo, attempt) {
 }
 export function runGate(state, repo, attempt, log, commands, extraEnv = {}) {
   fs.mkdirSync(path.join(attempt, 'artifacts'), {recursive: true});
+  const full = commands === repo.gateCommands;
+  const controlled = full && (repo.retryFailedFileFirst || repo.gateResourceIndex !== undefined);
+  const now = Date.now();
+  const budget = controlled ? Math.min(repo.gateTimeoutSeconds * 1000, (state.checkDeadline || Infinity) - now)
+    : gateBudget(repo, commands, full ? state.resumeReceipt : null);
+  if (controlled && budget <= 0) return {passed: false, infrastructure: 'GATE_BUDGET_LOW'};
   const env = {...environment(state, repo, attempt),
-    ...(commands === repo.gateCommands ? {} : {test_report: '', NO_NEW_RED: '', NOT_REPRODUCED: ''}),
+    ...(full ? {} : {test_report: '', NO_NEW_RED: '', NOT_REPRODUCED: '', GATE_RETRY_FILE_FIRST: '', GATE_RESOURCE_INDEX: ''}),
+    ...(controlled ? {GATE_DEADLINE_MS: String(now + budget)} : {}),
     ...extraEnv, LANDER_GATE_METADATA: path.join(attempt, 'gate-metadata.json'), gate_commands: JSON.stringify(commands),
-    ...(commands === repo.gateCommands ? {GATE_CHECKPOINT_DIR: state.checkpoint?.proofFolder || '',
+    ...(full ? {GATE_CHECKPOINT_DIR: state.checkpoint?.proofFolder || '',
       GATE_RESUME_RECEIPT: state.resumeReceipt || '', gate_timeouts: JSON.stringify(repo.gateTimeouts || [])} : {})};
   const process = spawnSync('bun', ['run', path.join(tooling, 'lane/bin/gates.mjs'), 'run'],
-    {cwd: state.checkout, env, timeout: gateBudget(repo, commands, commands === repo.gateCommands ? state.resumeReceipt : null) + 30000,
+    {cwd: state.checkout, env, timeout: budget + 30000,
       stdio: ['ignore', log, log]});
   const folder = path.join(attempt, 'artifacts/gates');
   const files = fs.existsSync(folder) ? fs.readdirSync(folder).map(name => path.join(folder, name, 'receipt.json'))
     .filter(file => fs.existsSync(file)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs) : [];
   let receipt;
-  try { receipt = files.length ? read(files[0]) : null; } catch { receipt = null; }
+  try {
+    if (controlled && files.length === 2 && read(files[0]).file_sample?.result === 'green') files.reverse();
+    receipt = files.length ? read(files[0]) : null;
+  } catch { receipt = null; }
   const infrastructure = process.status === 124 || receipt?.checks?.some(check => check.timed_out || check.exit_code === 124) ? 'GATE_TIMEOUT' :
-    process.error || process.signal || [125, 126, 127, 130, 137, 143].includes(process.status) || !receipt || receipt.checks?.some(check =>
+    process.error || process.signal || controlled && (!receipt?.execution_finished || receipt.file_sample?.result === 'green') ||
+    [125, 126, 127, 130, 137, 143].includes(process.status) || !receipt || receipt.checks?.some(check =>
       [125, 126, 127, 130, 137, 143].includes(check.exit_code)) ? 'GATE_INTERRUPTED' : undefined;
   const compiler = process.status !== 0 ? compilerFailure(attempt, repo.compilerFailurePatterns) : null;
   const incomplete = !infrastructure && process.status !== 0 ? incompleteFailure(receipt) : null;
@@ -49,7 +62,8 @@ export function runGate(state, repo, attempt, log, commands, extraEnv = {}) {
     ...(process.status !== 0 ? {error: gateError(receipt, process)} : {}),
     ...(compiler ? {compilerFailure: compiler} : {}),
     ...(incomplete ? {incomplete} : {}),
-    ...(infrastructure ? {infrastructure, retainCheckout: !(receipt?.execution_finished === true &&
+    ...(infrastructure ? {infrastructure, retainCheckout: controlled && (process.status === 125 ||
+      receipt?.checks?.some(check => check.exit_code === 125)) || !(receipt?.execution_finished === true &&
       (!receipt.interrupted || receipt.termination_confirmed === true) &&
       (receipt.checks || []).every(check => !check.timed_out || check.termination_confirmed === true))} : {})};
 }

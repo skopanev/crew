@@ -24,14 +24,38 @@ async function stopGroup(pid) {
   return false;
 }
 
-export async function execute(argv, log, seconds, {structured = false, sample = false, signal} = {}) {
+function resourceMarker(file, start, now, prior) {
+  if (!prior && !fs.existsSync(file)) return null;
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.size > 4096) throw new Error('Invalid resource marker file');
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const {acquired_at_ms: grant, started_at_ms: tests, receipt_sha256: hash} = data;
+  if (data.reused === true && typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash) &&
+      grant === undefined && tests === undefined && (!prior || prior.receipt_sha256 === hash))
+    return {reused: true, receipt_sha256: hash};
+  if (data.reused !== undefined || hash !== undefined || !Number.isSafeInteger(grant) || grant < start ||
+      grant > now || prior && prior.acquired_at_ms !== grant ||
+      prior?.started_at_ms !== undefined && prior.started_at_ms !== tests ||
+      tests !== undefined && (!Number.isSafeInteger(tests) || tests < grant || tests > now))
+    throw new Error('Invalid or changed resource timestamps');
+  return {acquired_at_ms: grant, wait_ms: grant - start, ...(tests === undefined ? {execution_ms: now - grant} :
+    {started_at_ms: tests, prepare_ms: tests - grant, execution_ms: now - tests})};
+}
+
+export async function execute(argv, log, seconds, {structured = false, sample = false, signal, resourceFile} = {}) {
   signal?.throwIfAborted();
+  const cap = Number(process.env.GATE_DEADLINE_MS || Infinity), start = Date.now();
+  if (!(cap > start)) throw Object.assign(new Error('Gate budget exhausted'), {code: 124});
+  const env = {...process.env};
+  delete env.CREW_GATE_RESOURCE_FILE;
+  if (resourceFile) env.CREW_GATE_RESOURCE_FILE = resourceFile;
+  if (structured) env.GIT_LITERAL_PATHSPECS = '1';
   const fd = fs.openSync(log, 'wx');
   let errorFd, timer, abort;
   try {
     if (structured) errorFd = fs.openSync(log + '.stderr', 'wx+', 0o600);
     const child = spawn(argv[0], argv.slice(1), {detached: true, stdio: ['inherit', fd, errorFd ?? fd],
-      env: structured ? {...process.env, GIT_LITERAL_PATHSPECS: '1'} : process.env});
+      env});
     const pid = child.pid;
     const exited = new Promise((resolve, reject) => {
       child.once('error', reject);
@@ -41,27 +65,41 @@ export async function execute(argv, log, seconds, {structured = false, sample = 
     abort = () => { stopping ??= stopGroup(pid); };
     signal?.addEventListener('abort', abort, {once: true});
     const deadline = performance.now() + seconds * 1000;
+    let resource, invalid = false;
+    const remainingTime = () => {
+      const now = Date.now();
+      if (!resourceFile) return Math.min(cap - now, deadline - performance.now());
+      try { resource = resourceMarker(resourceFile, start, now, resource); }
+      catch (error) { invalid = true; console.error('Resource marker refused:', error.message); }
+      const end = resource?.acquired_at_ms + seconds * 1000;
+      return Math.min(cap, end || Infinity) - now;
+    };
     const schedule = () => {
-      const remaining = deadline - performance.now();
-      if (remaining > 0) timer = setTimeout(schedule, Math.min(remaining, 2147483647));
+      const remaining = remainingTime();
+      if (invalid) abort();
+      else if (remaining > 0) timer = setTimeout(schedule, Math.min(remaining, resourceFile ? 500 : 2147483647));
       else { timedOut = true; abort(); }
     };
     schedule();
     const status = await exited;
     clearTimeout(timer);
-    if (sample) abort();
+    if (Number.isFinite(cap) && !invalid && remainingTime() <= 0) timedOut = true;
+    if (resourceFile && (!resource || resource.reused && status !== 0)) invalid = true;
+    if (Number.isFinite(cap) && send(pid, 0)) invalid = true;
+    if (sample || invalid || timedOut) abort();
     const stopped = stopping ? await stopping : null;
     if (signal?.aborted) {
-      signal.reason.confirmed = stopped;
+      signal.reason.confirmed = resourceFile ? false : stopped;
       throw signal.reason;
     }
-    const code = timedOut ? 124 : sample && !stopped ? 125 : status;
+    const code = timedOut ? 124 : invalid || sample && !stopped ? 125 : status;
     let stdoutMatches = true;
     if (structured) {
       if ('stdout' in structured) stdoutMatches = fs.readFileSync(log).equals(Buffer.from(structured.stdout));
       fs.appendFileSync(log, fs.readFileSync(log + '.stderr'));
     }
-    return {exit_code: code, timed_out: timedOut, termination_confirmed: stopped && ![125, -9].includes(status),
+    return {exit_code: code, timed_out: timedOut, ...(resource ? {resource} : {}),
+      termination_confirmed: resourceFile && timedOut ? false : stopped && ![125, -9].includes(status),
       stdout_matches: stdoutMatches};
   } finally {
     clearTimeout(timer);

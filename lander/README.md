@@ -73,6 +73,39 @@ Lander reserves that push budget before the full gate starts and refuses a late 
 The configured workflow deadline must cover setup, the remaining gate commands and the push budget.
 A single wrapper command cannot resume its internal phases from console text.
 
+### Resource waits and full confirmation
+
+These repository options are independent. Omit both to keep the previous timing and retry policy.
+
+```json
+{
+  "gateTimeoutSeconds": 7200,
+  "gateTimeouts": [3000, 900],
+  "gateResourceIndex": 0,
+  "retryFailedFileFirst": true
+}
+```
+
+With either option, `gateTimeoutSeconds` limits the complete gate plan, including waits, samples and confirmation.
+The workflow deadline can shorten this limit. A sample alone cannot authorize a push.
+
+Set `gateResourceIndex` to the zero-based index of the command that writes the configured JUnit report.
+Only that command gets a unique absolute `CREW_GATE_RESOURCE_FILE` inside `CREW_TEST_REPORT_DIR`.
+Use spare capacity. Keep other workers free to start while this command waits.
+At resource allocation, atomically write `{"acquired_at_ms":1800000000000}` with the actual Unix time in milliseconds.
+The command timeout starts then and includes preparation. Submission does not count as allocation.
+Optionally add `started_at_ms` atomically when tests start. Keep the original allocation time.
+For a verified cache hit, write `{"reused":true,"receipt_sha256":"<64 lowercase hex characters>"}` instead.
+The host must verify the candidate and plan, supply a fresh complete report and exit zero.
+Return 0 or 1 only after all work stops. Return 125 if submission or termination is uncertain.
+Do not start a fallback job. Enable this option only when all execution routes support the marker.
+
+Set `retryFailedFileFirst` with `testReport` and `notReproduced.command` as specified below. Omit `noNewRed`.
+After one file fails, Crew runs that file once regardless of `notReproduced.attempts`.
+A repeated failure goes to branch diagnosis. An inconclusive sample stops the gate.
+A passing sample requires one fresh complete plan on the same commit and tree, including prepush.
+Crew keeps both receipts and checks that the new report covers the original tests.
+
 A failed batch never marks each Task red merely because its candidate is not green.
 Only a merge conflict or a failed isolated branch check supplies a Task failure.
 After the target and every isolated branch pass, Lander samples the failed files once on the combined candidate.

@@ -47,7 +47,7 @@ function plan() {
 const unchanged = tree => git('write-tree') === tree && !git('diff', '--name-only') &&
   !git('ls-files', '--others', '--exclude-standard');
 
-async function run(root) {
+async function run(root, prior = null) {
   const current = path.join(root, 'current.json');
   fs.rmSync(current, {force: true});
   bindings.invalidate(root);
@@ -56,7 +56,9 @@ async function run(root) {
   const limits = resume.timeouts(commands, Number(timeout)), who = identity();
   const tree = git('write-tree'), base = git('rev-parse', 'HEAD');
   require(unchanged(tree), 'candidate has unstaged or untracked changes');
-  const candidate = git('-c', 'user.name=lane', '-c', 'user.email=lane@local',
+  if (prior) require(prior.base === base && prior.tree === tree && equal(prior.commands, commands),
+    'candidate or commands changed before full confirmation');
+  const candidate = prior?.candidate_sha ?? git('-c', 'user.name=lane', '-c', 'user.email=lane@local',
     'commit-tree', tree, '-p', base, '-m', 'Lane gate candidate');
   const folder = path.join(root, uuid()), filename = path.join(folder, 'receipt.json');
   fs.mkdirSync(folder);
@@ -66,7 +68,9 @@ async function run(root) {
       platform: [os.type(), os.release(), os.machine()].join('-'),
       git: git('--version'), bash: execFileSync('bash', ['--version'], {encoding: 'utf8'}).split('\n')[0]},
     checks: [], passed: false};
-  const source = resume.restore(receipt, folder), state = resume.reportState(folder, source);
+  if (prior) receipt.recheck_of = prior.pointer;
+  const source = prior ? null : resume.restore(receipt, folder), state = resume.reportState(folder, source);
+  const fileFirst = env.GATE_RETRY_FILE_FIRST === '1';
   const persist = () => resume.persist(receipt, folder, state);
   const stable = () => unchanged(tree) && git('rev-parse', 'HEAD') === base;
   persist();
@@ -84,18 +88,36 @@ async function run(root) {
       const log = path.join(folder, (i + 1) + '.log'), started = Date.now() / 1000;
       const structured = object(command) && command;
       const argv = structured ? command.argv : ['bash', '-euo', 'pipefail', '-c', command];
-      const result = await execute(argv, log, limits[i], {structured, signal: controller.signal});
-      receipt.checks.push({command, cwd: who.cwd, exit_code: result.exit_code, timed_out: result.timed_out,
-        timeout_seconds: limits[i], termination_confirmed: result.termination_confirmed,
-        stdout_matches: result.stdout_matches, started_at: started, finished_at: Date.now() / 1000, log, sha256: digest(log)});
+      const resourceFile = env.GATE_RESOURCE_INDEX === String(i) ?
+        path.join(state.directory, 'resource-' + uuid() + '.json') : undefined;
+      const result = await execute(argv, log, limits[i], {structured, signal: controller.signal, resourceFile});
+      receipt.checks.push({command, cwd: who.cwd, ...result, timeout_seconds: limits[i],
+        started_at: started, finished_at: Date.now() / 1000, log, sha256: digest(log)});
       receipt.unchanged = stable();
       persist();
+      if (resourceFile && [0, 1].includes(result.exit_code)) {
+        red.load(filename, {...receipt, commands: commands.slice(0, i + 1)});
+        require(receipt.test_report.results.some(row => row.outcome !== 'skip'), 'no executed tests in resource report');
+      }
       console.error('gate ' + (i + 1) + ': rc=' + result.exit_code +
         ' stdout_matches=' + (result.stdout_matches ? 'True' : 'False') + ' log=' + log);
       if (result.exit_code !== 0 || !result.stdout_matches) break;
     }
     receipt.unchanged = stable();
-    const recovery = await retry.run(filename, receipt, controller.signal);
+    if (env.GATE_DEADLINE_MS) {
+      const last = receipt.checks.at(-1), rows = receipt.test_report?.results;
+      require(receipt.unchanged && [0, 1].includes(last?.exit_code) && rows?.some(row => row.outcome !== 'skip'),
+        'gate did not finish with a complete report on the same candidate');
+      if (prior) retry.checkCoverage(prior.test_report.results, rows);
+      if (last.exit_code === 0) red.load(filename, receipt);
+      if (fileFirst && !prior && last.exit_code === 1 && rows.some(row => row.outcome === 'fail') &&
+          await retry.fileFirst(filename, receipt, controller.signal)) {
+        receipt.execution_finished = true;
+        persist();
+        return {...receipt, pointer: {receipt: filename, sha256: digest(filename)}};
+      }
+    }
+    const recovery = env.GATE_DEADLINE_MS ? null : await retry.run(filename, receipt, controller.signal);
     if (recovery) receipt.not_reproduced = recovery;
     const recovered = retry.verify(filename, receipt);
     receipt.passed = receipt.checks.length === commands.length && receipt.unchanged &&
@@ -153,9 +175,10 @@ if (import.meta.main ?? (process.argv[1] && resolvePath(process.argv[1]) === fil
     require(env.MEDULLA_RUN_DIR != null, "'MEDULLA_RUN_DIR'");
     const root = path.join(resolvePath(env.MEDULLA_RUN_DIR), 'artifacts/gates');
     fs.mkdirSync(root, {recursive: true});
-    await actions[mode](root);
+    const prior = await actions[mode](root);
+    if (mode === 'run' && prior) await run(root, prior);
   } catch (error) {
     console.error('gate refused: ' + error.message);
-    process.exitCode = 1;
+    process.exitCode = error.code === 124 ? 124 : 1;
   }
 }
