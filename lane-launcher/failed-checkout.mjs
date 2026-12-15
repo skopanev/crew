@@ -101,6 +101,43 @@ export function saveRecovery(run, checkout, artifacts, {details = false} = {}) {
   }
 }
 
+function removeOwnedCheckout(run, stateFile, record) {
+  const discarded = fs.mkdtempSync(path.join(path.dirname(record.path), '.discard-'));
+  fs.renameSync(record.path, discarded);
+  record.discardedPath = discarded;
+  save(stateFile, run);
+  if (!matches(record, discarded)) {
+    if (!stat(record.path)) fs.renameSync(discarded, record.path);
+    throw new Error('Renamed checkout identity changed; directory preserved');
+  }
+  fs.rmSync(discarded, {recursive: true});
+  record.removed = true;
+}
+
+// The shell records only a clean checkout that it would otherwise remove on success.
+export function cleanupTransferredCheckout(run, stateFile, announce) {
+  const file = path.join(path.dirname(stateFile), 'deferred-cleanup.json');
+  if (run.deferredOutcome?.state !== 'confirmed' || !run.releaseConfirmed || !fs.existsSync(file)) return;
+  try {
+    const checkout = checkoutPath(run);
+    const {dev, ino, head} = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const record = {path: checkout, dev, ino, head};
+    require(path.dirname(checkout) === path.resolve(run.config.worktreeRoot) && matches(record, checkout) &&
+      (!run.discardCheckout || matches(run.discardCheckout, checkout)),
+      'Transferred checkout identity changed');
+    require(writerGone(run, checkout), 'A writer still uses the transferred checkout');
+    const git = laneGit(checkout, {allowAlternates: true});
+    require(git('rev-parse', '--verify', 'HEAD^{commit}') === head &&
+      !git('status', '--porcelain', '--untracked-files=all'), 'Transferred checkout changed');
+    run.deferredCheckout = record;
+    removeOwnedCheckout(run, stateFile, record);
+    save(stateFile, run);
+    announce('[lane] Removed completed checkout after confirmed handoff');
+  } catch (error) {
+    announce(`[lane] HANDOFF_CLEANUP_FAILED: ${error.message}`);
+  }
+}
+
 // Called only after the worker saved the outcome. Never discard an uncertain or foreign checkout.
 export function discardFailedCheckout(run, stateFile, announce, artifacts = null) {
   const record = run.discardCheckout, result = run.result;
@@ -123,16 +160,7 @@ export function discardFailedCheckout(run, stateFile, announce, artifacts = null
       announce('[lane] Target publication is uncertain; checkout retained for manual inspection');
       return;
     }
-    const discarded = fs.mkdtempSync(path.join(path.dirname(record.path), '.discard-'));
-    fs.renameSync(record.path, discarded);
-    record.discardedPath = discarded;
-    save(stateFile, run);
-    if (!matches(record, discarded)) {
-      if (!stat(record.path)) fs.renameSync(discarded, record.path);
-      throw new Error('Renamed checkout identity changed; directory preserved');
-    }
-    fs.rmSync(discarded, {recursive: true});
-    record.removed = true;
+    removeOwnedCheckout(run, stateFile, record);
     announce('[lane] DISCARDED failed checkout; recovery patch preserved');
   } catch (error) {
     record.error = error.message;

@@ -5,6 +5,7 @@ import {pathToFileURL} from 'node:url';
 import {save} from './runtime.mjs';
 import {claimTasks} from './joppa-common.mjs';
 import {writerGone, checkoutPath} from './retained-checkout.mjs';
+import {cleanupTransferredCheckout} from './failed-checkout.mjs';
 
 export const DEFERRED_OUTCOME_PROTOCOL = 1;
 const need = (ok, message) => { if (!ok) throw new Error(message); };
@@ -43,6 +44,7 @@ export async function deferredOutcome({run, stateFile, result, announce}) {
     run.deferredOutcome = {state: 'confirmed', tasks: expected, receipt: answer.receipt};
     run.releaseConfirmed = true;
     save(stateFile, run);
+    cleanupTransferredCheckout(run, stateFile, announce);
     announce('[lane] HANDED_OFF · durable transfer confirmed; Tasks remain incomplete');
     return {...result, status: 'handed_off', code: 0, handedOff: true, handoffPending: false, completed: false, pendingDelivery: false,
       held: false, blocked: false, reasonCode: 'HANDED_OFF',

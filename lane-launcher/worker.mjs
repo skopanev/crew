@@ -136,6 +136,8 @@ try {
   const started = Date.now();
   child = spawn('bash', [script, ...run.args], {cwd: path.dirname(path.dirname(script)),
     env: {...process.env, ...laneOptionsEnv(run.config), LANE_RUNS_FOLDER: run.runFolder,
+      LANE_DEFERRED_ARTIFACT: run.config.deferredOutcome?.artifact || '',
+      LANE_DEFERRED_CLEANUP: path.join(dir, 'deferred-cleanup.json'),
       LANE_SOURCE: 'joppa', LANE_REPOSITORY_JSON: JSON.stringify(run.repository),
       LANE_CBM_REQUIRED: String(run.config.cbmRequired ?? true), LANE_CBM_INIT_TIMEOUT_S: String(run.config.cbmInitializeTimeoutSeconds ?? 90),
       LANE_REPOSITORIES_JSON: JSON.stringify(run.config.repositories), LANE_WORKTREE_ROOT: run.config.worktreeRoot,

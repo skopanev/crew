@@ -1,4 +1,13 @@
 # Sourced by lane/run.sh: EXIT cleanup of the private worktree and connectors. Uses run.sh variables.
+deferred_request() {
+  local file artifact="${LANE_DEFERRED_ARTIFACT:-}"
+  [[ -n "$artifact" ]] || return 1
+  for file in "$RUNS_FOLDER/artifacts/$artifact" "$RUNS_FOLDER"/*/artifacts/"$artifact"; do
+    [[ ! -e "$file" && ! -L "$file" ]] || return 0
+  done
+  return 1
+}
+
 cleanup() {
   local code=$? base head changes cleanup_target hook hook_rc retry land_base retain_worktree=false
   if [[ "${worktree_created:-false}" == true && -d "$worktree" && ! -L "$worktree" ]]; then
@@ -41,7 +50,18 @@ cleanup() {
           fi
         fi
         if [[ "$retain_worktree" == false ]]; then
-          if rm -rf -- "$worktree"; then
+          if deferred_request; then
+            # Only the host can authorize cleanup after the adapter confirms the transfer.
+            if [[ -n "${LANE_DEFERRED_CLEANUP:-}" ]] && head="$(worktree_git rev-parse --verify 'HEAD^{commit}')" && node -e '
+              const fs = require("node:fs"), [dir, head, file] = process.argv.slice(1);
+              const {dev, ino} = fs.lstatSync(dir);
+              fs.writeFileSync(file, JSON.stringify({dev, ino, head}), {flag:"wx", mode:0o600});
+            ' "$worktree" "$head" "$LANE_DEFERRED_CLEANUP"; then
+              say "run.sh: retained checkout for host handoff: $worktree"
+            else
+              say "run.sh: retained checkout without cleanup authorization: $worktree"
+            fi
+          elif rm -rf -- "$worktree"; then
             printf 'run.sh: removed completed worktree: %s\r\n' "$worktree"
           else
             say "run.sh: cannot remove completed worktree: $worktree" >&2
@@ -50,6 +70,8 @@ cleanup() {
       else
         say "run.sh: retained worktree: clean landed state not confirmed at $worktree" >&2
       fi
+    elif deferred_request; then
+      say "run.sh: retained checkout for host handoff: $worktree"
     elif [[ "${LANE_FINALIZE_ONLY:-false}" == true && -d "$worktree/.git" ]] \
       && changes="$(git --no-optional-locks -C "$worktree" status --porcelain --untracked-files=all 2>/dev/null)" \
       && [[ -z "$changes" ]]; then

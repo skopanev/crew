@@ -25,5 +25,9 @@ Return `state: "none"` only when no transfer occurred and the ordinary outcome r
 Any other state or adapter failure records `HANDOFF_PENDING`. The engine retains the claim for reconciliation.
 Automatic terminal release does not race a pending transfer. An operator must resolve that retained state through the adapter.
 
-The adapter remains responsible for authorization, idempotent transfer, source retention and service-specific result handling.
+The request artifact delays checkout removal. The adapter can read the checkout before it confirms the transfer.
+The engine saves the receipt before it removes an eligible checkout. It checks the directory identity, HEAD, worktree status and writers again.
+Pending transfers keep the checkout. The adapter must preserve its own copy before it confirms the transfer.
+
+The adapter remains responsible for authorization, idempotent transfer and service-specific result handling.
 The engine does not infer a transfer from an untrusted lane assertion alone.
