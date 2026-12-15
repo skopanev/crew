@@ -11,6 +11,7 @@ export async function writeRearmReceipt(inspected, request, apply) {
   const root = path.join(fs.realpathSync(inspected.run.config.stateDir), 'infra-rearm');
   fs.mkdirSync(root, {recursive: true, mode: 0o700});
   if (fs.realpathSync(root) !== root) throw new Error('INFRA_REARM: Audit root has a symlink');
+  sync(path.dirname(root));
   const file = path.join(root, inspected.planDigest + '.json'), lock = path.join(root, '.lock');
   fs.mkdirSync(lock, {mode: 0o700});
   try {

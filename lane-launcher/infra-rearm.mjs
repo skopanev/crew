@@ -12,6 +12,7 @@ import {readRun, command} from './runtime.mjs';
 import {checkoutPath, writerGone} from './retained-checkout.mjs';
 import {INFRA_HOLD_TAG} from './failure-exit.mjs';
 import {writeRearmReceipt} from './infra-rearm-receipt.mjs';
+import {configFrom} from './launcher-config.mjs';
 
 const need = (ok, message) => { if (!ok) throw new Error('INFRA_REARM: ' + message); };
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -25,10 +26,13 @@ const fields = [...DETAIL_FIELDS, 'parent_changed', 'blocked'];
 export async function inspectInfraRearm(file, configFile, fixCommit) {
   file = path.resolve(file); configFile = path.resolve(configFile);
   need(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(fixCommit ?? ''), 'Name the verified fix commit');
-  const config = json(configFile), run = readRun(file), dir = path.dirname(file);
+  json(configFile);
+  const configBytes = fs.readFileSync(configFile);
+  const config = configFrom(configFile, process.env, {dryRun: true, bytes: configBytes});
+  const run = readRun(file), dir = path.dirname(file);
   need(path.basename(file) === 'launch.json' && fs.realpathSync(file) === file &&
     path.dirname(dir) === path.join(fs.realpathSync(run.config.stateDir), 'runs'), 'Run leaves its state directory');
-  const runHash = hash(fs.readFileSync(file)), configHash = hash(fs.readFileSync(configFile));
+  const runHash = hash(fs.readFileSync(file)), configHash = hash(configBytes);
   const result = run.result, claims = claimTasks(run), tag = run.config.infrastructureHoldTag ?? INFRA_HOLD_TAG;
   need(claims.length === 1 && result?.status === 'failed' && result.finishedAt &&
     result.infrastructureFailure === true && result.infrastructureHeld === true && result.released === true &&
@@ -44,13 +48,16 @@ export async function inspectInfraRearm(file, configFile, fixCommit) {
   need(native.length === 1, 'Select one native outcome');
   const folder = path.join(run.runFolder, native[0].name), artifacts = path.join(folder, 'artifacts');
   const outcome = json(path.join(folder, 'outcome.json')), origin = json(path.join(artifacts, 'origin.json'));
-  const journal = fs.readFileSync(path.join(folder, 'journal.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
+  const journalFile = path.join(folder, 'journal.jsonl');
+  need(fs.lstatSync(journalFile).isFile() && fs.realpathSync(journalFile) === journalFile, 'Journal must be a plain file');
+  const journal = fs.readFileSync(journalFile, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
   need(Number.isInteger(outcome.exit_code) && outcome.exit_code > 0 && origin.node === 'prepare' &&
     /Joppa (?:MCP|returned a different MCP response)/.test(origin.message ?? '') && journal.length > 0 &&
     journal.every(row => ['prepare', 'notify_failure'].includes(row.node) && !row.harness),
   'The failure did not stop in MCP preparation before implementation');
   need(config.id === run.config.id && config.workspace === run.workspace && config.sourceRoot === run.config.sourceRoot &&
-    config.worktreeRoot === run.config.worktreeRoot && config.joppa?.url === run.config.joppa.url &&
+    config.worktreeRoot === run.config.worktreeRoot && config.stateDir === run.config.stateDir &&
+    config.joppa?.url === run.config.joppa.url &&
     isDeepStrictEqual(config.joppa.mcpCommand, run.config.joppa.mcpCommand) &&
     isDeepStrictEqual(config.joppa.filter, run.config.joppa.filter) &&
     (config.infrastructureHoldTag ?? INFRA_HOLD_TAG) === tag && config.joppa.excludeTags?.includes(tag),
@@ -85,7 +92,9 @@ export async function inspectInfraRearm(file, configFile, fixCommit) {
   const contexts = [];
   for (const context of run.claim.contexts ?? []) {
     const node = context.address === parent.address ? parent : await read('joppa_objects', {address: context.address, fields});
-    need(live(node) && !nodeAssignee(node) && sameContext(node, context, run.claim), 'Frozen acceptance context changed');
+    need(live(node) && !nodeAssignee(node) && node.blocked !== true &&
+      !excludedNodeTag(node, config.joppa.excludeTags) && sameContext(node, context, run.claim),
+    'Frozen acceptance context changed, is excluded or is blocked');
     contexts.push({address: node.address, revision: node.current_revision});
   }
   need(contexts.some(row => row.address === parent.address), 'Original claim lacks its acceptance context');
@@ -113,7 +122,13 @@ export async function rearmInfrastructure(file, configFile, fixCommit, {expected
   return writeRearmReceipt(inspected, request, async () => {
     const current = await inspectInfraRearm(file, configFile, fixCommit);
     need(current.engineHasFix && current.planDigest === expectedDigest, 'Reviewed state changed before rearm');
-    return mutateTasks(current.run, request);
+    await mutateTasks({...current.run, config: current.config}, request);
+    const saved = await api(current.config, current.run.joppaWorker, 'joppa_objects',
+      {workspace: current.run.workspace, address: current.task.address, fields});
+    need(live(saved) && !nodeAssignee(saved) && nodeStage(saved) === current.plan.stage &&
+      saved.document.data.infra_failures === current.plan.infra_failures &&
+      isDeepStrictEqual(saved.document.data.tags, current.plan.nextTags),
+    'Rearm write needs receipt reconciliation; current state differs');
   });
 }
 
