@@ -1,0 +1,87 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import {fileURLToPath} from 'node:url';
+import {execFileSync} from 'node:child_process';
+import {hostSettings, hostLayout, hostCommand} from './host-runtime.mjs';
+import {workflowDigest, workflowTreeDigest} from './workflow-config.mjs';
+
+const need = (ok, text) => { if (!ok) throw new Error('HOST_STARTUP: ' + text); };
+const inside = (parent, child) => child === parent || child.startsWith(parent + path.sep);
+const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+const ownRoot = fs.realpathSync(fileURLToPath(new URL('../', import.meta.url)));
+function directory(value) {
+  need(typeof value === 'string' && path.isAbsolute(value), 'directory must be absolute');
+  const resolved = fs.realpathSync(value);
+  need(resolved === value && fs.statSync(value).isDirectory(), 'directory must be canonical');
+  return value;
+}
+function executable(value) {
+  need(typeof value === 'string' && path.isAbsolute(value) && !/[\0\r\n]/.test(value),
+    'executable must be an absolute path');
+  const resolved = fs.realpathSync(value);
+  need(fs.statSync(resolved).isFile(), 'executable must be a regular file');
+  fs.accessSync(resolved, fs.constants.X_OK);
+  return resolved;
+}
+
+// Prepare only. The caller retains claims, publication and the durable run record.
+export function prepareHostWorkerStartup(run, {checkout, controlRoot, variables = {}}) {
+  const host = hostSettings(run.config);
+  need(directory(run.engine?.root) === ownRoot && /^[a-f0-9]{40}$/.test(run.engine?.commit ?? ''),
+    'use the pinned engine module');
+  need(execFileSync('git', ['-C', ownRoot, 'rev-parse', 'HEAD'], {encoding: 'utf8', timeout: 5000,
+    stdio: ['ignore', 'pipe', 'pipe']}).trim() === run.engine.commit, 'pinned engine commit changed');
+  const workflow = run.workflow;
+  directory(workflow?.root);
+  need(path.isAbsolute(workflow.file ?? '') && inside(workflow.root, workflow.file) &&
+    fs.realpathSync(workflow.file) === workflow.file && workflowDigest(workflow.file) === workflow.digest &&
+    workflowTreeDigest(workflow.root) === workflow.treeDigest, 'pinned workflow changed');
+  checkout = directory(checkout);
+  controlRoot = directory(controlRoot);
+  need(!inside(checkout, controlRoot), 'control files cannot enter the writable checkout');
+  need(!run.laneTmp && !run.hostStartup, 'do not prepare the same host run twice');
+  const prefix = host.agentPrefix;
+  need(Array.isArray(prefix) && prefix.length > 0 && prefix.every(value => typeof value === 'string' &&
+    !/[\0\r\n]/.test(value)), 'host.agentPrefix must be a nonempty argument array');
+  const prefixBinary = executable(prefix[0]);
+  const basePath = host.path;
+  need(typeof basePath === 'string' && basePath.split(path.delimiter).every(value => value && path.isAbsolute(value)) &&
+    !/[\0\r\n]/.test(basePath), 'host.path must contain absolute search directories');
+  const agents = Object.entries(host.agents ?? {});
+  need(agents.length > 0 && agents.every(([name]) => ['codex', 'claude', 'opencode', 'agy'].includes(name)),
+    'host.agents must name configured Medulla executables');
+  const binaries = agents.map(([name, value]) => [name, executable(value)]);
+  const scratch = directory(fs.realpathSync(host.checkRoot ?? os.tmpdir()));
+  need(!inside(checkout, scratch) && !inside(scratch, controlRoot), 'control files must stay outside writable scratch');
+  need([prefixBinary, ...binaries.map(([, binary]) => binary)].every(binary =>
+    !inside(checkout, binary) && !inside(scratch, binary)), 'launch executables cannot enter writable roots');
+  const laneTmp = fs.mkdtempSync(path.join(scratch, 'crew-host-run-'));
+  fs.chmodSync(laneTmp, 0o700);
+  const layout = hostLayout(laneTmp);
+  layout.cwd = checkout;
+  const control = fs.mkdtempSync(path.join(controlRoot, 'host-control-'));
+  fs.chmodSync(control, 0o700);
+  const bin = path.join(control, 'bin');
+  fs.mkdirSync(bin, {mode: 0o700});
+  const values = {checkout, laneTmp, engine: run.engine.root, workflow: workflow.root};
+  for (const [name, binary] of binaries) {
+    const receipt = path.join(control, name + '-guard.json');
+    const args = prefix.slice(1).map(value => value.replace(/\{([A-Za-z]+)\}/g, (_, key) => {
+      need(key === 'receipt' || Object.hasOwn(values, key), 'unknown agent prefix variable');
+      return key === 'receipt' ? receipt : values[key];
+    }));
+    const body = '#!/bin/bash\nset -eu\nexport LANE_PATH=' + quote(basePath) + '\nexec ' +
+      [prefixBinary, ...args, binary].map(quote).join(' ') + ' "$@"\n';
+    fs.writeFileSync(path.join(bin, name), body, {flag: 'wx', mode: 0o700});
+  }
+  const vars = {...variables, LANE_TMP: laneTmp, LANE_PATH: basePath,
+    HOST_AGENT_PATH: bin + path.delimiter + basePath, HOST_CODEX_HOME: layout.codex,
+    HOST_CLAUDE_HOME: layout.claude, HOST_AGY_HOME: layout.agy};
+  const command = hostCommand(run.config, layout, workflow.file, vars);
+  // Shell steps keep the clean path. Only agent nodes must select HOST_AGENT_PATH.
+  command.env.PATH = basePath;
+  run.laneTmp = laneTmp;
+  run.hostStartup = {control, bin, agents: binaries.map(([name]) => name), preparedAt: new Date().toISOString()};
+  return {command, variables: vars, layout, control, productionReady: false};
+}

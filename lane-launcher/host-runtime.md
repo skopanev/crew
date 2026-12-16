@@ -19,6 +19,7 @@ The check uses the installed Medulla with real host paths. It changes no host se
 The child shell sets both soft and hard file limits. Runtimes cannot raise the soft limit above that hard limit.
 Each check gets its own working directory, HOME, temporary directory and harness homes.
 Only PATH, locale and timezone enter from the caller environment. Credentials and connectors do not enter.
+The supervisor UUID `CREW_HOST_RUN_TOKEN` can also enter. It grants no service access.
 
 The workflow has one shell node. It reads no Tasks, credentials, repositories or local MCP servers.
 It writes one synthetic file and verifies the child process file limit and native outcome.
@@ -32,3 +33,31 @@ Omitting `laneRuntime`, or setting it to `docker`, preserves existing behavior.
 Host configuration rejects Docker resource settings and private directory mounts instead of ignoring them.
 
 No production pin, existing workflow, frozen packet or Tester protocol changes in this preparation contract.
+
+## Worker startup preparation
+
+The pinned engine exports `prepareHostWorkerStartup` from `lane-launcher/host-worker-startup.mjs`.
+The trusted caller supplies the run, its canonical checkout, a control directory and workflow variables.
+The function prepares a native command. It does not claim a Task or start a process.
+The caller must save the updated run before execution. The run records its unique `laneTmp` and control paths.
+
+Configure these host fields:
+
+1. `agents`: executable paths for the required `codex`, `claude`, `opencode` or `agy` commands.
+2. `agentPrefix`: an argument array for the private supervisor and sandbox command.
+3. `path`: the real executable search path, without generated wrappers.
+
+Prefix arguments can use `{checkout}`, `{laneTmp}`, `{engine}`, `{workflow}` and `{receipt}`.
+The first prefix item must name an absolute executable. The function appends the resolved agent executable and its original arguments.
+Executable wrappers use `exec`. They preserve standard input, output and argument boundaries.
+The control directory must stay outside the writable checkout and scratch root.
+
+Agent nodes must select `HOST_AGENT_PATH` as their `env.PATH`.
+They can select `HOST_CODEX_HOME`, `HOST_CLAUDE_HOME` and `HOST_AGY_HOME` for their own profiles.
+Shell nodes keep `LANE_PATH`. They do not select the agent wrappers.
+The private sandbox receives the clean real path through `LANE_PATH`.
+The prefix must enforce the configured OS boundary and process supervision.
+
+Joppa OAuth stays with the trusted parent. Startup preparation passes no service credential.
+Model authentication still requires a separate, process-scoped broker contract.
+The normal dispatcher remains blocked for host execution. A prepared command does not prove production readiness.
