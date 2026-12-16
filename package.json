@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "candidate:run": "bun lane/bin/candidate-command.mjs",
     "host:check": "bun lane-launcher/host-check.mjs",
     "gates": "bun lane/bin/gates.mjs",
     "sources:sync": "bun lane-launcher/safe-sync.mjs",

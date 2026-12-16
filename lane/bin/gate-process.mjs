@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import {spawn} from 'node:child_process';
 import {constants} from 'node:os';
 import {setTimeout as delay} from 'node:timers/promises';
+import {candidateCommand} from './candidate-command.mjs';
 
 function send(pid, signal) {
   try { process.kill(-pid, signal); return true; }
@@ -44,6 +45,7 @@ function resourceMarker(file, start, now, prior) {
 
 export async function execute(argv, log, seconds, {structured = false, sample = false, signal, resourceFile} = {}) {
   signal?.throwIfAborted();
+  argv = candidateCommand(argv);
   const cap = Number(process.env.GATE_DEADLINE_MS || Infinity), start = Date.now();
   if (!(cap > start)) throw Object.assign(new Error('Gate budget exhausted'), {code: 124});
   const env = {...process.env};

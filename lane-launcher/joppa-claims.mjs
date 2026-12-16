@@ -221,6 +221,15 @@ export async function claimTask(run, persist, runId, options = {}) {
       if (!acceptanceTests.has(ac)) acceptanceTests.set(ac, await criterionTests((tool, args) =>
         api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}), schema.schema.types, ac));
       input.ticket.acceptanceTests = acceptanceTests.get(ac);
+      if (run.config.laneRuntime === 'host') for (const test of input.ticket.acceptanceTests) {
+        if (!parents.has(test.address)) parents.set(test.address, await read(run, test.address));
+        const node = parents.get(test.address);
+        require(node?.address === test.address && contextLive(node) && node.document.parent === ac &&
+          node.current_revision === test.revision, 'Acceptance Test changed during the host claim');
+        const snapshot = {address: test.address, revision: node.current_revision, digest: contractDigest(node)};
+        if (!taskContexts.some(item => item.address === snapshot.address)) taskContexts.push(snapshot);
+        if (!run.claim.contexts.some(item => item.address === snapshot.address)) run.claim.contexts.push(snapshot);
+      }
     }
     if (requirementContext) input.ticket.requirementContext = requirementContext;
     require(!inputs.length || inputs[0].repo.id === input.repo.id, 'Claimed Tasks belong to different repositories');

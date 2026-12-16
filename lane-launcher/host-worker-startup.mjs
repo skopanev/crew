@@ -63,10 +63,12 @@ export function prepareHostWorkerStartup(run, {checkout, controlRoot, variables 
   layout.cwd = checkout;
   const control = fs.mkdtempSync(path.join(controlRoot, 'host-control-'));
   fs.chmodSync(control, 0o700);
+  layout.runs = path.join(control, 'runs');
+  fs.mkdirSync(layout.runs, {mode: 0o700});
   const bin = path.join(control, 'bin');
   fs.mkdirSync(bin, {mode: 0o700});
   const values = {checkout, laneTmp, engine: run.engine.root, workflow: workflow.root};
-  for (const [name, binary] of binaries) {
+  const createWrapper = (name, binary) => {
     const receipt = path.join(control, name + '-guard-XXXXXXXX');
     const args = prefix.slice(1).map(value => value === '{receipt}' ? '"$receipt"' :
       quote(value.replace(/\{([A-Za-z]+)\}/g, (_, key) => {
@@ -76,13 +78,19 @@ export function prepareHostWorkerStartup(run, {checkout, controlRoot, variables 
     const wrapperEnv = {LANE_PATH: basePath, TOOLING_ROOT: run.engine.root, WORKFLOW_ROOT: workflow.root,
       SOURCE_ROOT: sourceRoot, CODEX_HOME: layout.codex, CLAUDE_CONFIG_DIR: layout.claude,
       AGY_PROFILE_HOME: layout.agy, SANDBOX_PASS_ENV: 'CODEX_HOME CLAUDE_CONFIG_DIR AGY_PROFILE_HOME'};
+    if (name === 'claude') wrapperEnv.CREW_CLAUDE_BIN = binary;
     const body = '#!/bin/bash\nset -eu\n' + Object.entries(wrapperEnv)
       .map(([key, value]) => 'export ' + key + '=' + quote(value) + '\n').join('') +
+      (binary ? '' : '[ "$#" -gt 0 ] || exit 2\ncase "$1" in /*) ;; *) exit 2 ;; esac\n') +
       'receipt=$(/usr/bin/mktemp ' + quote(receipt) + ')\nexec ' +
-      [quote(prefixBinary), ...args, quote(binary)].join(' ') + ' "$@"\n';
+      [quote(prefixBinary), ...args, ...(binary ? [quote(binary)] : [])].join(' ') + ' "$@"\n';
     fs.writeFileSync(path.join(bin, name), body, {flag: 'wx', mode: 0o700});
-  }
-  const vars = {...variables, LANE_TMP: laneTmp, LANE_PATH: basePath,
+  };
+  for (const [name, binary] of binaries) createWrapper(name, binary);
+  createWrapper('crew-host-exec', null);
+  const vars = {...variables, LANE_RUNTIME: 'host', LANE_TMP: laneTmp, LANE_PATH: basePath,
+    HOST_UNTRUSTED_COMMAND: path.join(bin, 'crew-host-exec'),
+    HOST_CANDIDATE_PREFIX: JSON.stringify([path.join(bin, 'crew-host-exec')]),
     HOST_AGENT_PATH: bin + path.delimiter + basePath, HOST_CODEX_HOME: layout.codex,
     HOST_CLAUDE_HOME: layout.claude, HOST_AGY_HOME: layout.agy};
   const command = hostCommand(run.config, layout, workflow.file, vars);

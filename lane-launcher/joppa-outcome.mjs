@@ -18,6 +18,7 @@ import {requeueOvertime} from './overtime-outcome.mjs';
 import {overtimeTerminalFields} from './overtime-policy.mjs';
 import {requeueRecoveryConflict} from './recovery-conflict.mjs';
 import {writeOutcome} from './outcome-write.mjs';
+import {requireHostCurrent} from './requirement-current.mjs';
 const require = (condition, message) => { if (!condition) throw new Error(message); };
 
 export async function finishTask(run, stateFile, result, artifacts) {
@@ -84,6 +85,7 @@ export async function finishTask(run, stateFile, result, artifacts) {
   if (result.code !== 0 && run.repairDelivery && objects.some(object => object.document?.present === true))
     return finishRepairFailure(run, stateFile, result, objects, artifacts);
   if (result.code === 0) {
+    await requireHostCurrent(run);
     const report = ['landing.txt', 'verification.txt'].map(name => path.join(artifacts || '', name)).find(file => fs.existsSync(file));
     require(report, 'Checked publication evidence is missing; Task remains held');
     const evidence = fs.readFileSync(report, 'utf8');

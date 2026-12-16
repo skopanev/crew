@@ -14,7 +14,11 @@ export const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 export const digest = name => hash(fs.readFileSync(name));
 export const uuid = () => randomUUID().replaceAll('-', '');
 export const sortText = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b));
-export const git = (...args) => execFileSync('git', args, {encoding: 'utf8', maxBuffer: 64 * 1024 * 1024}).trim();
+const hostGit = process.env.LANE_RUNTIME === 'host'
+  ? (await import('../../lane-launcher/retained-checkout.mjs')).laneGit : null;
+export const git = (...args) => hostGit
+  ? hostGit(fs.realpathSync('.'), {allowAlternates: true, maxBuffer: 64 * 1024 * 1024})(...args)
+  : execFileSync('git', args, {encoding: 'utf8', maxBuffer: 64 * 1024 * 1024}).trim();
 export const within = (root, name) => {
   const relative = path.relative(root, name);
   return relative !== '..' && !relative.startsWith('../') && !path.isAbsolute(relative);

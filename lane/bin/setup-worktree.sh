@@ -1,6 +1,13 @@
 # Source from a fresh or retained checkout. Keep repository setup identical on both paths.
+candidate_setup() {
+  if [ "${LANE_RUNTIME:-}" = host ]; then
+    bun run "$TOOLING_ROOT/lane/bin/candidate-command.mjs" "$@"
+  else
+    "$@"
+  fi
+}
 if [ -f scripts/install-git-hooks.sh ]; then
-  bash scripts/install-git-hooks.sh
+  candidate_setup /bin/bash scripts/install-git-hooks.sh
 elif [ -d .githooks ]; then
   for hook in .githooks/*; do
     [ -f "$hook" ] || continue
@@ -18,7 +25,7 @@ pf="${REPOSITORY_PREFLIGHT:-}"
 if [ -n "$pf" ]; then
   case "$pf" in /*) preflight="$pf" ;; *) preflight="$LANE_WORKTREE/$pf" ;; esac
   if [ -x "$preflight" ]; then
-    if (cd "$LANE_WORKTREE" && "$preflight" > "$MEDULLA_RUN_DIR/artifacts/preflight.txt" 2>&1); then
+    if (cd "$LANE_WORKTREE" && candidate_setup "$preflight" > "$MEDULLA_RUN_DIR/artifacts/preflight.txt" 2>&1); then
       deps=" Repository preflight ($pf) ran."
     else
       cat "$MEDULLA_RUN_DIR/artifacts/preflight.txt" >&2
@@ -30,7 +37,7 @@ if [ -n "$pf" ]; then
     exit 1
   fi
 elif [ -f "$LANE_WORKTREE/package.json" ] && command -v bun >/dev/null 2>&1; then
-  if (cd "$LANE_WORKTREE" && timeout 240 bun install --frozen-lockfile > "$MEDULLA_RUN_DIR/artifacts/bun-install.txt" 2>&1); then
+  if (cd "$LANE_WORKTREE" && candidate_setup timeout 240 bun install --frozen-lockfile > "$MEDULLA_RUN_DIR/artifacts/bun-install.txt" 2>&1); then
     deps=' Dependencies are installed.'
   else
     if [ "${LANE_SETUP_REQUIRED:-false}" = true ]; then

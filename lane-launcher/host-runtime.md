@@ -61,3 +61,17 @@ The prefix must enforce the configured OS boundary and process supervision.
 Joppa OAuth stays with the trusted parent. Startup preparation passes no service credential.
 Model authentication still requires a separate, process-scoped broker contract.
 The normal dispatcher remains blocked for host execution. A prepared command does not prove production readiness.
+
+Candidate commands use `HOST_CANDIDATE_PREFIX`, a JSON argument array.
+Startup sets it to the generated `crew-host-exec` command in the trusted control directory.
+Call `bun run candidate:run /absolute/command ARGUMENTS` to apply the prefix.
+Host execution refuses a missing or invalid prefix. Docker keeps the existing command when no prefix is set.
+The gate runner and its receipts stay outside the candidate sandbox.
+Only the candidate command enters the sandbox. Repository setup uses the same boundary.
+Native run journals and receipts stay in the trusted control directory, outside `laneTmp`.
+
+`requireHostCurrent` checks current Task contracts, their contexts, ownership and dependencies through the trusted parent.
+The host claim includes Test contract digests. Test changes must also prevent completion.
+The CLI publication check uses the same read-only algorithm.
+The host Tester adapter must call this check before the first capture and first admission.
+It must replay an existing durable admission receipt without repeating that admission.
