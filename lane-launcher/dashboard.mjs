@@ -188,13 +188,15 @@ export function createDashboard(config, paint) {
     runs.sort((a, b) => Number(Boolean(a.result)) - Number(Boolean(b.result)) ||
       Date.parse(b.createdAt) - Date.parse(a.createdAt));
     const folders = new Set(runs.map(run => run.runFolder));
-    const active = runs.filter(run => !run.result).length +
+    const lost = runs.filter(run => statusFor(run) === 'LOST').length;
+    const active = runs.filter(run => !run.result && statusFor(run) !== 'LOST').length +
       state.containers.filter(container => !folders.has(container.runFolder)).length;
     const {counts} = state;
     const issues = counts?.dependencyIssues || [];
     const header = dashboardHeader({step: 'DOLBER', running: active, limit: config.limit,
       pace: avgPace(dolberPaceRows(runs)), availability: state.nativeAvailability || {text: state.available}, idle: state.idle,
       paint, width, labels: config.idle_reason_labels});
+    if (lost) header[0] += paint('red', ` · ${lost} LOST`);
     const output = [...header,
       '─'.repeat(width)];
     const footer = state.error ? wrap(state.error, width).map(line => paint('red', line)) : [];
