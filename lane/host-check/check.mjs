@@ -23,5 +23,7 @@ need(fs.readFileSync(fixture, 'utf8') === nonce + '\n', 'scratch write differs')
 const report = {nonce, cwd: process.cwd(), home: env.HOME, tmp: env.TMPDIR, nofile,
   claims: 0, agents: 0, inheritedCredentials: false, docker: false,
   filesystemIsolationVerified: false, resourceCapsVerified: false, localMcpDenialVerified: false};
-fs.writeFileSync(path.join(env.MEDULLA_RUN_DIR, 'artifacts', 'host-check.json'), JSON.stringify(report) + '\n', {mode: 0o600});
+const artifacts = path.join(env.MEDULLA_RUN_DIR, 'artifacts');
+fs.mkdirSync(artifacts, {recursive: true, mode: 0o700});
+fs.writeFileSync(path.join(artifacts, 'host-check.json'), JSON.stringify(report) + '\n', {mode: 0o600});
 console.log('<signal:CHECKED>Native shell preparation completed. Real work remains blocked.</signal:CHECKED>');

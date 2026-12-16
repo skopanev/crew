@@ -15,4 +15,5 @@ nodes:
       exec "$HOST_CHECK_BUN" "$HOST_CHECK_PROGRAM"
     on_signal:
       CHECKED: __exit_ok__
+      __timeout__: __exit_fail__
       __default__: __exit_fail__
