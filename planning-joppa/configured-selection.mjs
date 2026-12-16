@@ -10,7 +10,18 @@ import {childQuery, missingProfileTags} from './child-query.mjs';
 import {selectionQuery, urgentTag} from './urgent.mjs';
 import {isDeepStrictEqual} from 'node:util';
 
-export async function configuredSelection({config, root, tokenFile, signal, rows, pool, detached, concurrency, attempted, cooldowns}) {
+export async function configuredSelection(options) {
+  for (let attempt = 0; ; attempt++) {
+    options.signal?.throwIfAborted();
+    try { return await selectConfiguredOnce(options); }
+    catch (error) {
+      if (attempt === 2 || !String(error.message).includes('object list changed, start again without cursor')) throw error;
+      // Discard the whole selection, including its cached pages and admitted rows.
+    }
+  }
+}
+
+async function selectConfiguredOnce({config, root, tokenFile, signal, rows, pool, detached, concurrency, attempted, cooldowns}) {
   const active = detached ? pool.runs.filter(run => run.active) : [...pool.active.values()].map(run => ({...run, config:run.config ?? config}));
   const occupied = occupiedSlots(config,active),conflicts=contextAdmission(config);
   const skipRetry=retryFilter(config,rows,attempted,cooldowns),stats={},queue=[],candidates=[];
