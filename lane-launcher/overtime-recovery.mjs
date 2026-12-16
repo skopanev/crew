@@ -69,7 +69,7 @@ export function savedRecoveryInput(config, object, contexts, repository, proof) 
   if (!bytes.length) return null;
   return {...proof, hostDirectory: directory,
     sourcePatch: proof.patch,
-    patch: '/workspace/' + path.basename(directory) + '/recovery.patch',
+    patch: config.laneRuntime === 'host' ? proof.patch : '/workspace/' + path.basename(directory) + '/recovery.patch',
     instruction: 'Continue the restored changes. Complete only this Task. Run all current checks and reviews.'};
 }
 export function attachOvertimeMount(run) {

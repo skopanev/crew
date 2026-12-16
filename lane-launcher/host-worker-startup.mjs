@@ -6,6 +6,7 @@ import {execFileSync} from 'node:child_process';
 import {hostSettings, hostLayout, hostCommand} from './host-runtime.mjs';
 import {workflowDigest, workflowTreeDigest} from './workflow-config.mjs';
 import {captureHostSnapshots} from './host-snapshot.mjs';
+import {brokerWrapper} from './host-broker.mjs';
 
 const need = (ok, text) => { if (!ok) throw new Error('HOST_STARTUP: ' + text); };
 const inside = (parent, child) => child === parent || child.startsWith(parent + path.sep);
@@ -87,14 +88,21 @@ export async function prepareHostWorkerStartup(run, {checkout, controlRoot, vari
       AGY_PROFILE_HOME: layout.agy, SANDBOX_PASS_ENV: 'CODEX_HOME CLAUDE_CONFIG_DIR AGY_PROFILE_HOME'};
     if (snapshot) wrapperEnv.JOPPA_SNAPSHOT_ROOT = snapshot.root;
     if (name === 'claude') wrapperEnv.CREW_CLAUDE_BIN = binary;
+    if (binary) wrapperEnv.CREW_AGENT_BINS = binary;
     const descriptor = path.join(control, name + '.json');
-    fs.writeFileSync(descriptor, JSON.stringify({name, binary, env: wrapperEnv, prefix: [prefixBinary, ...args],
+    const broker = binary && host.brokers?.[name];
+    fs.writeFileSync(descriptor, JSON.stringify({name, binary: broker ? null : binary, allowedBinary: broker ? binary : null,
+      env: wrapperEnv, prefix: [prefixBinary, ...args],
       verify: [verifyBinary, ...host.verifyCommand.slice(1).map(expand)], runs: layout.runs}), {flag: 'wx', mode: 0o600});
-    const body = '#!/bin/bash\nset -eu\nexec ' +
-      [fs.realpathSync(process.execPath), path.join(ownRoot, 'lane-launcher/host-exec.mjs'), descriptor].map(quote).join(' ') + ' "$@"\n';
+    const launch = [fs.realpathSync(process.execPath), path.join(ownRoot, 'lane-launcher/host-exec.mjs'), descriptor];
+    const body = brokerWrapper(broker, {binary, prefix: launch, checkout, scratch,
+      profiles: {CODEX_HOME: layout.codex, CLAUDE_CONFIG_DIR: layout.claude, AGY_PROFILE_HOME: layout.agy}}) ??
+      '#!/bin/bash\nset -eu\nexec ' + launch.map(quote).join(' ') + ' "$@"\n';
     fs.writeFileSync(path.join(bin, name), body, {flag: 'wx', mode: 0o700});
   };
   for (const [name, binary] of binaries) createWrapper(name, binary);
+  for (const name of ['codex', 'claude', 'opencode', 'agy']) if (!binaries.some(([configured]) => configured === name))
+    fs.writeFileSync(path.join(bin, name), '#!/bin/sh\necho HOST_UNCONFIGURED_AGENT >&2\nexit 2\n', {flag: 'wx', mode: 0o700});
   createWrapper('crew-host-exec', null);
   const vars = {...variables, LANE_RUNTIME: 'host', LANE_TMP: laneTmp, LANE_PATH: basePath,
     ...(snapshot ? {HOST_JOPPA_SNAPSHOT_DIR: snapshot.root} : {}),
@@ -102,11 +110,14 @@ export async function prepareHostWorkerStartup(run, {checkout, controlRoot, vari
     HOST_CANDIDATE_PREFIX: JSON.stringify([path.join(bin, 'crew-host-exec')]),
     HOST_AGENT_PATH: bin + path.delimiter + basePath, HOST_CODEX_HOME: layout.codex,
     HOST_CLAUDE_HOME: layout.claude, HOST_AGY_HOME: layout.agy};
+  delete vars.HOST_CHECKOUT_PREPARED;
   const command = hostCommand(run.config, layout, workflow.file, vars);
   // Shell steps keep the clean path. Only agent nodes must select HOST_AGENT_PATH.
   command.env.PATH = basePath;
   run.laneTmp = laneTmp;
   if (snapshot) run.hostSnapshot = snapshot;
-  run.hostStartup = {control, bin, agents: binaries.map(([name]) => name), preparedAt: new Date().toISOString()};
+  const {dev, ino} = fs.statSync(laneTmp);
+  run.hostStartup = {control, bin, scratch: {path: laneTmp, dev, ino},
+    agents: binaries.map(([name]) => name), preparedAt: new Date().toISOString()};
   return {command, variables: vars, layout, control, productionReady: false};
 }

@@ -7,6 +7,7 @@ import {alive, save} from './runtime.mjs';
 import {terminalRecord, readJson, directory} from './retention-record.mjs';
 import {removeResources, compactEvidence} from './retention-resources.mjs';
 import {checkoutRemovable, removeTerminalCheckout, noRunWriters} from '../lander/checkout-retention.mjs';
+import {hostWriterGone} from './host-cleanup.mjs';
 
 export function retentionSettings(config) {
   const value = config.retention ?? {};
@@ -96,8 +97,10 @@ export function retainRuns(config, {dryRun = false, now = Date.now()} = {}) {
     for (const record of victims) {
       try {
         const before = directory(record.folder), current = terminalRecord(record.folder, config);
-        if (!before || !current || current.ended_at !== record.ended_at || !noRunWriters(record.folder) ||
-            record.record_folder !== record.folder && !noRunWriters(record.record_folder)) { report.protected++; continue; }
+        const launch = readJson(path.join(record.folder, 'launch.json'));
+        const stopped = launch?.config?.laneRuntime === 'host' ? hostWriterGone(launch) :
+          noRunWriters(record.folder) && (record.record_folder === record.folder || noRunWriters(record.record_folder));
+        if (!before || !current || current.ended_at !== record.ended_at || !stopped) { report.protected++; continue; }
         if (!dryRun) {
           archive(record, history);
           removeTerminalCheckout(record, config);

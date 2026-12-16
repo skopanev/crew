@@ -2,8 +2,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {readJson, directory} from './retention-record.mjs';
+import {removeHostScratch} from './host-cleanup.mjs';
 
 export function removeResources(record) {
+  const launch = readJson(path.join(record.folder, 'launch.json'));
+  if (launch?.config?.laneRuntime === 'host') removeHostScratch(launch);
   const snapshots = path.join(path.dirname(record.folder), '.config-snapshots');
   const definition = record.workflow?.root && path.dirname(record.workflow.root);
   if (definition && record.engine?.root && directory(definition)) {

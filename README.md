@@ -24,9 +24,12 @@ Each panel reads its project, filters, repositories and limits from its configur
 | --- | --- |
 | `bun run deps` | Install the exact dependencies from the lockfile. |
 | `bun run host:check CONFIG.json` | [Check one native shell workflow](lane-launcher/host-runtime.md) without Tasks, agents or credentials. Real host work remains blocked. |
+| `bun run candidate:run COMMAND ARGUMENTS` | Run a candidate command through the configured host boundary. |
+| `bun run host:checkout PROOF CHECKOUT EXECUTION_ID` | Verify a native clone before workflow setup. |
 | `bun run gates run\|verify\|bindings\|existing` | Run checks or verify their evidence in the current checkout. |
 | `bun run sources:sync SOURCE_ROOT CONNECTOR [IMAGE]` | Refresh the configured canonical repositories and shared CBM. |
 | `bun run cbm:connect COMMAND SOURCE_ROOT CACHE_DIR OUTPUT` | Ask Broker to create the lane's CBM connector. |
+| `bun run cbm:connect --host COMMAND SOURCE_ROOT CACHE_DIR OUTPUT` | Create the connector with native host addresses. |
 | `bun run cbm:connect --joppa OUTPUT` | Create the Joppa connector from the configured command environment. |
 | `bun run private:paths TICKET` | Validate configured private directories and print their checkout targets. |
 | `bun run ready:branch import\|check\|guard` | Import a configured source branch or check it inside the current lane environment. |

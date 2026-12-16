@@ -38,7 +38,7 @@ No production pin, existing workflow, frozen packet or Tester protocol changes i
 
 The pinned engine exports the async `prepareHostWorkerStartup` from `lane-launcher/host-worker-startup.mjs`.
 The trusted caller supplies the run, its canonical checkout, a control directory and workflow variables.
-The function prepares a native command. It does not claim a Task or start a process.
+The function prepares a native command and can read the tracker snapshot. It starts no Task or model run.
 The caller must save the updated run before execution. The run records its unique `laneTmp` and control paths.
 
 Configure these host fields:
@@ -83,3 +83,32 @@ It uses the supplied read callback and writes the existing workflow snapshot for
 Startup checks the live claim before and after capture. It records file hashes with the claim in a trusted manifest.
 The snapshot enters the workflow as `HOST_JOPPA_SNAPSHOT_DIR` and the private sandbox as `JOPPA_SNAPSHOT_ROOT`.
 Snapshot file changes prevent the next host freshness check. No tracker credential enters the candidate sandbox.
+
+## Native backend and broker
+
+The existing worker selects the native backend in `lane-launcher/native-lane.mjs`.
+It keeps the existing claim and outcome controller. The host readiness guard still blocks ordinary host runs.
+The backend creates the host CBM connector, checks sources and prepares a fresh clone without a checkout.
+Set `host.cbmConnector` only to reuse an existing scoped native connector.
+Host startup refuses Docker secret mounts and cross-runtime resume. No container path maps into the native workflow.
+
+The parent writes `HOST_CHECKOUT_PREPARED` directly into the process environment.
+User variables cannot replace this proof. The workflow verifies it with `bun run host:checkout` before it uses the clone.
+The proof fixes the execution, directory identities, initial HEAD, origin and Git configuration.
+
+An optional `host.brokers` map selects a dedicated broker account for each agent.
+Each entry has `launcher`, `engine`, `account` and `accountEnv`.
+The launcher and engine must be canonical, outside writable roots and protected from group or other writes.
+`host.agents` still names the expected real CLI. The broker prefix refuses another resolved CLI.
+The outer launcher passes only account selection and `BROKER_ENGINE` plus `BROKER_SANDBOX_PREFIX`.
+It stores no model credential. Model authentication must enter through the broker process environment.
+Codex and AGY stay blocked when the broker selects a profile outside the run.
+
+Each wrapped call writes a private intent before it starts a child.
+The final intent fixes the supervisor receipt hash and checkout verification result.
+Native cleanup requires the original process group to stop and every supervisor to confirm no survivors.
+A missing or incomplete receipt keeps the claim and checkout held. Native cleanup does not query Docker.
+Retention removes scratch only after it verifies the saved directory owner, device and inode.
+
+Native CBM access inside the sandbox and file-based model profiles require separate verification.
+These preparation changes do not authorize a live start, change production pins or remove an operator pause.

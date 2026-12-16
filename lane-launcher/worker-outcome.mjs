@@ -14,7 +14,7 @@ import {deferredOutcome} from './deferred-outcome.mjs';
 import {OVERTIME_CONTEXT_CHANGED} from './overtime-policy.mjs';
 
 export function cleanupWorkerResources({run, result, child, secrets, folders, announce}) {
-  if (child) {
+  if (child && run.config.laneRuntime !== 'host') {
     try { announce(`[lane] stopped run containers: ${stopRunContainers(run.runFolder).length}`); }
     catch (error) {
       result.cleanupError = error.message;
@@ -22,6 +22,10 @@ export function cleanupWorkerResources({run, result, child, secrets, folders, an
     }
   }
   const checkout = checkoutPath(run);
+  if (child && run.config.laneRuntime === 'host' && !writerGone(run, checkout)) {
+    result.cleanupError = 'HOST_CLEANUP_UNCONFIRMED: native writers need inspection';
+    announce('[lane] ' + result.cleanupError);
+  }
   try {
     if (fs.existsSync(path.join(checkout, '.git')) && fs.lstatSync(path.join(checkout, '.git')).isDirectory() && writerGone(run, checkout)) {
       // Preserve source and recovery evidence. Remove only ignored build output of this stopped lane.

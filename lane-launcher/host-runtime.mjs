@@ -12,7 +12,7 @@ export function hostSettings(config) {
   const host = config.host;
   need(host && typeof host === 'object' && !Array.isArray(host), 'host settings are required');
   need(Object.keys(host).every(key => ['medulla', 'nofile', 'checkRoot', 'timeoutSeconds', 'agents', 'agentPrefix', 'path',
-    'verifyCommand', 'snapshotModule'].includes(key)),
+    'verifyCommand', 'snapshotModule', 'brokers', 'cbmConnector'].includes(key)),
     'host has an unsupported setting');
   need(typeof host.medulla === 'string' && path.isAbsolute(host.medulla) && !/[\0\r\n]/.test(host.medulla),
     'host.medulla must name the installed executable by its absolute path');

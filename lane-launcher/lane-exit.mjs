@@ -50,7 +50,8 @@ export function waitLaneExit(child, run, started, announce) {
         child.unref();
         try {
           const final = finalOutcome(run, started);
-          if (final?.code === outcome?.code && !signalGroup(child, 0)) await closeOrphanedDocker(run, announce);
+          if (run.config.laneRuntime !== 'host' && final?.code === outcome?.code && !signalGroup(child, 0))
+            await closeOrphanedDocker(run, announce);
         }
         catch (failure) { announce(`[lane] ORPHAN_DOCKER_CLI_RETAINED · ${failure.message}`); }
       }

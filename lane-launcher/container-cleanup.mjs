@@ -2,12 +2,14 @@
 import fs from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {command} from './runtime.mjs';
+import {hostWriterGone} from './host-cleanup.mjs';
 
 const docker = args => execFileSync('docker', args, {encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe']});
 const absent = error => /No such (?:object|container)/i.test(String(error.stderr || error.message));
 
 // The old process group and every container of its run or checkout must be gone.
 export function writerGone(run, checkout) {
+  if (run.config?.laneRuntime === 'host') return hostWriterGone(run);
   if (!Number.isSafeInteger(run.launchPgid) || run.launchPgid <= 1) return false;
   try { process.kill(-run.launchPgid, 0); return false; }
   catch (error) { if (error.code !== 'ESRCH') throw error; }

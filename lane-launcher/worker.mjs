@@ -26,6 +26,8 @@ import {laneOptionsEnv} from './lane-options.mjs';
 import {runPreLaunch} from './pre-launch.mjs';
 import {prepareRunSecrets} from './run-secrets.mjs';
 import {attachOvertimeMount} from './overtime-recovery.mjs';
+import {requireLaneRuntimeReady} from './host-runtime.mjs';
+import {prepareNativeLane} from './native-lane.mjs';
 
 const stateFile = path.resolve(process.argv[2]);
 const dir = path.dirname(stateFile);
@@ -39,6 +41,8 @@ catch (error) {
 }
 process.once('exit', () => fs.rmdirSync(lock));
 let run = read(stateFile);
+requireLaneRuntimeReady(run.config);
+const host = run.config.laneRuntime === 'host';
 if (run.worker || run.claimRequest || run.result) {
   console.error('Joppa run already started. Inspect its claim and publication before retrying.');
   process.exit(2);
@@ -67,15 +71,16 @@ process.on('SIGTERM', () => stop('SIGTERM'));
 process.on('SIGINT', () => stop('SIGINT'));
 process.on('SIGHUP', () => stop('SIGTERM'));
 let result, artifacts = null, claimRefused = false;
-let readerDir, contextDir, hooksDir, secrets;
+let readerDir, contextDir, hooksDir, hooksFile, secrets;
 try {
   announce(`[lane] START ${run.ticket || '(ticket)'} · ${run.pane ? `pane ${run.pane}` : 'headless'}`);
   announce(`[lane] logs: ${path.join(dir, 'output.log')}`);
   if (signal) throw new Error(`Startup interrupted by ${signal}`);
   const laneWorkflow = workflowFile(run.config.workflow);
-  secrets = prepareRunSecrets(run, dir);
+  secrets = prepareRunSecrets(run, dir, host ? {imageUid: () => process.getuid()} : undefined);
   await runPreLaunch(run, secrets?.dir || dir, {signal: claimAbort.signal, announce, logDir: dir});
   const secretArgs = secrets?.mountArgs() || [];
+  if (host && secretArgs.length) throw new Error('HOST_STARTUP: Docker secret mounts cannot enter a native lane');
     announce(`[lane] CLAIM ${run.ticket}`);
     const adoptedJoppaClaim = Boolean(run.claim);
     const claimed = run.claim || await claimTask(run, () => save(stateFile, run), path.basename(dir), {signal: claimAbort.signal, announce});
@@ -93,7 +98,7 @@ try {
   try {
     {
       const dependencies = await publicationReader(run.config, readJoppa)(run);
-      if (dependencies.needsReader && !run.config.joppa.mcpCommand && !run.config.joppa.readerTokenFile) {
+      if (!host && dependencies.needsReader && !run.config.joppa.mcpCommand && !run.config.joppa.readerTokenFile) {
         throw new Error('Remote dependency rechecks need joppa.mcpCommand or joppa.readerTokenFile before lane startup');
       }
     }
@@ -103,8 +108,8 @@ try {
     }
     throw error;
   }
-  attachOvertimeMount(run);
-  run.args = [...laneArgs({...run.config, gateCommands: run.repository.gateCommands, testCommand: run.repository.testCommand,
+  if (!host) attachOvertimeMount(run);
+  run.args = host ? [] : [...laneArgs({...run.config, gateCommands: run.repository.gateCommands, testCommand: run.repository.testCommand,
     reviewCommands: run.repository.reviewCommands ?? run.config.reviewCommands,
     coderTimeoutSeconds: run.repository.coderTimeoutSeconds ?? run.config.coderTimeoutSeconds,
     gateTimeoutSeconds: run.repository.gateTimeoutSeconds ?? run.config.gateTimeoutSeconds}, run.executionId), ...secretArgs];
@@ -125,18 +130,21 @@ try {
   await guardTaskClaims(run, () => save(stateFile, run));
   const ownedCheckout = prepareDiscardCheckout(run, () => save(stateFile, run));
   const claimFile = writeLaunchClaim(run, dir);
-  readerDir = prepareClaimReader(run);
+  readerDir = host ? '' : prepareClaimReader(run);
   {
-    const context = prepareContext(run.config.context, {ticket: run.ticket, project: run.workspace,
-      worktree: `/workspace/${run.executionId}`});
-    contextDir = context.dir;
-    const hooks = prepareHooks(run.config.hooks);
+    if (!host) contextDir = prepareContext(run.config.context, {ticket: run.ticket, project: run.workspace,
+      worktree: `/workspace/${run.executionId}`}).dir;
+    const hooks = prepareHooks(run.config.hooks, {container: !host});
     hooksDir = hooks.dir;
+    hooksFile = hooks.settingsFile;
   }
   // Dedicated process group lets a stopped worker stop all of its shell children.
   const started = Date.now();
-  child = spawn('bash', [script, ...run.args], {cwd: path.dirname(path.dirname(script)),
-    env: {...process.env, ...laneOptionsEnv(run.config), LANE_RUNS_FOLDER: run.runFolder,
+  const native = host ? await prepareNativeLane(run, dir, {claimFile, reuseHead, ownedCheckout, hooksFile,
+    signal: claimAbort.signal}) : null;
+  if (native) { run.args = native.args; save(stateFile, run); }
+  child = spawn(native?.command ?? 'bash', native?.args ?? [script, ...run.args], {cwd: native?.cwd ?? path.dirname(path.dirname(script)),
+    env: native?.env ?? {...process.env, ...laneOptionsEnv(run.config), LANE_RUNS_FOLDER: run.runFolder,
       LANE_DEFERRED_ARTIFACT: run.config.deferredOutcome?.artifact || '',
       LANE_DEFERRED_CLEANUP: path.join(dir, 'deferred-cleanup.json'),
       LANE_SOURCE: 'joppa', LANE_REPOSITORY_JSON: JSON.stringify(run.repository),
