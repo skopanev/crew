@@ -1,5 +1,6 @@
 import {batchField} from './flow-batch.mjs';
 import {NODE_TONES, nodePages} from '../lane-launcher/joppa-nodes.mjs';
+import {parentOrderedPages} from './parent-order.mjs';
 // The server tiers put the configured tag before the normal selection scope.
 export function urgentTag(config) {
   const tag = config.urgent_tag;
@@ -70,17 +71,15 @@ export async function* selectionPages(read, query, {selectionIssues = [], pagina
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
     throw new Error('Selection limit must be an integer from 1 to 100');
   const {cursor, ...first} = query;
+  if ([query.order ?? []].flat().some(value => value.startsWith('parent.dependents '))) {
+    yield* parentOrderedPages(read, first, {limit, paginate, selectionIssues});
+    return;
+  }
   const fields = [...new Set([...(query.fields ?? []), ...[query.order ?? []].flat().map(value => value.split(' ')[0])])];
   const checkedRead = async (tool, args) => {
     const page = await read(tool, args);
     if (!Array.isArray(page?.items) || page.items.length > args.limit)
       throw new Error('Selection returned an invalid page');
-    if ([query.order ?? []].flat().some(value => value.startsWith('parent.dependents ')) &&
-        page.items.some(row => !Number.isSafeInteger(row['parent.dependents']) || row['parent.dependents'] < 0)) {
-      const issue = {code: 'SERVER_ORDER_REQUIRED', message: 'The server must rank the direct parent before applying the limit'};
-      selectionIssues.push(issue);
-      throw Object.assign(new Error(issue.message), {code: issue.code});
-    }
     return page;
   };
   if (!paginate) { yield await checkedRead('joppa_objects', {...first, fields, limit}); return; }
