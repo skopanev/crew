@@ -1,5 +1,6 @@
 // Load and validate one dispatcher configuration.
 import fs from 'node:fs';
+import {sourcePrivateDirs} from './private-dirs.mjs';
 import {retentionSettings} from './run-retention.mjs';
 import os from 'node:os';
 import path from 'node:path';
@@ -127,6 +128,7 @@ export function configFrom(file, env = process.env, {dryRun = false, bytes = nul
     }
   }
   validateWritableDirs(config);
+  sourcePrivateDirs(config);
   if (typeof config.cbmMcpCommand !== 'string' || !path.isAbsolute(config.cbmMcpCommand) ||
       !fs.statSync(config.cbmMcpCommand).isFile()) {
     throw new Error('Config needs cbmMcpCommand: absolute path to the native host CBM executable');
@@ -153,7 +155,7 @@ export function preflight(config) {
     }
   }
   const coderTimeout = config.coderTimeoutSeconds != null || config.repositories?.some(repo => repo.coderTimeoutSeconds != null);
-  const privateStorage = config.repositories?.some(repo => repo.privateDirs?.length);
+  const privateStorage = config.sourcePrivateDirs?.length || config.repositories?.some(repo => repo.privateDirs?.length);
   if (config.launchLanes && (config.dockerEngine || coderTimeout || privateStorage)) {
     const help = command('medulla', ['--help']);
     if (config.dockerEngine && !help.includes('--docker-engine')) {
@@ -163,7 +165,7 @@ export function preflight(config) {
       throw new Error('coderTimeoutSeconds requires Medulla with --node-timeout support; no ticket was claimed');
     }
     if (privateStorage && !/--private(?:[ =,\n]|$)/.test(help)) {
-      throw new Error('privateDirs requires Medulla with --private support; no ticket was claimed');
+      throw new Error('Private directories require Medulla with --private support; no ticket was claimed');
     }
   }
 }

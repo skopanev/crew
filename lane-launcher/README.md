@@ -125,6 +125,7 @@ their `workspace` settings. Only `*.example.json` templates belong in the reposi
 | `closeTabOnExit` | **Defaults to false:** keep the tab open after completion for inspection; set true to close it automatically |
 | `sshDir` | Absolute path to the Git key directory |
 | `sourceRoot` | Absolute path to the entire source workspace, mounted read-only |
+| `sourcePrivateDirs` | Optional relative directories under `sourceRoot` that lane containers see as empty temporary storage |
 | `cbmMcpCommand` | Absolute path to the native host CBM executable. Broker creates a current bridge scoped to `sourceRoot` at each lane start; do not use a temporary box shim |
 | `cbmCacheDir` | Absolute path to the existing shared CBM store, matching the active CBM daemon. No store is created or copied |
 | `readOnlyRepos` | Additional repositories mounted read-only |
@@ -148,6 +149,13 @@ Older launchers can ignore these variables.
 Enable launches only after the host launcher supports the limits and checks reused containers for matching limits.
 
 The entire `sourceRoot`, including canonical Git metadata, is read-only.
+
+Use `sourcePrivateDirs` to hide operator storage that lane agents do not need.
+For example, `"sourcePrivateDirs": [".state/checks/jobs"]` hides only that directory through Medulla `--private`.
+The host directory stays unchanged. Adjacent directories stay visible.
+Each path must name an existing canonical directory.
+Paths must not overlap repositories, lane checkouts, other mounts, run state or configured repair evidence.
+This setting affects new containers. It does not close files in existing containers.
 The Task names its configured repository; there is no repository override.
 Only `<worktreeRoot>/<execution-id>` is mounted writable for code and Git
 metadata. It is an independent checkout with its own `.git`. Run artifacts and configured `readWriteDirs` are writable separately.

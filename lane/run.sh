@@ -225,6 +225,13 @@ else
   exit 73
 fi
 mounts+=(--mount-rw "$worktree")
+if [[ "${LANE_SOURCE_PRIVATE_DIRS_JSON:-[]}" != '[]' ]]; then
+  source_private_targets="$(LANE_PRIVATE_DIRS_JSON="$LANE_SOURCE_PRIVATE_DIRS_JSON" bun run --cwd "$TOOLING_ROOT" private:paths "$(basename "$source_root")")"
+  while IFS= read -r private_target; do
+    [[ -z "$private_target" ]] || mounts+=(--private "$private_target")
+  done <<< "$source_private_targets"
+fi
+unset LANE_SOURCE_PRIVATE_DIRS_JSON
 if [[ "${LANE_PRIVATE_DIRS_JSON:-[]}" != '[]' ]]; then
   private_targets="$(bun run --cwd "$TOOLING_ROOT" private:paths "$ticket")"
   while IFS= read -r private_target; do

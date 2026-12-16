@@ -1,3 +1,4 @@
+import {sourcePrivateDirs} from './private-dirs.mjs';
 const require = (ok, message) => { if (!ok) throw new Error(message); };
 const text = value => typeof value === 'string' && value.trim() && !/[\r\n\0]/.test(value);
 
@@ -54,6 +55,7 @@ export function laneOptionsEnv(config) {
   validateLaneOptions(config);
   const reviewers = reviewerInputs(config.reviewers);
   return {LANE_SCOUT: String(config.scout ?? true),
+    LANE_SOURCE_PRIVATE_DIRS_JSON: JSON.stringify(sourcePrivateDirs(config)),
     LANE_REVIEWERS_JSON: reviewers ? JSON.stringify(reviewers) : '',
     ...(config.dockerMemory !== undefined ? {MEDULLA_DOCKER_MEMORY: config.dockerMemory} : {}),
     ...(config.dockerMemorySwap !== undefined ? {MEDULLA_DOCKER_MEMORY_SWAP: config.dockerMemorySwap} : {}),
