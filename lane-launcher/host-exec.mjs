@@ -39,7 +39,10 @@ export async function executeHost(file, args) {
   if (process.env.MEDULLA_RUN_DIR) {
     const native = fs.realpathSync(process.env.MEDULLA_RUN_DIR);
     need(inside(config.runs, native), 'artifacts leave the trusted run');
-    env.RUN_ARTIFACTS_ROOT = fs.realpathSync(path.join(native, 'artifacts'));
+    const artifacts = path.join(native, 'artifacts');
+    fs.mkdirSync(artifacts, {recursive: true, mode: 0o700});
+    need(fs.realpathSync(artifacts) === artifacts, 'artifacts cannot be a symbolic link');
+    env.RUN_ARTIFACTS_ROOT = artifacts;
   }
   env.SANDBOX_PASS_ENV = [...new Set([config.env.SANDBOX_PASS_ENV, process.env.SANDBOX_PASS_ENV]
     .filter(Boolean).join(' ').split(/\s+/))].join(' ');
