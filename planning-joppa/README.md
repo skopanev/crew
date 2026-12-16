@@ -127,6 +127,9 @@ If an operator cleanup removed the native run, inspect its original selection re
 `bun run flow:recover-claim CONFIG.json CLAIM.json REMOVAL.jsonl REMOVAL_ROOT --dry-run`.
 Use the same arguments with `--apply DIGEST` only after reviewing the preview.
 The receipt must predate the host boot. A post-boot removal entry must name the exact missing native directory.
+If cleanup removed its wrapper launch, add `--removed-launch NAME` before the preview or apply option.
+Use the original timestamp and UUID directory name from the incident evidence.
+This mode also requires unchanged claimed revisions and no remaining launch or process for the original native run.
 The command refuses active writers and changes only the original run-specific assignments.
 It preserves current nodes and results. Its local receipt does not claim that planning or acceptance succeeded.
 

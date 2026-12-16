@@ -5,13 +5,13 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {configuration} from './flow-config.mjs';
 import {Joppa} from './mcp.mjs';
-import {claimed, currentOwned, runId} from './planning-claims.mjs';
+import {claimed, currentOwned, owned, runId} from './planning-claims.mjs';
 import {releaseOnce} from './flow-runtime.mjs';
 import {lock} from './run-files.mjs';
 import {command} from '../lane-launcher/runtime.mjs';
 import {need, plain, json, hash, checkContainers, durable} from '../lane-launcher/interrupted-proof.mjs';
 
-export async function inspectRemovedClaim(configFile, receiptFile, removalLog, removalRoot) {
+export async function inspectRemovedClaim(configFile, receiptFile, removalLog, removalRoot, removedLaunch = null) {
   configFile = fs.realpathSync(configFile); receiptFile = fs.realpathSync(receiptFile);
   const raw = plain(configFile), config = configuration(configFile, raw, 0), receipt = json(receiptFile);
   const target = path.dirname(receiptFile), root = fs.realpathSync(config.runs_folder), id = runId(target);
@@ -25,20 +25,36 @@ export async function inspectRemovedClaim(configFile, receiptFile, removalLog, r
   need(fs.statSync(receiptFile).mtimeMs < boot - 5000, 'claim receipt does not predate this host boot');
   const native = path.join(root, id);
   need(!fs.existsSync(native), 'native run still exists; use flow:recover with its launch');
+  for (const entry of fs.readdirSync(root, {withFileTypes: true})) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    const launch = path.join(root, entry.name, 'launch.json');
+    if (fs.existsSync(launch)) need(json(launch).medullaRun !== native, 'a remaining launch references this native run');
+  }
+  if (removedLaunch !== null) need(typeof removedLaunch === 'string' &&
+    /^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(removedLaunch),
+  'removed launch needs its original timestamp and UUID directory name');
+  const removedFolder = path.join(root, removedLaunch ?? id);
+  need(!fs.existsSync(removedFolder), 'the recorded launch still exists');
   removalRoot = fs.realpathSync(removalRoot);
   need(fs.statSync(removalLog).size <= 32 * 1024 * 1024, 'removal log exceeds inspection limit');
   const log = plain(fs.realpathSync(removalLog)), rows = [];
-  for (const line of log.toString().split('\n').filter(line => line.includes(id))) {
+  for (const line of log.toString().split('\n').filter(line => line.includes(path.basename(removedFolder)))) {
     let row;
     try { row = JSON.parse(line); } catch { need(false, 'a malformed removal entry names this execution'); }
-    if (row && typeof row.path === 'string' && path.resolve(removalRoot, row.path) === native) rows.push(row);
+    if (row && typeof row.path === 'string' && path.resolve(removalRoot, row.path) === removedFolder) rows.push(row);
   }
   const removed = rows.at(-1), removedAt = Date.parse(removed?.time);
   need(removed && Object.keys(removed).sort().join(',') === 'path,result,step,time' &&
     removed.step === 'runs' && removed.result === 'removed' && removedAt > boot && removedAt <= Date.now(),
   'no strict post-boot operator removal record covers this native run');
-  const processes = command('ps', ['-axo', 'pid=,command=']).split('\n');
-  need(!processes.some(row => Number(row.trim().split(/\s+/, 1)[0]) !== process.pid && row.includes(native)),
+  const processes = command('ps', ['-axo', 'pid=,ppid=,command=']).split('\n').map(line => {
+    const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line); return match && {pid: Number(match[1]), parent: Number(match[2]), command: match[3]};
+  }).filter(Boolean);
+  const ancestors = new Set([process.pid]);
+  let parent = process.ppid;
+  while (parent && !ancestors.has(parent)) { ancestors.add(parent); parent = processes.find(row => row.pid === parent)?.parent; }
+  need(!processes.some(row => !ancestors.has(row.pid) &&
+    [id, path.dirname(target), removedFolder].some(value => row.command.includes(value))),
     'a current process references the original native run');
   checkContainers([native, path.dirname(target)]);
   const recoveryFile = path.join(target, 'interrupted-recovery.json');
@@ -49,11 +65,14 @@ export async function inspectRemovedClaim(configFile, receiptFile, removalLog, r
   await api.call('joppa_help', {workspace: config.workspace});
   const held = await currentOwned(api, config.workspace, target);
   need(Object.keys(held).every(address => expected.has(address)), 'claim marker owns unexpected objects');
+  const prior = fs.existsSync(recoveryFile) ? json(recoveryFile) : null;
+  if (Object.keys(held).length) await owned(api, config.workspace, receipt);
+  else need(prior && ['pending', 'released'].includes(prior.state), 'original claim resolved elsewhere; inspect existing results');
   const digest = hash(JSON.stringify({config: hash(raw), receipt, removed, held}));
   return {config, target, recoveryFile, id, held, removed, digest};
 }
-export async function recoverRemovedClaim(configFile, receiptFile, removalLog, removalRoot, apply = null) {
-  const args = [configFile, receiptFile, removalLog, removalRoot];
+export async function recoverRemovedClaim(configFile, receiptFile, removalLog, removalRoot, apply = null, removedLaunch = null) {
+  const args = [configFile, receiptFile, removalLog, removalRoot, removedLaunch];
   let state = await inspectRemovedClaim(...args);
   const preview = {run: state.id, owned: Object.keys(state.held), removal: state.removed.time, digest: state.digest,
     action: 'release only the original claim; preserve nodes, stages, counters and existing results'};
@@ -76,9 +95,11 @@ export async function recoverRemovedClaim(configFile, receiptFile, removalLog, r
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const args = process.argv.slice(2);
+    let removedLaunch = null;
+    if (args[4] === '--removed-launch') { removedLaunch = args[5]; args.splice(4, 2); }
     need(args.length === 4 || args.length === 5 && args[4] === '--dry-run' ||
       args.length === 6 && args[4] === '--apply' && /^[a-f0-9]{64}$/.test(args[5]),
-    'use CONFIG.json CLAIM.json REMOVAL.jsonl REMOVAL_ROOT [--dry-run | --apply DIGEST]');
-    console.log(JSON.stringify(await recoverRemovedClaim(...args.slice(0, 4), args[4] === '--apply' ? args[5] : null), null, 2));
+    'use CONFIG.json CLAIM.json REMOVAL.jsonl REMOVAL_ROOT [--removed-launch NAME] [--dry-run | --apply DIGEST]');
+    console.log(JSON.stringify(await recoverRemovedClaim(...args.slice(0, 4), args[4] === '--apply' ? args[5] : null, removedLaunch), null, 2));
   } catch (error) { console.error(error.message); process.exitCode = 2; }
 }
