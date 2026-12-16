@@ -38,6 +38,7 @@ export function prepareHostWorkerStartup(run, {checkout, controlRoot, variables 
     fs.realpathSync(workflow.file) === workflow.file && workflowDigest(workflow.file) === workflow.digest &&
     workflowTreeDigest(workflow.root) === workflow.treeDigest, 'pinned workflow changed');
   checkout = directory(checkout);
+  const sourceRoot = directory(run.config.sourceRoot);
   controlRoot = directory(controlRoot);
   need(!inside(checkout, controlRoot), 'control files cannot enter the writable checkout');
   need(!run.laneTmp && !run.hostStartup, 'do not prepare the same host run twice');
@@ -71,7 +72,11 @@ export function prepareHostWorkerStartup(run, {checkout, controlRoot, variables 
       need(key === 'receipt' || Object.hasOwn(values, key), 'unknown agent prefix variable');
       return key === 'receipt' ? receipt : values[key];
     }));
-    const body = '#!/bin/bash\nset -eu\nexport LANE_PATH=' + quote(basePath) + '\nexec ' +
+    const wrapperEnv = {LANE_PATH: basePath, TOOLING_ROOT: run.engine.root, WORKFLOW_ROOT: workflow.root,
+      SOURCE_ROOT: sourceRoot, CODEX_HOME: layout.codex, CLAUDE_CONFIG_DIR: layout.claude,
+      AGY_PROFILE_HOME: layout.agy, SANDBOX_PASS_ENV: 'CODEX_HOME CLAUDE_CONFIG_DIR AGY_PROFILE_HOME'};
+    const body = '#!/bin/bash\nset -eu\n' + Object.entries(wrapperEnv)
+      .map(([key, value]) => 'export ' + key + '=' + quote(value) + '\n').join('') + 'exec ' +
       [prefixBinary, ...args, binary].map(quote).join(' ') + ' "$@"\n';
     fs.writeFileSync(path.join(bin, name), body, {flag: 'wx', mode: 0o700});
   }
