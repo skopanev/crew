@@ -6,6 +6,7 @@ import {save} from './runtime.mjs';
 import {claimTasks} from './joppa-common.mjs';
 import {writerGone, checkoutPath} from './retained-checkout.mjs';
 import {cleanupTransferredCheckout} from './failed-checkout.mjs';
+import {prepareNativeDeferredCleanup} from './native-deferred-cleanup.mjs';
 
 export const DEFERRED_OUTCOME_PROTOCOL = 1;
 const need = (ok, message) => { if (!ok) throw new Error(message); };
@@ -33,6 +34,7 @@ export async function deferredOutcome({run, stateFile, result, announce}) {
       inside(fs.realpathSync(run.runFolder), fs.realpathSync(file)) && fs.lstatSync(file).isFile(),
     'Deferred outcome files leave their pinned source or run');
     need(!result.cleanupError && writerGone(run, checkoutPath(run)), 'A deferred outcome needs stopped lane writers');
+    const cleanupPrepared = prepareNativeDeferredCleanup(run, stateFile, result, announce);
     const adapter = await import(pathToFileURL(module).href);
     need(typeof adapter.handoffOutcome === 'function', 'The host adapter needs handoffOutcome');
     const answer = await adapter.handoffOutcome({run, stateFile, result, artifact: file});
@@ -44,7 +46,7 @@ export async function deferredOutcome({run, stateFile, result, announce}) {
     run.deferredOutcome = {state: 'confirmed', tasks: expected, receipt: answer.receipt};
     run.releaseConfirmed = true;
     save(stateFile, run);
-    cleanupTransferredCheckout(run, stateFile, announce);
+    if (cleanupPrepared) cleanupTransferredCheckout(run, stateFile, announce);
     announce('[lane] HANDED_OFF · durable transfer confirmed; Tasks remain incomplete');
     return {...result, status: 'handed_off', code: 0, handedOff: true, handoffPending: false, completed: false, pendingDelivery: false,
       held: false, blocked: false, reasonCode: 'HANDED_OFF',

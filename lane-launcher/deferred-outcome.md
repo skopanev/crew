@@ -29,5 +29,13 @@ The request artifact delays checkout removal. The adapter can read the checkout 
 The engine saves the receipt before it removes an eligible checkout. It checks the directory identity, HEAD, worktree status and writers again.
 Pending transfers keep the checkout. The adapter must preserve its own copy before it confirms the transfer.
 
+For native runs, the engine records `deferred-cleanup.json` before it calls the adapter.
+Only a successful original workflow with a clean, owned checkout and stopped writers can create this receipt.
+A pending retry uses the original workflow result and accepts only an identical existing receipt.
+After confirmation, the existing cleanup checks the receipt, ownership, HEAD, worktree status and writers again.
+The adapter confirms a durable copy of this exact source before the engine removes its checkout.
+A failed workflow, changed checkout or unconfirmed transfer keeps the checkout.
+Native profiles are removed after the process stops. Scratch follows the configured run retention policy.
+
 The adapter remains responsible for authorization, idempotent transfer and service-specific result handling.
 The engine does not infer a transfer from an untrusted lane assertion alone.
