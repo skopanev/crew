@@ -132,7 +132,7 @@ async function selectConfiguredOnce({config, root, tokenFile, signal, rows, pool
       candidates.push(candidate);if(!next)next=candidate;
     }
     if(candidates.length>=concurrency-pool.size){queueComplete=false;break;}
-    if(!result.exhausted){queueComplete=false;break;}
+    if(result.partial){queueComplete=false;break;}
   }
   stats.rejections=[...rejected.values()].filter(row=>!candidates.some(candidate=>candidate.address===row.address));
   return {count,filtered,next,candidates:config.related?candidates.slice(0,1):candidates,queue,occupied,stats,queueComplete};
