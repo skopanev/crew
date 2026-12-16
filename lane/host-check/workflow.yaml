@@ -1,0 +1,18 @@
+version: '2'
+start: check
+timeout: 30
+vars:
+  HOST_CHECK_BUN: ''
+  HOST_CHECK_PROGRAM: ''
+  HOST_CHECK_ROOT: ''
+  HOST_CHECK_NONCE: ''
+  HOST_CHECK_NOFILE: ''
+nodes:
+  check:
+    timeout: 20
+    shell: |
+      set -eu
+      exec "$HOST_CHECK_BUN" "$HOST_CHECK_PROGRAM"
+    on_signal:
+      CHECKED: __exit_ok__
+      __default__: __exit_fail__

@@ -1,5 +1,6 @@
 // Load and validate one dispatcher configuration.
 import fs from 'node:fs';
+import {requireLaneRuntimeReady} from './host-runtime.mjs';
 import {sourcePrivateDirs} from './private-dirs.mjs';
 import {retentionSettings} from './run-retention.mjs';
 import os from 'node:os';
@@ -30,6 +31,7 @@ export function configFrom(file, env = process.env, {dryRun = false, bytes = nul
     stateDir: path.join(os.homedir(), '.medulla/lane-launcher'),
     herdr: env.HERDR_BIN_PATH || 'herdr', herdrWorkspace: env.HERDR_WORKSPACE_ID,
     ...(bytes ? JSON.parse(bytes.toString('utf8')) : read(file))};
+  requireLaneRuntimeReady(config);
   // Saved run state records the source; operator recovery checks it.
   config.source = 'joppa';
   validateEngine(config.engine);

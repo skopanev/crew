@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "host:check": "bun lane-launcher/host-check.mjs",
     "gates": "bun lane/bin/gates.mjs",
     "sources:sync": "bun lane-launcher/safe-sync.mjs",
     "cbm:connect": "bun lane/bridge/cbm-connect.mjs",
