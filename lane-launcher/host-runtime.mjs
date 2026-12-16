@@ -45,6 +45,12 @@ export function hostEnvironment(layout, inherited = process.env) {
   const env = {};
   // Credentials, proxy settings, shell startup files and local MCP configuration are not inherited.
   for (const key of ['PATH', 'LANG', 'LC_ALL', 'TZ']) if (inherited[key]) env[key] = inherited[key];
+  // This UUID identifies descendants for the supervisor. It grants no service access.
+  if (inherited.CREW_HOST_RUN_TOKEN !== undefined) {
+    need(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(inherited.CREW_HOST_RUN_TOKEN),
+      'the process tracking nonce must be a UUID');
+    env.CREW_HOST_RUN_TOKEN = inherited.CREW_HOST_RUN_TOKEN;
+  }
   return {...env, HOME: layout.home, TMPDIR: layout.tmp, TMP: layout.tmp, TEMP: layout.tmp,
     CODEX_HOME: layout.codex, CLAUDE_CONFIG_DIR: layout.claude, AGY_PROFILE_HOME: layout.agy,
     XDG_CONFIG_HOME: path.join(layout.home, '.config'), XDG_CACHE_HOME: path.join(layout.home, '.cache'),
