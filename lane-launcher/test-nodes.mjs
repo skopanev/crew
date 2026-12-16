@@ -2,6 +2,8 @@
 // Bind missing test nodes and preserve their recorded results.
 import {nodePages} from './joppa-nodes.mjs';
 import {nameProblem} from './test-results.mjs';
+import {contextLive} from './claim-guard.mjs';
+import {PARENT_DETAIL_FIELDS, requireCurrentParent} from './parent-state.mjs';
 const fail = (code, message) => { throw Object.assign(new Error(`${code}: ${message}`), {code}); };
 
 export function testType(types) {
@@ -39,6 +41,20 @@ export async function criterionTests(read, types, ac) {
     }
   }
   return tests;
+}
+
+// Host snapshots include every Test of the direct acceptance parent. Check them before a claim.
+export async function currentCriterionTests(read, types, ac, cache) {
+  if (cache.has(ac)) return;
+  for (const test of await criterionTests(read, types, ac)) {
+    const node = await read('joppa_objects', {address: test.address, fields: PARENT_DETAIL_FIELDS});
+    if (node?.address !== test.address || !contextLive(node) || node.document.parent !== ac ||
+        node.current_revision !== test.revision) throw Object.assign(new Error(
+      `Acceptance Test is unavailable, held or changed: ${test.address}; no Tasks claimed`),
+    {code: 'CONTEXT_NOT_READY', rejected: true});
+    requireCurrentParent(node);
+  }
+  cache.add(ac);
 }
 
 // Read one bound node in full. Return its recorded result or null.

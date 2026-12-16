@@ -7,7 +7,7 @@ import {packageInput, taskInput, testAcceptance} from './joppa-input.mjs';
 import {packageBudget, estimatedNodes, coveredBy, FAILURE_OPERATIONS} from './test-bindings.mjs';
 import {dependencyCheck} from './dependencies.mjs';
 import {coversSpec, taskCovers, coveredProblem} from './joppa-covers.mjs';
-import {criterionTests} from './test-nodes.mjs';
+import {criterionTests, currentCriterionTests} from './test-nodes.mjs';
 import {criterionSources} from './source-context.mjs';
 import {sourceGapTags, sourceGapInstructions} from './source-gap.mjs';
 import {filteredTasks, validateTaskFilter} from './task-filter.mjs';
@@ -17,6 +17,7 @@ import {verifyReadyBranch} from './ready-branches.mjs';
 import {PARENT_DETAIL_FIELDS, requireCurrentParent} from './parent-state.mjs';
 import {checkClaimTag, current, contextLive, heldBy, releaseTaskClaims, guardTaskClaims} from './claim-guard.mjs';
 import {adoptInterruptedWork} from './interrupted-work.mjs';
+import {nativeLaneVariables} from './native-variables.mjs';
 export {contextLive, heldBy, released, releaseTasks, releaseTaskClaims, guardTaskClaims} from './claim-guard.mjs';
 const require = (condition, message) => { if (!condition) throw Object.assign(new Error(message), {claimValidation:true}); };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -79,7 +80,7 @@ export async function claimTask(run, persist, runId, options = {}) {
         selected.push(object);
       }
       const check = dependencyCheck((tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}));
-      const sourcePreflight = new Map();
+      const sourcePreflight = new Map(), testPreflight = new Set();
       for (const object of selected) {
         let parent = object.document.parent;
         const seen = new Set();
@@ -93,10 +94,14 @@ export async function claimTask(run, persist, runId, options = {}) {
           }
           requireCurrentParent(context);
           if (types[context.kind]?.role === 'ac') await criterionSources(run, types, context, sourcePreflight);
+          if (run.config.laneRuntime === 'host' && parent === object.document.parent && types[context.kind]?.role === 'ac')
+            await currentCriterionTests((tool, args) => api(run.config, run.joppaWorker, tool,
+              {workspace: run.workspace, ...args}), types, parent, testPreflight);
           parent = context.document.parent;
         }
         try {
           const input = taskInput(run.config, object, undefined, taskCovers(coversSpec(run.config, types, kindOf(object)), object));
+          if (run.config.laneRuntime === 'host') nativeLaneVariables({...run, claim: {ticket: input.ticket}}, input.repo);
           require(!input.ticket.readyBranch || !repairCandidate(run.config, object),
             'READY_BRANCH_INVALID: ready branch cannot replace a pending delivery repair');
           await verifyReadyBranch(run.config, input, tasks.length, run.deliveryBranch || 'ticket-' + run.executionId);

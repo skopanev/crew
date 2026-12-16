@@ -76,7 +76,14 @@ export function hostEnvironment(layout, inherited = process.env) {
     GIT_CONFIG_KEY_1: 'core.fsmonitor', GIT_CONFIG_VALUE_1: 'false',
     PYTHONDONTWRITEBYTECODE: '1'};
 }
+export function validateHostVariables(vars) {
+  for (const [key, value] of Object.entries(vars)) {
+    need(/^[A-Za-z_][A-Za-z0-9_]*$/.test(key), 'invalid workflow variable name');
+    need(typeof value === 'string' && !value.includes('\0'), `invalid workflow variable value for ${key}`);
+  }
+}
 export function hostCommand(config, layout, workflow, vars) {
+  validateHostVariables(vars);
   const host = hostSettings(config);
   const executable = fs.realpathSync(host.medulla);
   fs.accessSync(executable, fs.constants.X_OK);
@@ -84,7 +91,6 @@ export function hostCommand(config, layout, workflow, vars) {
     'crew-host', String(host.nofile), executable, '-w', fs.realpathSync(workflow),
     '--runs-folder', layout.runs, '--print-run-dir'];
   for (const [key, value] of Object.entries(vars)) {
-    need(/^[A-Z_][A-Z0-9_]*$/.test(key) && typeof value === 'string' && !value.includes('\0'), 'invalid workflow variable');
     args.push('--var', key + '=' + value);
   }
   return {command: '/bin/bash', args, cwd: layout.cwd, env: hostEnvironment(layout),
