@@ -64,7 +64,8 @@ export function repairEvidence(config, node) {
     const evidenceOf = name => {
       const artifacts = path.join(root, name, 'artifacts'), stateFile = path.join(artifacts, 'lander.json');
       if (!fs.existsSync(stateFile)) return null;
-      need(fs.realpathSync(artifacts).startsWith(root + path.sep), 'the evidence folder escapes its configured root');
+      const actualArtifacts = fs.realpathSync(artifacts);
+      need(actualArtifacts.startsWith(root + path.sep), 'the evidence folder escapes its configured root');
       if (!fs.lstatSync(stateFile).isFile()) return null;
       let input, state;
       try { input = readLanderInput(artifacts)?.assignment; state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); }
@@ -80,7 +81,7 @@ export function repairEvidence(config, node) {
       const relative = path.relative(source, artifacts).split(path.sep).join('/');
       return {branch: delivery.branch, head: delivery.head, target: delivery.target,
         reason: state.failed[node.address], run: name,
-        evidence: '/workspace/' + path.basename(source) + '/' + relative,
+        evidence: config.laneRuntime === 'host' ? actualArtifacts : '/workspace/' + path.basename(source) + '/' + relative,
         at: fs.statSync(stateFile).mtimeMs};
     };
     for (const entry of fs.readdirSync(root, {withFileTypes: true})) {
