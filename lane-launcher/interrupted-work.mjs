@@ -29,11 +29,28 @@ export function interruptedRecoveryInput(config, object, contexts, repository) {
   if (!fs.existsSync(file)) return null;
   const record = json(file);
   if (!available(record)) return null;
+  return verifiedInput(config, object, contexts, repository, record);
+}
+function verifiedInput(config, object, contexts, repository, record) {
   need(record.state === 'released' && record.task === object.address, 'saved interruption is not released');
   const original = json(record.launch);
   need(original.interruptedRecovery?.state === 'released' && original.releaseConfirmed === true &&
     original.interruptedRecovery.recovery.sha256 === record.recovery.sha256, 'interruption release is not confirmed');
   return savedRecoveryInput(config, object, contexts, repository, record.recovery);
+}
+// A failed restore still belongs to the exact execution that adopted the host receipt.
+export function claimedInterruptedInput(run, object) {
+  const file = inputFile(run.config, object.address);
+  if (!fs.existsSync(file)) return null;
+  const record = json(file), recovery = run.claim?.ticket?.overtimeRecovery;
+  if (record.recovery?.sha256 !== recovery?.sha256) return null;
+  need(record.usedBy === run.claim.assignee && record.usedLaunch ===
+    path.join(fs.realpathSync(run.config.stateDir), 'runs', run.claim.runId, 'launch.json'),
+  'interrupted source belongs to another execution');
+  const verified = verifiedInput(run.config, object, run.claim.contexts, run.repository, record);
+  need(verified && ['task', 'base', 'sha256', 'bytes', 'sourcePatch'].every(key => verified[key] === recovery[key]),
+    'interrupted source differs from the adopted claim');
+  return verified;
 }
 export function adoptInterruptedWork(run) {
   const recovery = run.claim?.ticket?.overtimeRecovery;

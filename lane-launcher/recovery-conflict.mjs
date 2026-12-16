@@ -11,6 +11,7 @@ import {overtimePolicy, overtimeState, OVERTIME_FIELD} from './overtime-policy.m
 import {save} from './runtime.mjs';
 import {preserveOvertimeWork} from './overtime-recovery.mjs';
 import {confirmRecoveryCleanup} from './recovery-cleanup.mjs';
+import {claimedInterruptedInput} from './interrupted-work.mjs';
 const need = (ok, message) => { if (!ok) throw new Error('RECOVERY_CONFLICT: ' + message); };
 
 export async function requeueRecoveryConflict(run, stateFile, result, artifacts, objects) {
@@ -41,7 +42,8 @@ export async function requeueRecoveryConflict(run, stateFile, result, artifacts,
   if (!run.recoveryConflictRequest) {
     need(heldBy(run, task) && sameContract(task, claims[0], run.claim), 'Task holder or contract changed');
     const prior = overtimeState(task);
-    need(prior?.recovery?.sha256 === recovery.sha256 && prior.requeued === true, 'Task recovery changed');
+    const interrupted = claimedInterruptedInput(run, task);
+    need(interrupted || prior?.recovery?.sha256 === recovery.sha256 && prior.requeued === true, 'Task recovery changed');
     const current = fs.lstatSync(checkout, {throwIfNoEntry: false});
     if (!current) {
       run.recoveryCleanup = confirmRecoveryCleanup(run, stateFile, artifacts, task, report, checkout);
@@ -65,21 +67,22 @@ export async function requeueRecoveryConflict(run, stateFile, result, artifacts,
         save(stateFile, run);
       }
     }
-    const record = {...prior, recovery: null, skippedRecovery: prior.recovery,
+    const record = interrupted ? null : {...prior, recovery: null, skippedRecovery: prior.recovery,
       ...(run.recoveryFailureBackup ? {restoreFailureRecovery: Object.fromEntries(
         ['patch', 'sha256', 'base', 'bytes'].map(key => [key, run.recoveryFailureBackup[key]]))} : {}),
       lastRun: path.basename(path.dirname(stateFile))};
     run.recoveryConflictRequest = batchRequest(run, [
-      saveNode(task, {assignee: undefined, stage: policy.stage, [OVERTIME_FIELD]: record},
+      saveNode(task, {assignee: undefined, stage: policy.stage, ...(interrupted ? {} : {[OVERTIME_FIELD]: record})},
         'Recovery failed. Requeue for fresh implementation without the saved patch.'),
       {op: 'note', target: task.address, id: randomUUID(), reply_to: null,
-        text: `RECOVERY_CONFLICT: Start this Task from the current target without the patch. The saved patch remains at ${recovery.sourcePatch}. Run: ${record.lastRun}${run.recoveryFailureBackup ? '\nFailed restore saved at ' + run.recoveryFailureBackup.patch : ''}${report.error ? '\nRestore error: ' + report.error : ''}`},
+        text: `RECOVERY_CONFLICT: Start this Task from the current target without the patch. The saved patch remains at ${recovery.sourcePatch}. Run: ${path.basename(path.dirname(stateFile))}${run.recoveryFailureBackup ? '\nFailed restore saved at ' + run.recoveryFailureBackup.patch : ''}${report.error ? '\nRestore error: ' + report.error : ''}`},
     ]);
     save(stateFile, run);
   }
   await mutateTasks(run, run.recoveryConflictRequest);
   const current = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: task.address});
-  const record = run.recoveryConflictRequest.operations[0].command.data[OVERTIME_FIELD];
+  const changes = run.recoveryConflictRequest.operations[0].command.data;
+  const record = Object.hasOwn(changes, OVERTIME_FIELD) ? changes[OVERTIME_FIELD] : task.document.data[OVERTIME_FIELD];
   need(current.address === task.address && current.historical === false && current.document?.present === true &&
     !nodeAssignee(current) && current.document.data.stage === policy.stage &&
     isDeepStrictEqual(current.document.data[OVERTIME_FIELD], record) &&
