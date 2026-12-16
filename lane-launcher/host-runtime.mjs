@@ -54,7 +54,7 @@ export function hostCommand(config, layout, workflow, vars) {
   const host = hostSettings(config);
   const executable = fs.realpathSync(host.medulla);
   fs.accessSync(executable, fs.constants.X_OK);
-  const args = ['--noprofile', '--norc', '-c', 'set -eu; ulimit -Sn "$1"; shift; exec "$@"',
+  const args = ['--noprofile', '--norc', '-c', 'set -eu; ulimit -Sn "$1"; ulimit -Hn "$1"; shift; exec "$@"',
     'crew-host', String(host.nofile), executable, '-w', fs.realpathSync(workflow),
     '--runs-folder', layout.runs, '--print-run-dir'];
   for (const [key, value] of Object.entries(vars)) {

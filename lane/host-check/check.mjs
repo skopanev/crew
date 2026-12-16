@@ -15,12 +15,15 @@ need(!Object.keys(env).some(key => /^(AWS_|GOOGLE_|GITHUB_|JOPPA_|CBM_|BROKER_|D
 const limits = spawnSync('/bin/sh', ['-c', 'ulimit -Sn'], {encoding: 'utf8'});
 const nofile = Number(limits.stdout?.trim());
 need(limits.status === 0 && Number.isSafeInteger(nofile) && nofile >= Number(env.HOST_CHECK_NOFILE), 'child nofile differs');
+const hard = spawnSync('/bin/sh', ['-c', 'ulimit -Hn'], {encoding: 'utf8'});
+const nofileHard = Number(hard.stdout?.trim());
+need(hard.status === 0 && nofileHard === Number(env.HOST_CHECK_NOFILE), 'child hard nofile differs');
 const nonce = env.HOST_CHECK_NONCE;
 need(/^[a-f0-9]{32}$/.test(nonce), 'invalid preparation nonce');
 const fixture = path.join(process.cwd(), 'synthetic.txt');
 fs.writeFileSync(fixture, nonce + '\n', {flag: 'wx', mode: 0o600});
 need(fs.readFileSync(fixture, 'utf8') === nonce + '\n', 'scratch write differs');
-const report = {nonce, cwd: process.cwd(), home: env.HOME, tmp: env.TMPDIR, nofile,
+const report = {nonce, cwd: process.cwd(), home: env.HOME, tmp: env.TMPDIR, nofile, nofileHard,
   claims: 0, agents: 0, inheritedCredentials: false, docker: false,
   filesystemIsolationVerified: false, resourceCapsVerified: false, localMcpDenialVerified: false};
 const artifacts = path.join(env.MEDULLA_RUN_DIR, 'artifacts');

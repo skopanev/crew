@@ -16,6 +16,7 @@ Run `bun run host:check CONFIG.json` from Crew. Use a synthetic configuration:
 Set `nofile` from operator policy. The value above is an example, not a required limit.
 An optional absolute `host.checkRoot` selects the parent of the fresh scratch directory.
 The check uses the installed Medulla with real host paths. It changes no host service limits.
+The child shell sets both soft and hard file limits. Runtimes cannot raise the soft limit above that hard limit.
 Each check gets its own working directory, HOME, temporary directory and harness homes.
 Only PATH, locale and timezone enter from the caller environment. Credentials and connectors do not enter.
 
