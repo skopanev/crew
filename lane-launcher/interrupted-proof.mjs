@@ -27,6 +27,9 @@ export function stopped(run, folders) {
     try { process.kill(-run.launchPgid, 0); need(false, 'the saved process group is active'); }
     catch (error) { if (error.code !== 'ESRCH') throw error; }
   }
+  return {bootAfterWorker: true, containersChecked: checkContainers(folders)};
+}
+export function checkContainers(folders) {
   const ids = command('docker', ['ps', '-q', '--no-trunc']).split('\n').filter(Boolean);
   if (ids.length) {
     const format = '{"id":{{json .Id}},"labels":{{json .Config.Labels}},"mounts":{{json .Mounts}}}';
@@ -37,7 +40,7 @@ export function stopped(run, folders) {
       row.mounts?.some(mount => mount.RW && folders.some(folder => inside(folder, mount.Source) || inside(mount.Source, folder)))),
     'a container can still write the execution folders');
   }
-  return {bootAfterWorker: true, containersChecked: ids.length};
+  return ids.length;
 }
 export function nativeEvidence(folder, forbidden = [], {allowRelease = false} = {}) {
   need(fs.lstatSync(folder).isDirectory() && fs.realpathSync(folder) === folder, 'native run is not canonical');

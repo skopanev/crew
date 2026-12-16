@@ -123,6 +123,13 @@ It releases only matching original claims and preserves stages, counters, drafts
 It does not resume a graph that references lost temporary files.
 Missing native evidence requires separate inspection. This command does not infer a safe release from missing files.
 
+If an operator cleanup removed the native run, inspect its original selection receipt with:
+`bun run flow:recover-claim CONFIG.json CLAIM.json REMOVAL.jsonl REMOVAL_ROOT --dry-run`.
+Use the same arguments with `--apply DIGEST` only after reviewing the preview.
+The receipt must predate the host boot. A post-boot removal entry must name the exact missing native directory.
+The command refuses active writers and changes only the original run-specific assignments.
+It preserves current nodes and results. Its local receipt does not claim that planning or acceptance succeeded.
+
 Joppa owns the current claim state. Old run folders never block a new claim after Joppa releases the item.
 `planning_claims.claim_operations` refuses an assigned item and claims it at its current revision.
 `planning_claims.owned` verifies the exact holder and revision before publication.

@@ -12,6 +12,7 @@
     "outcome:recover": "bun lane-launcher/outcome-recovery.mjs",
     "lane:recover": "bun lane-launcher/interrupted-lane.mjs",
     "flow:recover": "bun planning-joppa/interrupted-recovery.mjs",
+    "flow:recover-claim": "bun planning-joppa/interrupted-claim.mjs",
     "infra:recover": "bun lane-launcher/infra-rearm.mjs",
     "auditor:context": "bun ac-auditor/context.mjs",
     "review:synthesis": "bun lane/bin/review-synthesis.mjs",

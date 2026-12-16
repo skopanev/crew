@@ -23,17 +23,18 @@ function sourceState(run, checkout) {
   // Metadata validation above rejects executable Git filters. These commands only read the source and index.
   const git = (...args) => execFileSync('git', ['--no-optional-locks', '--git-dir=' + path.join(checkout, '.git'),
     '--work-tree=' + checkout, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args],
-  {encoding: 'utf8', timeout: 30_000, maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe']}).trim();
+  {encoding: 'utf8', timeout: 30_000, maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe']});
   need(branch === 'refs/heads/ticket-' + run.executionId, 'checkout branch differs');
   const base = plain(path.join(checkout, '.git/lane-base')).toString().trim();
   need(base === run.recoveryBase, 'checkout base differs from the original host record');
-  git('merge-base', '--is-ancestor', base, head);
+  const anchor = git('merge-base', '--octopus', base, head).trim();
+  need(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(anchor), 'checkout has no common recorded source base');
   const files = git('ls-files', '--others', '--exclude-standard', '-z').split('\0').filter(Boolean).map(name => {
     const file = path.join(checkout, name), stat = fs.lstatSync(file);
     need(stat.isFile() || stat.isSymbolicLink(), 'untracked source is not a file');
     return [name, stat.mode, hash(stat.isSymbolicLink() ? fs.readlinkSync(file) : fs.readFileSync(file))];
   });
-  return {dev: stat.dev, ino: stat.ino, branch, head, base, files, indexLock: indexLock(checkout),
+  return {dev: stat.dev, ino: stat.ino, branch, head, base, anchor, files, indexLock: indexLock(checkout),
     diff: hash(git('diff', '--no-ext-diff', '--no-textconv', '--binary', 'HEAD', '--')),
     index: hash(plain(path.join(checkout, '.git/index')))};
 }
