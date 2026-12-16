@@ -2,6 +2,7 @@
 import {urgentTag, selectionQuery} from '../planning-joppa/urgent.mjs';
 import {excludedNodeTag, coversFields} from './joppa-nodes.mjs';
 import {selectedMatches} from '../planning-joppa/flow-selection.mjs';
+import {excludeQuery} from './dispatch-exclusions.mjs';
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const keys = new Set(['data', 'data_any', 'parent', 'depth', 'status', 'owner', 'assignee', 'has_parent', 'no_parent', 'has_child', 'no_child', 'data_none', 'data_all', 'not_data', 'empty', 'filled', 'range', 'has_tests']);
 
@@ -46,7 +47,7 @@ export function acceptanceStages(config) {
 }
 
 // Selection and aggregate displays use the same native Task filter.
-export function taskQuery(config, {limit = 1} = {}) {
+export function taskQuery(config, {limit = 1, exclusions} = {}) {
   const tags = config.joppa.excludeTags || [];
   const repositoryField = config.taskFields?.repository;
   const repositoryProjection = repositoryField?.startsWith('data:') ? ['data.' + repositoryField.slice(5).split('.')[0]] : ['data.body', 'data.contract'];
@@ -73,7 +74,7 @@ export function taskQuery(config, {limit = 1} = {}) {
       data_any: {tags: [policy.redTag]},
       data_none: {tags: (config.joppa.excludeTags || []).filter(tag => tag !== policy.redTag)}})), ordinary);
   }
-  return query;
+  return excludeQuery(query, exclusions);
 }
 
 // One server call returns urgent work or the first normal item in the configured scope.

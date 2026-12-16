@@ -2,6 +2,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {runHostHook} from './pre-launch.mjs';
+import {parseExclusions} from './dispatch-exclusions.mjs';
+
+function outputLines(file, start) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const size = Math.max(0, fs.fstatSync(fd).size - start), buffer = Buffer.alloc(size);
+    const read = fs.readSync(fd, buffer, 0, size, start);
+    return buffer.subarray(0, read).toString('utf8').trim().split('\n');
+  } finally { fs.closeSync(fd); }
+}
 
 export function validateDispatchGate(config) {
   const args = config.dispatchGate;
@@ -25,6 +35,7 @@ export async function runDispatchGate(config, {dir = config.stateDir, ...options
     await runHostHook(config, dir, {...options, args: config.dispatchGate,
       seconds: config.dispatchGateTimeoutSeconds ?? 60, name: 'dispatch-gate', prefix: 'DISPATCH_GATE',
       validate: () => validateDispatchGate(config)});
+    return parseExclusions(outputLines(log, start));
   } catch (error) {
     let fd;
     try {

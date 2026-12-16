@@ -27,7 +27,7 @@ export function runHoldsTasks(run, currentTasks) {
     node.document?.present !== false && nodeAssignee(node)));
 }
 
-export async function nextTask(config, {freeSlots = config.limit ?? 1, accept = async () => true} = {}) {
+export async function nextTask(config, {freeSlots = config.limit ?? 1, accept = async () => true, exclusions} = {}) {
   const worker = config.joppa.workers[0];
   const read = (tool, args) => api(config, worker, tool, {workspace: config.workspace, ...args});
   const selectionIssues = [], candidates = [];
@@ -35,7 +35,7 @@ export async function nextTask(config, {freeSlots = config.limit ?? 1, accept = 
   const result = () => ({candidate: candidates[0] ?? null, candidates, worker, available,
     dependencyIssues: [], selectionIssues});
   if (freeSlots <= 0) return result();
-  const pages = selectionPages(read, taskQuery(config, {limit: Math.min(100, freeSlots)}), {selectionIssues, paginate: true});
+  const pages = selectionPages(read, taskQuery(config, {limit: Math.min(100, freeSlots), exclusions}), {selectionIssues, paginate: true});
   for await (const page of pages) {
     available = page.total ?? available;
     for (const row of page.items) {

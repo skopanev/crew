@@ -75,6 +75,20 @@ Set `dispatchGate` to check admission before Task selection and each Task claim 
 {"dispatchGate":["/absolute/bin/check-admission","/absolute/project/config.json"],"dispatchGateTimeoutSeconds":60}
 ```
 
+A successful gate can print one JSON line with native data exclusions:
+
+```json
+{"selection_exclusions":{"repository":["sample-repository"]}}
+```
+
+Keys are data field names without the `data.` prefix. Values are arrays of unique nonempty strings.
+The engine adds these constraints to `data_none` in the original Task query and each tier.
+It preserves configured filters, repository definitions, order and the single lane limit.
+Before each claim attempt, the gate runs again. The engine checks fresh selected Task data against its exclusions.
+An excluded retry preserves any existing ambiguous claim request for inspection. It does not mark that claim as rejected.
+An absent record or an empty object preserves existing behavior. Duplicate or malformed exclusion records stop admission.
+Nonzero gate exits retain the existing global refusal and diagnostic behavior.
+
 Crew executes the argument array directly. Omit it or set it to `null` to keep the existing behavior.
 The selection check runs before `nextTask`, including preview and dry-run.
 The claim check runs after `preLaunch` and the claim reads, immediately before each mutation attempt, including transport retries.

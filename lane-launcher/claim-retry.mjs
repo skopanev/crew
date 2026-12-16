@@ -4,6 +4,30 @@ import {nodeAssignee} from './joppa-nodes.mjs';
 import {JoppaTransportError} from './mcp-client.mjs';
 import path from 'node:path';
 import {runDispatchGate} from './dispatch-gate.mjs';
+import {excludedData} from './dispatch-exclusions.mjs';
+
+async function checkExclusions(run, request, exclusions, signal) {
+  if (!Object.values(exclusions ?? {}).some(values => values.length)) return;
+  for (const {command} of request.operations) {
+    const address = `${command.kind}:${command.id}`;
+    let node;
+    try { node = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address}, {signal}); }
+    catch (cause) {
+      signal?.throwIfAborted();
+      throw Object.assign(new Error('DISPATCH_GATE_EXCLUSIONS_UNAVAILABLE: current Task read failed', {cause}),
+        {code: 'DISPATCH_GATE_EXCLUSIONS_UNAVAILABLE'});
+    }
+    if (node?.address !== address || node.historical !== false || node.document?.present !== true ||
+      !Number.isSafeInteger(node.current_revision) || !node.document.data) {
+      throw Object.assign(new Error('DISPATCH_GATE_EXCLUSIONS_UNAVAILABLE: current Task data is required'),
+        {code: 'DISPATCH_GATE_EXCLUSIONS_UNAVAILABLE'});
+    }
+    if (excludedData(node.document.data, exclusions)) {
+      throw Object.assign(new Error('DISPATCH_GATE_EXCLUDED: selected Task matches current gate exclusions'),
+        {code: 'DISPATCH_GATE_EXCLUDED'});
+    }
+  }
+}
 
 export function validateClaimRetries(config) {
   const delays = config.joppa?.claimRetryDelaysSeconds;
@@ -35,7 +59,8 @@ export async function sendClaim(run, persist, {signal, announce = () => {}, requ
   let ambiguous = false;
   for (let attempt = 0; ; attempt++) {
     signal?.throwIfAborted();
-    await runDispatchGate(run.config, {dir: path.dirname(run.runFolder), signal, announce});
+    const exclusions = await runDispatchGate(run.config, {dir: path.dirname(run.runFolder), signal, announce});
+    await checkExclusions(run, request, exclusions, signal);
     signal?.throwIfAborted();
     if (!run.claimRequest) { run.claimRequest = request; persist(); }
     try { await mutateTasks(run, run.claimRequest, {signal}); return; }
