@@ -89,7 +89,7 @@ export function flowSettings(config) {
 
 // Stop when the available slots are full or the server has no more candidates.
 export async function nextConfiguredItem(config, tokenFile, signal, skip = () => false, stats = {},
-  {freeSlots = config.concurrency ?? 1, read: suppliedRead} = {}) {
+  {freeSlots = config.concurrency ?? 1, read: suppliedRead, snapshot = false} = {}) {
   config = normalizeUrgent(config);
   const flow = flowSettings(config);
   if (flow.inputs) {
@@ -99,7 +99,7 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
       if (candidates.length >= freeSlots) { exhausted = false; break; }
       const result = await nextConfiguredItem({...config, ...profile, inputs: undefined}, tokenFile, signal,
         async (...args) => candidates.some(row => row.address === args[0].address) || await skip(...args), stats,
-        {freeSlots: profile.slot ? 1 : freeSlots-candidates.length, read: suppliedRead});
+        {freeSlots: profile.slot ? 1 : freeSlots-candidates.length, read: suppliedRead, snapshot});
       count += result.count; filtered += result.filtered; queue.push(...result.queue);
       exhausted &&= result.exhausted;
       candidates.push(...result.candidates.map(row => ({...row, input, ...(profile.slot ? {slot: profile.slot} : {})})));
@@ -122,7 +122,7 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
     const page = await read(tool, args);
     hasMore = Boolean(page?.next_cursor);
     return page;
-  }, query, {paginate: true,
+  }, query, {paginate: true, snapshot,
     selectionIssues: flow.order.some(item => item.field === 'parent.dependents') ? (stats.selectionIssues ??= []) : undefined});
   const membership = {...flow.selection, parent:'*',assignee:'',fields,
     ...(config.exclude_tags?.length ? {data_none:{tags:config.exclude_tags}} : {})};

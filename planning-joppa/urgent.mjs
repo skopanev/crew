@@ -66,7 +66,7 @@ export function urgentMatches(config, node) {
 }
 
 // The planner requests another page only while it needs more eligible rows.
-export async function* selectionPages(read, query, {selectionIssues = [], paginate = false} = {}) {
+export async function* selectionPages(read, query, {selectionIssues = [], paginate = false, snapshot = false} = {}) {
   const limit = query.limit ?? 1;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
     throw new Error('Selection limit must be an integer from 1 to 100');
@@ -77,14 +77,19 @@ export async function* selectionPages(read, query, {selectionIssues = [], pagina
   }
   const fields = [...new Set([...(query.fields ?? []), ...[query.order ?? []].flat().map(value => value.split(' ')[0])])];
   const checkedRead = async (tool, args) => {
+    if (snapshot && paginate) args = {...args, limit: 100};
     const page = await read(tool, args);
     if (!Array.isArray(page?.items) || page.items.length > args.limit)
       throw new Error('Selection returned an invalid page');
     return page;
   };
   if (!paginate) { yield await checkedRead('joppa_objects', {...first, fields, limit}); return; }
-  // The dispatcher caches reads per tick. A stale cursor needs a new tick.
-  yield* nodePages(checkedRead, {...first, fields}, {initialLimit: limit, maxRestarts: 0});
+  const pages = nodePages(checkedRead, {...first, fields}, {initialLimit: limit, maxRestarts: 0});
+  if (!snapshot) { yield* pages; return; }
+  // A retry reads the native order before slow admission checks can invalidate its cursor.
+  const collected = [];
+  for await (const page of pages) collected.push(page);
+  yield* collected;
 }
 
 // Complete one unit before admission. Tag tiers never divide its members.

@@ -13,15 +13,15 @@ import {isDeepStrictEqual} from 'node:util';
 export async function configuredSelection(options) {
   for (let attempt = 0; ; attempt++) {
     options.signal?.throwIfAborted();
-    try { return await selectConfiguredOnce(options); }
+    try { return await selectConfiguredOnce({...options, snapshot: attempt > 0}); }
     catch (error) {
       if (attempt === 2 || !String(error.message).includes('object list changed, start again without cursor')) throw error;
-      // Discard the whole selection, including its cached pages and admitted rows.
+      // Repeat discovery before admission, with fresh pages and no saved admission decisions.
     }
   }
 }
 
-async function selectConfiguredOnce({config, root, tokenFile, signal, rows, pool, detached, concurrency, attempted, cooldowns}) {
+async function selectConfiguredOnce({config, root, tokenFile, signal, rows, pool, detached, concurrency, attempted, cooldowns, snapshot}) {
   const active = detached ? pool.runs.filter(run => run.active) : [...pool.active.values()].map(run => ({...run, config:run.config ?? config}));
   const occupied = occupiedSlots(config,active),conflicts=contextAdmission(config);
   const skipRetry=retryFilter(config,rows,attempted,cooldowns),stats={},queue=[],candidates=[];
@@ -124,7 +124,7 @@ async function selectConfiguredOnce({config, root, tokenFile, signal, rows, pool
       return false;
     };
     const result=await nextConfiguredItem(profile,tokenFile,signal,allow,stats,
-      {freeSlots:profile.slot||profile.related?1:concurrency-pool.size-candidates.length,read});
+      {freeSlots:profile.slot||profile.related?1:concurrency-pool.size-candidates.length,read,snapshot});
     count+=result.count;filtered+=result.filtered;queue.push(...result.queue);queueComplete &&= result.exhausted;
     for(const row of result.candidates ?? (result.next?[result.next]:[])){
       if(candidates.length>=concurrency-pool.size)break;
