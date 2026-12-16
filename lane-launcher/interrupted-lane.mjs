@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {execFileSync} from 'node:child_process';
 import {readRun} from './runtime.mjs';
 import {api, claimTasks, sameContract, batchRequest, mutateTasks} from './joppa-common.mjs';
 import {heldBy} from './claim-guard.mjs';
@@ -11,13 +12,18 @@ import {preserveOvertimeWork} from './overtime-recovery.mjs';
 import {inputFile} from './interrupted-work.mjs';
 import {need, plain, json, hash, stopped, nativeEvidence, nativeLock, durable, argumentsFor} from './interrupted-proof.mjs';
 import {lock} from '../planning-joppa/run-files.mjs';
+import {indexLock, quarantineIndex} from './interrupted-index.mjs';
 
 function sourceState(run, checkout) {
   const stat = fs.lstatSync(checkout), owner = run.discardCheckout;
   need(stat.isDirectory() && fs.realpathSync(checkout) === checkout && owner?.path === checkoutPath(run) && stat.ino === owner.ino,
     'checkout inode or canonical path differs from its original owner');
-  const git = laneGit(checkout, {allowInProgress: true});
-  const branch = git('symbolic-ref', '-q', 'HEAD'), head = git('rev-parse', '--verify', 'HEAD^{commit}');
+  const metadata = laneGit(checkout, {metadataOnly: true, allowInProgress: true});
+  const branch = metadata('symbolic-ref', '-q', 'HEAD'), head = metadata('rev-parse', '--verify', 'HEAD^{commit}');
+  // Metadata validation above rejects executable Git filters. These commands only read the source and index.
+  const git = (...args) => execFileSync('git', ['--no-optional-locks', '--git-dir=' + path.join(checkout, '.git'),
+    '--work-tree=' + checkout, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args],
+  {encoding: 'utf8', timeout: 30_000, maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe']}).trim();
   need(branch === 'refs/heads/ticket-' + run.executionId, 'checkout branch differs');
   const base = plain(path.join(checkout, '.git/lane-base')).toString().trim();
   need(base === run.recoveryBase, 'checkout base differs from the original host record');
@@ -27,7 +33,7 @@ function sourceState(run, checkout) {
     need(stat.isFile() || stat.isSymbolicLink(), 'untracked source is not a file');
     return [name, stat.mode, hash(stat.isSymbolicLink() ? fs.readlinkSync(file) : fs.readFileSync(file))];
   });
-  return {dev: stat.dev, ino: stat.ino, branch, head, base, files,
+  return {dev: stat.dev, ino: stat.ino, branch, head, base, files, indexLock: indexLock(checkout),
     diff: hash(git('diff', '--no-ext-diff', '--no-textconv', '--binary', 'HEAD', '--')),
     index: hash(plain(path.join(checkout, '.git/index')))};
 }
@@ -73,11 +79,17 @@ export async function recoverInterruptedLane(filename, apply = null) {
     state = await inspectInterruptedLane(filename);
     need(apply === state.digest, 'execution changed before recovery');
     unlockNative = await nativeLock(state.native.folder);
-    const {run, file, task, checkout, native, dir, source} = state;
+    const {run, file, task, checkout, native, dir} = state;
+    let source = state.source;
     const pointer = inputFile(run.config, task.address), prior = fs.existsSync(pointer) ? json(pointer) : null;
     need(!prior || prior.launch === file || prior.usedBy === run.claim.assignee, 'another source recovery is still pending');
     if (run.interruptedRecovery?.state === 'released' && prior?.state === 'released')
       return {...preview, confirmed: true, patch: prior.recovery.patch, archive: run.interruptedRecovery.archive};
+    if (source.indexLock) {
+      quarantineIndex(run, file, checkout);
+      source = {...source, indexLock: null};
+      need(JSON.stringify(sourceState(run, checkout)) === JSON.stringify(source), 'source changed during Git lock quarantine');
+    }
     if (!run.interruptedRecovery) {
       const recovery = preserveOvertimeWork(run, file, native.artifacts, task);
       need(recovery, 'source backup is missing');
