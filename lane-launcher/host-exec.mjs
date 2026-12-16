@@ -33,8 +33,10 @@ export async function executeHost(file, args) {
   const workflow = process.env.MEDULLA_WORKFLOW_DIR || process.env.WORKFLOW_ROOT;
   if (workflow) {
     const root = fs.realpathSync(workflow);
-    need(root === config.env.WORKFLOW_ROOT || inside(config.runs, root), 'workflow copy leaves the trusted run');
-    env.WORKFLOW_ROOT = root;
+    const pinnedDirectory = root === config.workflowDirectory;
+    need(pinnedDirectory || root === config.env.WORKFLOW_ROOT || inside(config.runs, root),
+      'workflow copy leaves the trusted run');
+    env.WORKFLOW_ROOT = pinnedDirectory ? config.env.WORKFLOW_ROOT : root;
   }
   if (process.env.MEDULLA_RUN_DIR) {
     const native = fs.realpathSync(process.env.MEDULLA_RUN_DIR);

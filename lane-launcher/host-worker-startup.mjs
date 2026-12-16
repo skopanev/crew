@@ -98,7 +98,8 @@ export async function prepareHostWorkerStartup(run, {checkout, controlRoot, vari
     const broker = binary && host.brokers?.[name];
     fs.writeFileSync(descriptor, JSON.stringify({name, binary: broker ? null : binary, allowedBinary: broker ? binary : null,
       env: wrapperEnv, prefix: [selectedBinary, ...args],
-      verify: [verifyBinary, ...host.verifyCommand.slice(1).map(expand)], runs: layout.runs}), {flag: 'wx', mode: 0o600});
+      verify: [verifyBinary, ...host.verifyCommand.slice(1).map(expand)], runs: layout.runs,
+      workflowDirectory: path.dirname(workflow.file)}), {flag: 'wx', mode: 0o600});
     const launch = [fs.realpathSync(process.execPath), path.join(ownRoot, 'lane-launcher/host-exec.mjs'), descriptor];
     const body = brokerWrapper(broker, {binary, prefix: launch, checkout, scratch, brokerHome: fs.realpathSync(os.homedir()),
       profiles: {CODEX_HOME: layout.codex, CLAUDE_CONFIG_DIR: layout.claude, AGY_PROFILE_HOME: layout.agy}}) ??
