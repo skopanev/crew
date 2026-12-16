@@ -25,6 +25,8 @@ export function hostSettings(config) {
     'Docker engine and resource settings do not apply to host execution');
   need(!(config.sourcePrivateDirs?.length || config.repositories?.some(repo => repo.privateDirs?.length)),
     'private directory mounts do not provide host isolation');
+  need(!(config.readOnlyRepos?.length || config.readWriteDirs?.length),
+    'Docker mount lists do not provide host access; configure prepared sandbox inputs');
   return {...host, timeoutSeconds: seconds};
 }
 // Host preparation cannot authorize a production claim or an agent launch.

@@ -48,6 +48,8 @@ export async function executeHost(file, args) {
   need(body.length > 0 && path.isAbsolute(body[0]), 'body executable must be absolute');
   if (config.allowedBinary) {
     need(fs.realpathSync(body[0]) === config.allowedBinary, 'broker selected another executable');
+    if (config.name === 'claude') need(fs.realpathSync(env.CLAUDE_CONFIG_DIR) === config.env.CLAUDE_CONFIG_DIR,
+      'Claude profile must be the canonical run directory');
     if (config.name === 'codex') need(process.env.CODEX_HOME === config.env.CODEX_HOME,
       'broker profile must belong to this run');
     if (config.name === 'agy') need(process.env.HOME === config.env.AGY_PROFILE_HOME,

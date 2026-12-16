@@ -19,7 +19,7 @@ export function hostWriterGone(run) {
       const file = path.join(root, name);
       if (!plain(file)) return false;
       const entry = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (entry.schema !== 1 || entry.state !== 'finished' || path.dirname(entry.receipt ?? '') !== root ||
+      if (entry.schema !== 1 || entry.state !== 'finished' || entry.verified !== true || path.dirname(entry.receipt ?? '') !== root ||
         !plain(entry.receipt) || createHash('sha256').update(fs.readFileSync(entry.receipt)).digest('hex') !== entry.sha256)
         return false;
       const proof = JSON.parse(fs.readFileSync(entry.receipt, 'utf8'));
