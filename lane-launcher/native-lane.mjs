@@ -6,6 +6,7 @@ import {main as syncSources} from './safe-sync.mjs';
 import {reviewerInputs} from './lane-options.mjs';
 import {quote} from './runtime.mjs';
 import {connect} from '../lane/bridge/cbm-connect.mjs';
+import {checkSecretRoots} from './native-secret-files.mjs';
 
 const need = (ok, text) => { if (!ok) throw new Error('HOST_STARTUP: ' + text); };
 async function sourcePreflight(config, connector) {
@@ -23,7 +24,7 @@ async function sourcePreflight(config, connector) {
   }
 }
 // The existing worker retains claims and outcomes. This backend supplies only the native command.
-export async function prepareNativeLane(run, directory, {claimFile, reuseHead, ownedCheckout, hooksFile, signal} = {}) {
+export async function prepareNativeLane(run, directory, {claimFile, reuseHead, ownedCheckout, hooksFile, signal, trustedSecrets} = {}) {
   const config = run.config;
   need(config.laneRuntime === 'host' && run.claim?.claimed === true && run.claim.status === 'in_progress',
     'the existing worker must confirm the claim first');
@@ -46,7 +47,7 @@ export async function prepareNativeLane(run, directory, {claimFile, reuseHead, o
   signal?.throwIfAborted();
   const checkoutProof = await prepareHostCheckout(run, directory, {reuseHead, ownedCheckout});
   const repository = run.repository, reviewers = reviewerInputs(config.reviewers);
-  const variables = {...config.vars, ...config.env, TOOLING_ROOT: run.engine.root, SOURCE_ROOT: config.sourceRoot,
+  const variables = {...config.vars, ...config.env, ...trustedSecrets?.environment, TOOLING_ROOT: run.engine.root, SOURCE_ROOT: config.sourceRoot,
     LANE_WORKTREE: path.join(config.worktreeRoot, run.executionId), project_dir: repository.path,
     ticket_id: run.executionId, ticket_title: run.claim.ticket?.title ?? '', project_name: run.workspace, module_name: '.',
     LAUNCH_CLAIM_FILE: claimFile, TICKET_SOURCE: 'joppa', TARGET_BRANCH: repository.targetBranch,
@@ -67,6 +68,9 @@ export async function prepareNativeLane(run, directory, {claimFile, reuseHead, o
     variables['LANE_MEMORY_' + role + '_ROLE'] = config.context?.roles?.[role] ?? '';
   const prepared = await prepareHostWorkerStartup(run, {checkout: variables.LANE_WORKTREE, controlRoot: directory, variables});
   const command = prepared.command;
+  checkSecretRoots(trustedSecrets, [prepared.layout.root, prepared.layout.cwd, prepared.layout.runs,
+    run.engine.root, run.workflow.root]);
+  Object.assign(command.env, trustedSecrets?.environment);
   // This proof is never a user variable. The private workflow checks its execution and clone identity.
   if (checkoutProof) command.env.HOST_CHECKOUT_PREPARED = checkoutProof;
   run.runFolder = prepared.layout.runs;

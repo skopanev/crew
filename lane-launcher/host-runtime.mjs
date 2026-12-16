@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {secretFileMapping} from './native-secret-files.mjs';
 
 const need = (ok, message) => { if (!ok) throw new Error('HOST_RUNTIME: ' + message); };
 export function laneRuntime(config) {
@@ -12,7 +13,7 @@ export function hostSettings(config) {
   const host = config.host;
   need(host && typeof host === 'object' && !Array.isArray(host), 'host settings are required');
   need(Object.keys(host).every(key => ['medulla', 'nofile', 'checkRoot', 'timeoutSeconds', 'agents', 'agentPrefix', 'path',
-    'verifyCommand', 'snapshotModule', 'brokers', 'cbmConnector'].includes(key)),
+    'verifyCommand', 'snapshotModule', 'brokers', 'cbmConnector', 'trustedSecretFiles'].includes(key)),
     'host has an unsupported setting');
   need(typeof host.medulla === 'string' && path.isAbsolute(host.medulla) && !/[\0\r\n]/.test(host.medulla),
     'host.medulla must name the installed executable by its absolute path');
@@ -27,6 +28,7 @@ export function hostSettings(config) {
     'private directory mounts do not provide host isolation');
   need(!(config.readOnlyRepos?.length || config.readWriteDirs?.length),
     'Docker mount lists do not provide host access; configure prepared sandbox inputs');
+  secretFileMapping(host);
   return {...host, timeoutSeconds: seconds};
 }
 // Host preparation cannot authorize a production claim or an agent launch.

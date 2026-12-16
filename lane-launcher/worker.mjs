@@ -28,6 +28,7 @@ import {prepareRunSecrets} from './run-secrets.mjs';
 import {attachOvertimeMount} from './overtime-recovery.mjs';
 import {requireLaneRuntimeReady} from './host-runtime.mjs';
 import {prepareNativeLane} from './native-lane.mjs';
+import {nativeSecretFiles} from './native-secret-files.mjs';
 
 const stateFile = path.resolve(process.argv[2]);
 const dir = path.dirname(stateFile);
@@ -71,7 +72,7 @@ process.on('SIGTERM', () => stop('SIGTERM'));
 process.on('SIGINT', () => stop('SIGINT'));
 process.on('SIGHUP', () => stop('SIGTERM'));
 let result, artifacts = null, claimRefused = false;
-let readerDir, contextDir, hooksDir, hooksFile, secrets;
+let readerDir, contextDir, hooksDir, hooksFile, secrets, trustedSecrets;
 try {
   announce(`[lane] START ${run.ticket || '(ticket)'} · ${run.pane ? `pane ${run.pane}` : 'headless'}`);
   announce(`[lane] logs: ${path.join(dir, 'output.log')}`);
@@ -80,7 +81,7 @@ try {
   secrets = prepareRunSecrets(run, dir, host ? {imageUid: () => process.getuid()} : undefined);
   await runPreLaunch(run, secrets?.dir || dir, {signal: claimAbort.signal, announce, logDir: dir});
   const secretArgs = secrets?.mountArgs() || [];
-  if (host && secretArgs.length) throw new Error('HOST_STARTUP: Docker secret mounts cannot enter a native lane');
+  if (host) trustedSecrets = nativeSecretFiles(run.config, secrets, secretArgs);
     announce(`[lane] CLAIM ${run.ticket}`);
     const adoptedJoppaClaim = Boolean(run.claim);
     const claimed = run.claim || await claimTask(run, () => save(stateFile, run), path.basename(dir), {signal: claimAbort.signal, announce});
@@ -141,7 +142,7 @@ try {
   // Dedicated process group lets a stopped worker stop all of its shell children.
   const started = Date.now();
   const native = host ? await prepareNativeLane(run, dir, {claimFile, reuseHead, ownedCheckout, hooksFile,
-    signal: claimAbort.signal}) : null;
+    signal: claimAbort.signal, trustedSecrets}) : null;
   if (native) { run.args = native.args; save(stateFile, run); }
   child = spawn(native?.command ?? 'bash', native?.args ?? [script, ...run.args], {cwd: native?.cwd ?? path.dirname(path.dirname(script)),
     env: native?.env ?? {...process.env, ...laneOptionsEnv(run.config), LANE_RUNS_FOLDER: run.runFolder,

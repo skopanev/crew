@@ -92,7 +92,16 @@ The existing worker selects the native backend in `lane-launcher/native-lane.mjs
 It keeps the existing claim and outcome controller. The host readiness guard still blocks ordinary host runs.
 The backend creates the host CBM connector, checks sources and prepares a fresh clone without a checkout.
 Set `host.cbmConnector` only to reuse an existing scoped native connector.
-Host startup refuses Docker secret mounts and cross-runtime resume. No container path maps into the native workflow.
+Host startup refuses cross-runtime resume. Docker mount paths never become native filesystem aliases.
+
+Trusted prelaunch files can use `host.trustedSecretFiles`, a map from file variable names to manifest targets.
+For example, `{"REVIEW_TOKEN_FILE":"/run/example/token"}` maps one validated manifest row to its native file path.
+Every row needs an explicit mapping. Missing files and unmapped rows fail before a claim.
+Each file must have mode 0600, the current owner and one name. Symbolic links are refused.
+The engine passes only the path through Medulla variables and the trusted parent environment. It never reads the file contents.
+The secret directory must stay outside the checkout, scratch, run records, engine and workflow inputs.
+The private sandbox must drop these variables and deny reads of the secret directory.
+The existing prelaunch cleanup removes the private files after the run.
 
 The parent writes `HOST_CHECKOUT_PREPARED` directly into the process environment.
 User variables cannot replace this proof. The workflow verifies it with `bun run host:checkout` before it uses the clone.
