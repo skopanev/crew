@@ -28,13 +28,15 @@ export async function inspectRemovedClaim(configFile, receiptFile, removalLog, r
   removalRoot = fs.realpathSync(removalRoot);
   need(fs.statSync(removalLog).size <= 32 * 1024 * 1024, 'removal log exceeds inspection limit');
   const log = plain(fs.realpathSync(removalLog)), rows = [];
-  for (const line of log.toString().split('\n').filter(Boolean)) {
-    try { const row = JSON.parse(line); if (row && typeof row === 'object' && !Array.isArray(row)) rows.push(row); }
-    catch { need(!line.includes(id), 'a malformed removal entry names this execution'); }
+  for (const line of log.toString().split('\n').filter(line => line.includes(id))) {
+    let row;
+    try { row = JSON.parse(line); } catch { need(false, 'a malformed removal entry names this execution'); }
+    if (row && typeof row.path === 'string' && path.resolve(removalRoot, row.path) === native) rows.push(row);
   }
-  const removed = rows.findLast(row => row.result === 'removed' && typeof row.path === 'string' &&
-    path.resolve(removalRoot, row.path) === native && Date.parse(row.time) > boot);
-  need(removed, 'no post-boot operator removal record covers this native run');
+  const removed = rows.at(-1), removedAt = Date.parse(removed?.time);
+  need(removed && Object.keys(removed).sort().join(',') === 'path,result,step,time' &&
+    removed.step === 'runs' && removed.result === 'removed' && removedAt > boot && removedAt <= Date.now(),
+  'no strict post-boot operator removal record covers this native run');
   const processes = command('ps', ['-axo', 'pid=,command=']).split('\n');
   need(!processes.some(row => Number(row.trim().split(/\s+/, 1)[0]) !== process.pid && row.includes(native)),
     'a current process references the original native run');
