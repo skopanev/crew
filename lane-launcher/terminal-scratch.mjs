@@ -26,7 +26,7 @@ export function cleanupTerminalScratch(run, stateFile, announce) {
       fs.realpathSync(directory) === directory && state?.isFile() && !state.isSymbolicLink() &&
       state.uid === process.getuid() && (state.mode & 0o077) === 0, 'run record is not private and canonical');
     const saved = read(stateFile);
-    need(saved.executionId === run.executionId && isDeepStrictEqual(saved.result, result) &&
+    need(saved.executionId === run.executionId && isDeepStrictEqual(saved.result, JSON.parse(JSON.stringify(result))) &&
       isDeepStrictEqual(saved.deferredOutcome, run.deferredOutcome) &&
       isDeepStrictEqual(saved.hostStartup?.scratch, run.hostStartup?.scratch) &&
       isDeepStrictEqual(saved.config.host?.scratchCleanup, names), 'terminal handoff is not saved');
