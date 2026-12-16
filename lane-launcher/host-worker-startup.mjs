@@ -27,7 +27,7 @@ function executable(value) {
 }
 
 // Prepare only. The caller retains claims, publication and the durable run record.
-export async function prepareHostWorkerStartup(run, {checkout, controlRoot, variables = {}, read}) {
+export async function prepareHostWorkerStartup(run, {checkout, controlRoot, variables = {}, read, rawRead}) {
   const host = hostSettings(run.config);
   need(directory(run.engine?.root) === ownRoot && /^[a-f0-9]{40}$/.test(run.engine?.commit ?? ''),
     'use the pinned engine module');
@@ -43,21 +43,23 @@ export async function prepareHostWorkerStartup(run, {checkout, controlRoot, vari
   controlRoot = directory(controlRoot);
   need(!inside(checkout, controlRoot), 'control files cannot enter the writable checkout');
   need(!run.laneTmp && !run.hostStartup, 'do not prepare the same host run twice');
+  const staticPath = value => typeof value === 'string'
+    ? value.replaceAll('{workflow}', workflow.root).replaceAll('{engine}', run.engine.root) : value;
   const prefix = host.agentPrefix;
   need(Array.isArray(prefix) && prefix.length > 0 && prefix.every(value => typeof value === 'string' &&
     !/[\0\r\n]/.test(value)), 'host.agentPrefix must be a nonempty argument array');
-  const prefixBinary = executable(prefix[0]);
+  const prefixBinary = executable(staticPath(prefix[0]));
   need(Array.isArray(host.verifyCommand) && host.verifyCommand.length > 0 &&
     host.verifyCommand.every(value => typeof value === 'string' && !/[\0\r\n]/.test(value)),
   'host.verifyCommand must name the trusted checkout check');
-  const verifyBinary = executable(host.verifyCommand[0]);
+  const verifyBinary = executable(staticPath(host.verifyCommand[0]));
   const basePath = host.path;
   need(typeof basePath === 'string' && basePath.split(path.delimiter).every(value => value && path.isAbsolute(value)) &&
     !/[\0\r\n]/.test(basePath), 'host.path must contain absolute search directories');
   const agents = Object.entries(host.agents ?? {});
   need(agents.length > 0 && agents.every(([name]) => ['codex', 'claude', 'opencode', 'agy'].includes(name)),
     'host.agents must name configured Medulla executables');
-  const binaries = agents.map(([name, value]) => [name, executable(value)]);
+  const binaries = agents.map(([name, value]) => [name, executable(staticPath(value))]);
   const scratch = directory(fs.realpathSync(host.checkRoot ?? os.tmpdir()));
   need(!inside(checkout, scratch) && !inside(scratch, controlRoot), 'control files must stay outside writable scratch');
   need([prefixBinary, verifyBinary, ...binaries.map(([, binary]) => binary)].every(binary =>
@@ -70,7 +72,7 @@ export async function prepareHostWorkerStartup(run, {checkout, controlRoot, vari
   fs.chmodSync(control, 0o700);
   layout.runs = path.join(control, 'runs');
   fs.mkdirSync(layout.runs, {mode: 0o700});
-  const snapshot = await captureHostSnapshots(run, {control, read});
+  const snapshot = await captureHostSnapshots(run, {control, read, rawRead});
   const bin = path.join(control, 'bin');
   fs.mkdirSync(bin, {mode: 0o700});
   const values = {checkout, laneTmp, engine: run.engine.root, workflow: workflow.root};
