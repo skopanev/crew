@@ -47,8 +47,11 @@ export function preserveOvertimeWork(run, stateFile, artifacts, object) {
 export function overtimeRecoveryInput(config, object, contexts, repository) {
   const state = overtimeState(object);
   if (!state?.requeued || !state.count || !state.recovery) return null;
+  return savedRecoveryInput(config, object, contexts, repository, state.recovery);
+}
+export function savedRecoveryInput(config, object, contexts, repository, proof) {
   need(supportsOvertimeRecovery(config.workflow), 'the configured workflow cannot restore saved work');
-  const proof = state.recovery, root = path.join(fs.realpathSync(config.stateDir), 'overtime-recovery');
+  const root = path.join(fs.realpathSync(config.stateDir), 'overtime-recovery');
   need(typeof proof.patch === 'string' && proof.patch.startsWith(root + path.sep) &&
     path.basename(proof.patch) === 'recovery.patch' && plain(proof.patch), 'Recovery patch is missing or outside its root');
   const directory = path.dirname(proof.patch), manifest = path.join(directory, 'recovery.json');

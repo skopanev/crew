@@ -28,6 +28,7 @@ function checkoutPresent(launch) {
 export function terminalRecord(folder, config) {
   const launch = readJson(path.join(folder, 'launch.json'));
   if (fs.lstatSync(path.join(folder, 'worker.lock'), {throwIfNoEntry: false}) ||
+      launch?.interruptedRecovery ||
       launch?.outcomeRecovery?.state === 'pending' || launch && checkoutPresent(launch)) return null;
   const owner = readJson(path.join(folder, '.retention-owner.json'));
   let lockPid;

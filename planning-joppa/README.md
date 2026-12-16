@@ -115,6 +115,14 @@ Git ancestry and remote dependency checks remain client checks.
 
 ## Publication and recovery
 
+Use `bun run flow:recover /path/to/launch.json --dry-run` for a pre-publication workflow interrupted by a host restart.
+Apply its current preview with `bun run flow:recover /path/to/launch.json --apply DIGEST`.
+The command reads the frozen configuration and original claim receipt.
+It refuses active writers, terminal native outcomes and publication evidence.
+It releases only matching original claims and preserves stages, counters, drafts and source trees.
+It does not resume a graph that references lost temporary files.
+Missing native evidence requires separate inspection. This command does not infer a safe release from missing files.
+
 Joppa owns the current claim state. Old run folders never block a new claim after Joppa releases the item.
 `planning_claims.claim_operations` refuses an assigned item and claims it at its current revision.
 `planning_claims.owned` verifies the exact holder and revision before publication.

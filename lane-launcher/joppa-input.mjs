@@ -4,6 +4,7 @@ import {contractDigest, executionId} from './joppa-common.mjs';
 import {runDirectories} from './runtime.mjs';
 import {taskContract, taskBody, taskRepositoryChoice} from './task-contract.mjs';
 import {overtimeRecoveryInput} from './overtime-recovery.mjs';
+import {interruptedRecoveryInput} from './interrupted-work.mjs';
 import {readyBranchInput} from './ready-branches.mjs';
 const require = (condition, message) => { if (!condition) throw new Error(message); };
 const text = value => typeof value === 'string' && value.trim();
@@ -11,6 +12,7 @@ const text = value => typeof value === 'string' && value.trim();
 export function packageInput(run, inputs) {
   if (inputs.length === 1) return {...inputs[0].ticket, id: run.executionId};
   require(!inputs.some(input => input.ticket.readyBranch), 'READY_BRANCH_INVALID: a ready branch must run as one Task');
+  require(!inputs.some(input => input.ticket.overtimeRecovery), 'Saved source recovery must run as one Task');
   const tasks = inputs.map(input => input.ticket);
   return {id: run.executionId, address: run.requirement, title: `${run.requirement}: ${inputs[0].repo.id}`,
     source: 'joppa', requirement: run.requirement, repository: inputs[0].repo.id,
@@ -111,7 +113,8 @@ export function taskInput(config, object, contexts = object.contexts, covers = [
   const repair = repairInput(data);
   const paths = repo.paths || ['.'];
   const recovery = readyBranch || config.discardFailedWorktree === true ? null : latestRecovery(config, object, contractDigest(object), contexts);
-  const overtimeRecovery = readyBranch ? null : overtimeRecoveryInput(config, object, contexts, repo);
+  const overtimeRecovery = readyBranch ? null : interruptedRecoveryInput(config, object, contexts, repo) ||
+    overtimeRecoveryInput(config, object, contexts, repo);
   return {repo, ticket: {id: executionId(object.address), address: object.address, item_id: object.item_id, title: data.title,
     body: contract, paths,
     repository: repo.id, revision: object.current_revision, source: 'joppa',

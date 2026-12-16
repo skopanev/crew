@@ -263,6 +263,20 @@ A child workspace status is a display summary. It does not prove the parent AC p
 `dolber-joppa.sh` passes `--source joppa`; `launcher.mjs` accepts it for compatibility.
 The dispatcher selects one executable Task per lane.
 Use `bun run outcome:recover /path/to/launch.json --dry-run` to inspect one held terminal failure.
+
+For a host restart before publication, use `bun run lane:recover /path/to/launch.json --dry-run`.
+The preview checks the original Task holder, source inode, Git state, journal and stopped writers.
+Apply the exact preview with `bun run lane:recover /path/to/launch.json --apply DIGEST`.
+Stop new Dolber dispatch before applying. Recovery takes the dispatch and native execution locks.
+It preserves a verified source patch and Git ref before releasing the original claim.
+It keeps the Task stage and counters. It archives the checkout and old worker lock without deleting them.
+The old device receipt stays unchanged after a host restart.
+Start new dispatch only with this recovery-capable Crew version.
+The next matching Task claim restores the patch through the existing source restore mechanism.
+A changed Task or acceptance context refuses automatic restore. The patch and archive remain available.
+Recovery retains the original launch as source evidence.
+Do not use this command for a terminal native outcome, publication, handoff or a ready branch.
+
 The command checks the current Task holder, contract, stopped writers and native failure evidence.
 It refuses active runs and uncertain publication or handoff.
 Use `--apply` to retry the normal outcome write after a successful inspection.

@@ -16,6 +16,7 @@ import {validateRepairTask, attachDeliveryRepair, repairCandidate} from './repai
 import {verifyReadyBranch} from './ready-branches.mjs';
 import {PARENT_DETAIL_FIELDS, requireCurrentParent} from './parent-state.mjs';
 import {checkClaimTag, current, contextLive, heldBy, releaseTaskClaims, guardTaskClaims} from './claim-guard.mjs';
+import {adoptInterruptedWork} from './interrupted-work.mjs';
 export {contextLive, heldBy, released, releaseTasks, releaseTaskClaims, guardTaskClaims} from './claim-guard.mjs';
 const require = (condition, message) => { if (!condition) throw Object.assign(new Error(message), {claimValidation:true}); };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -239,5 +240,6 @@ export async function claimTask(run, persist, runId, options = {}) {
   run.claim.ticket = {...run.claim.ticket, bindingNodeLimit: packageBudget(objects.length, 0)};
   persist();
   await guardTaskClaims(run, persist);
+  adoptInterruptedWork(run);
   return run.claim;
 }
