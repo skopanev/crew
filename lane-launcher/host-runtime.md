@@ -40,6 +40,13 @@ The pinned engine exports the async `prepareHostWorkerStartup` from `lane-launch
 The trusted caller supplies the run, its canonical checkout, a control directory and workflow variables.
 The function prepares a native command and can read the tracker snapshot. It starts no Task or model run.
 The caller must save the updated run before execution. The run records its unique `laneTmp` and control paths.
+Startup records scratch ownership before it creates the layout, captures snapshots or writes wrappers.
+The private `host-scratch.json` receipt stays in the existing control directory, outside scratch.
+It records the scratch path, device, inode, execution, engine and creator PID.
+The optional `persist(run)` callback saves the caller's run record at this same point. The native worker supplies this callback.
+An early preparation failure retains this ownership evidence and starts no lane command.
+Service probes must keep their control records and record their final result there.
+Normal retention only discovers configured run records. It does not collect standalone probe directories or unregistered scratch.
 
 Configure these host fields:
 

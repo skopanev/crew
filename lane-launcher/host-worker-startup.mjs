@@ -28,7 +28,7 @@ function executable(value) {
 }
 
 // Prepare only. The caller retains claims, publication and the durable run record.
-export async function prepareHostWorkerStartup(run, {checkout, controlRoot, variables = {}, read, rawRead}) {
+export async function prepareHostWorkerStartup(run, {checkout, controlRoot, variables = {}, read, rawRead, persist}) {
   const host = hostSettings(run.config);
   need(directory(run.engine?.root) === ownRoot && /^[a-f0-9]{40}$/.test(run.engine?.commit ?? ''),
     'use the pinned engine module');
@@ -65,12 +65,27 @@ export async function prepareHostWorkerStartup(run, {checkout, controlRoot, vari
   need(!inside(checkout, scratch) && !inside(scratch, controlRoot), 'control files must stay outside writable scratch');
   need([prefixBinary, verifyBinary, ...binaries.map(([, binary]) => binary)].every(binary =>
     !inside(checkout, binary) && !inside(scratch, binary)), 'launch executables cannot enter writable roots');
+  need(persist === undefined || typeof persist === 'function', 'persist must save the run record');
+  const control = fs.mkdtempSync(path.join(controlRoot, 'host-control-'));
+  fs.chmodSync(control, 0o700);
   const laneTmp = fs.mkdtempSync(path.join(scratch, 'crew-host-run-'));
+  const {dev, ino} = fs.lstatSync(laneTmp);
+  run.laneTmp = laneTmp;
+  const ownerFile = path.join(control, 'host-scratch.json');
+  run.hostStartup = {control, scratch: {path: laneTmp, dev, ino}, ownerFile,
+    agents: binaries.map(([name]) => name), preparedAt: new Date().toISOString()};
+  const fd = fs.openSync(ownerFile, 'wx', 0o600);
+  try {
+    fs.writeFileSync(fd, JSON.stringify({schema: 1, executionId: run.executionId, engine: run.engine,
+      checkout, pid: process.pid, ...run.hostStartup}));
+    fs.fsyncSync(fd);
+  } finally { fs.closeSync(fd); }
+  const parent = fs.openSync(control, 'r');
+  try { fs.fsyncSync(parent); } finally { fs.closeSync(parent); }
+  await persist?.(run);
   fs.chmodSync(laneTmp, 0o700);
   const layout = hostLayout(laneTmp);
   layout.cwd = checkout;
-  const control = fs.mkdtempSync(path.join(controlRoot, 'host-control-'));
-  fs.chmodSync(control, 0o700);
   layout.runs = path.join(control, 'runs');
   fs.mkdirSync(layout.runs, {mode: 0o700});
   const snapshot = await captureHostSnapshots(run, {control, read, rawRead});
@@ -120,10 +135,7 @@ export async function prepareHostWorkerStartup(run, {checkout, controlRoot, vari
   const command = hostCommand(run.config, layout, workflow.file, vars);
   // Medulla resolves bare harness names through its parent path.
   Object.assign(command.env, {PATH: vars.HOST_AGENT_PATH, LANE_RUNTIME: 'host', LANE_PATH: basePath, LANE_TMP: laneTmp});
-  run.laneTmp = laneTmp;
   if (snapshot) run.hostSnapshot = snapshot;
-  const {dev, ino} = fs.statSync(laneTmp);
-  run.hostStartup = {control, bin, scratch: {path: laneTmp, dev, ino},
-    agents: binaries.map(([name]) => name), preparedAt: new Date().toISOString()};
+  run.hostStartup.bin = bin;
   return {command, variables: vars, layout, control, productionReady: false};
 }

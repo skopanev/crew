@@ -4,7 +4,7 @@ import {prepareHostWorkerStartup} from './host-worker-startup.mjs';
 import {prepareHostCheckout} from './host-checkout.mjs';
 import {main as syncSources} from './safe-sync.mjs';
 import {nativeLaneVariables} from './native-variables.mjs';
-import {quote} from './runtime.mjs';
+import {quote, save} from './runtime.mjs';
 import {connect} from '../lane/bridge/cbm-connect.mjs';
 import {checkSecretRoots} from './native-secret-files.mjs';
 
@@ -48,7 +48,8 @@ export async function prepareNativeLane(run, directory, {claimFile, reuseHead, o
   const checkoutProof = await prepareHostCheckout(run, directory, {reuseHead, ownedCheckout});
   const repository = run.repository;
   const variables = nativeLaneVariables(run, repository, {claimFile, hooksFile, connector, unavailable, trustedSecrets});
-  const prepared = await prepareHostWorkerStartup(run, {checkout: variables.LANE_WORKTREE, controlRoot: directory, variables});
+  const prepared = await prepareHostWorkerStartup(run, {checkout: variables.LANE_WORKTREE, controlRoot: directory, variables,
+    persist: () => save(path.join(directory, 'launch.json'), run)});
   const command = prepared.command;
   checkSecretRoots(trustedSecrets, [prepared.layout.root, prepared.layout.cwd, prepared.layout.runs,
     run.engine.root, run.workflow.root]);
