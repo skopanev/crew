@@ -18,14 +18,20 @@ export async function inspectRemovedClaim(configFile, receiptFile, removalLog, r
   need(path.basename(receiptFile) === 'claim.json' && path.basename(target) === 'artifacts' &&
     path.dirname(path.dirname(target)) === path.join(root, '.config-snapshots'), 'claim is not an original selection snapshot');
   need(receipt.server === config.url && receipt.arguments.workspace === config.workspace, 'claim service or workspace differs');
-  const expected = new Set(Object.keys(claimed(receipt)));
+  const claims = claimed(receipt), expected = new Set(Object.keys(claims));
+  const markers = [...new Set(Object.values(claims).map(([owner]) => owner))];
+  need(markers.length === 1 && markers[0].endsWith(':' + id), 'original claim marker differs from its snapshot run');
   const boot = Date.now() - os.uptime() * 1000;
   need(fs.statSync(receiptFile).mtimeMs < boot - 5000, 'claim receipt does not predate this host boot');
   const native = path.join(root, id);
   need(!fs.existsSync(native), 'native run still exists; use flow:recover with its launch');
   removalRoot = fs.realpathSync(removalRoot);
   need(fs.statSync(removalLog).size <= 32 * 1024 * 1024, 'removal log exceeds inspection limit');
-  const log = plain(fs.realpathSync(removalLog)), rows = log.toString().trim().split('\n').filter(Boolean).map(JSON.parse);
+  const log = plain(fs.realpathSync(removalLog)), rows = [];
+  for (const line of log.toString().split('\n').filter(Boolean)) {
+    try { const row = JSON.parse(line); if (row && typeof row === 'object' && !Array.isArray(row)) rows.push(row); }
+    catch { need(!line.includes(id), 'a malformed removal entry names this execution'); }
+  }
   const removed = rows.findLast(row => row.result === 'removed' && typeof row.path === 'string' &&
     path.resolve(removalRoot, row.path) === native && Date.parse(row.time) > boot);
   need(removed, 'no post-boot operator removal record covers this native run');
