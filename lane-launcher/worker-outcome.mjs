@@ -12,6 +12,7 @@ import {checkoutPath, laneGit, writerGone} from './retained-checkout.mjs';
 import {safeJoppaError} from './joppa-errors.mjs';
 import {deferredOutcome} from './deferred-outcome.mjs';
 import {OVERTIME_CONTEXT_CHANGED} from './overtime-policy.mjs';
+import {removeHostProfiles} from './host-cleanup.mjs';
 
 export function cleanupWorkerResources({run, result, child, secrets, folders, announce}) {
   if (child && run.config.laneRuntime !== 'host') {
@@ -25,6 +26,13 @@ export function cleanupWorkerResources({run, result, child, secrets, folders, an
   if (child && run.config.laneRuntime === 'host' && !writerGone(run, checkout)) {
     result.cleanupError = 'HOST_CLEANUP_UNCONFIRMED: native writers need inspection';
     announce('[lane] ' + result.cleanupError);
+  }
+  if (child && run.config.laneRuntime === 'host' && !result.cleanupError) {
+    try { removeHostProfiles(run); }
+    catch (error) {
+      result.cleanupError = error.message;
+      announce('[lane] HOST_PROFILE_CLEANUP_FAILED: ' + error.message);
+    }
   }
   try {
     if (fs.existsSync(path.join(checkout, '.git')) && fs.lstatSync(path.join(checkout, '.git')).isDirectory() && writerGone(run, checkout)) {

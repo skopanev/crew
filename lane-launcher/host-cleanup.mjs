@@ -29,8 +29,7 @@ export function hostWriterGone(run) {
     return true;
   } catch { return false; }
 }
-export function removeHostScratch(run) {
-  if (run.config?.laneRuntime !== 'host') return;
+function verifiedScratch(run) {
   const scratch = run.hostStartup?.scratch;
   if (!scratch || !fs.existsSync(scratch.path)) return;
   if (!hostWriterGone(run) || scratch.path !== run.laneTmp || fs.realpathSync(scratch.path) !== scratch.path ||
@@ -38,5 +37,24 @@ export function removeHostScratch(run) {
   const current = fs.lstatSync(scratch.path);
   if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== scratch.dev || current.ino !== scratch.ino ||
     current.uid !== process.getuid()) throw new Error('HOST_SCRATCH: directory identity changed');
-  fs.rmSync(scratch.path, {recursive: true});
+  return scratch.path;
+}
+export function removeHostProfiles(run) {
+  if (run.config?.laneRuntime !== 'host') return;
+  const root = verifiedScratch(run);
+  if (!root) return;
+  for (const name of ['codex-home', 'claude-home', 'agy-home']) {
+    const file = path.join(root, name);
+    if (!fs.existsSync(file)) continue;
+    const stat = fs.lstatSync(file);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid())
+      throw new Error('HOST_PROFILE: directory identity is unconfirmed');
+    fs.rmSync(file, {recursive: true});
+  }
+  run.hostStartup.profilesRemovedAt = new Date().toISOString();
+}
+export function removeHostScratch(run) {
+  if (run.config?.laneRuntime !== 'host') return;
+  const root = verifiedScratch(run);
+  if (root) fs.rmSync(root, {recursive: true});
 }

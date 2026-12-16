@@ -113,7 +113,7 @@ export async function prepareHostWorkerStartup(run, {checkout, controlRoot, vari
   delete vars.HOST_CHECKOUT_PREPARED;
   const command = hostCommand(run.config, layout, workflow.file, vars);
   // Medulla resolves bare harness names through its parent path.
-  command.env.PATH = vars.HOST_AGENT_PATH;
+  Object.assign(command.env, {PATH: vars.HOST_AGENT_PATH, LANE_RUNTIME: 'host', LANE_PATH: basePath, LANE_TMP: laneTmp});
   run.laneTmp = laneTmp;
   if (snapshot) run.hostSnapshot = snapshot;
   const {dev, ino} = fs.statSync(laneTmp);

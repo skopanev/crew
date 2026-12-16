@@ -55,6 +55,7 @@ The control directory must stay outside the writable checkout and scratch root.
 
 The Medulla parent uses `HOST_AGENT_PATH` to resolve bare agent commands through the trusted wrappers.
 Medulla rejects `env.PATH` in a node. Do not set it there.
+The parent environment also carries `LANE_RUNTIME`, `LANE_PATH` and `LANE_TMP`.
 They can select `HOST_CODEX_HOME`, `HOST_CLAUDE_HOME` and `HOST_AGY_HOME` for their own profiles.
 Set `PATH="$LANE_PATH"` inside each trusted shell, pre and post command before it runs tools.
 The private sandbox receives the clean real path through `LANE_PATH`.
@@ -113,6 +114,8 @@ Native cleanup requires the original process group to stop and every supervisor 
 It also requires successful checkout verification for every wrapped call.
 A missing or incomplete receipt keeps the claim and checkout held. Native cleanup does not query Docker.
 Retention removes scratch only after it verifies the saved directory owner, device and inode.
+Worker cleanup removes run profiles after it confirms stopped writers and successful checkout verification.
+Profiles do not enter retained artifacts. A missing stop proof keeps them private for inspection.
 
 Native CBM access inside the sandbox and file-based model profiles require separate verification.
 These preparation changes do not authorize a live start, change production pins or remove an operator pause.
