@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {hostSettings, hostLayout, hostCommand} from './host-runtime.mjs';
 import {workflowDigest, workflowTreeDigest} from './workflow-config.mjs';
+import {captureHostSnapshots} from './host-snapshot.mjs';
 
 const need = (ok, text) => { if (!ok) throw new Error('HOST_STARTUP: ' + text); };
 const inside = (parent, child) => child === parent || child.startsWith(parent + path.sep);
@@ -26,7 +27,7 @@ function executable(value) {
 }
 
 // Prepare only. The caller retains claims, publication and the durable run record.
-export function prepareHostWorkerStartup(run, {checkout, controlRoot, variables = {}}) {
+export async function prepareHostWorkerStartup(run, {checkout, controlRoot, variables = {}, read}) {
   const host = hostSettings(run.config);
   need(directory(run.engine?.root) === ownRoot && /^[a-f0-9]{40}$/.test(run.engine?.commit ?? ''),
     'use the pinned engine module');
@@ -46,6 +47,10 @@ export function prepareHostWorkerStartup(run, {checkout, controlRoot, variables 
   need(Array.isArray(prefix) && prefix.length > 0 && prefix.every(value => typeof value === 'string' &&
     !/[\0\r\n]/.test(value)), 'host.agentPrefix must be a nonempty argument array');
   const prefixBinary = executable(prefix[0]);
+  need(Array.isArray(host.verifyCommand) && host.verifyCommand.length > 0 &&
+    host.verifyCommand.every(value => typeof value === 'string' && !/[\0\r\n]/.test(value)),
+  'host.verifyCommand must name the trusted checkout check');
+  const verifyBinary = executable(host.verifyCommand[0]);
   const basePath = host.path;
   need(typeof basePath === 'string' && basePath.split(path.delimiter).every(value => value && path.isAbsolute(value)) &&
     !/[\0\r\n]/.test(basePath), 'host.path must contain absolute search directories');
@@ -55,7 +60,7 @@ export function prepareHostWorkerStartup(run, {checkout, controlRoot, variables 
   const binaries = agents.map(([name, value]) => [name, executable(value)]);
   const scratch = directory(fs.realpathSync(host.checkRoot ?? os.tmpdir()));
   need(!inside(checkout, scratch) && !inside(scratch, controlRoot), 'control files must stay outside writable scratch');
-  need([prefixBinary, ...binaries.map(([, binary]) => binary)].every(binary =>
+  need([prefixBinary, verifyBinary, ...binaries.map(([, binary]) => binary)].every(binary =>
     !inside(checkout, binary) && !inside(scratch, binary)), 'launch executables cannot enter writable roots');
   const laneTmp = fs.mkdtempSync(path.join(scratch, 'crew-host-run-'));
   fs.chmodSync(laneTmp, 0o700);
@@ -65,30 +70,32 @@ export function prepareHostWorkerStartup(run, {checkout, controlRoot, variables 
   fs.chmodSync(control, 0o700);
   layout.runs = path.join(control, 'runs');
   fs.mkdirSync(layout.runs, {mode: 0o700});
+  const snapshot = await captureHostSnapshots(run, {control, read});
   const bin = path.join(control, 'bin');
   fs.mkdirSync(bin, {mode: 0o700});
   const values = {checkout, laneTmp, engine: run.engine.root, workflow: workflow.root};
+  const expand = value => value.replace(/\{([A-Za-z]+)\}/g, (_, key) => {
+    need(Object.hasOwn(values, key), 'unknown command prefix variable');
+    return values[key];
+  });
   const createWrapper = (name, binary) => {
-    const receipt = path.join(control, name + '-guard-XXXXXXXX');
-    const args = prefix.slice(1).map(value => value === '{receipt}' ? '"$receipt"' :
-      quote(value.replace(/\{([A-Za-z]+)\}/g, (_, key) => {
-        need(Object.hasOwn(values, key), 'unknown agent prefix variable');
-        return values[key];
-      })));
+    const args = prefix.slice(1).map(value => value === '{receipt}' ? value : expand(value));
     const wrapperEnv = {LANE_PATH: basePath, TOOLING_ROOT: run.engine.root, WORKFLOW_ROOT: workflow.root,
       SOURCE_ROOT: sourceRoot, CODEX_HOME: layout.codex, CLAUDE_CONFIG_DIR: layout.claude,
       AGY_PROFILE_HOME: layout.agy, SANDBOX_PASS_ENV: 'CODEX_HOME CLAUDE_CONFIG_DIR AGY_PROFILE_HOME'};
+    if (snapshot) wrapperEnv.JOPPA_SNAPSHOT_ROOT = snapshot.root;
     if (name === 'claude') wrapperEnv.CREW_CLAUDE_BIN = binary;
-    const body = '#!/bin/bash\nset -eu\n' + Object.entries(wrapperEnv)
-      .map(([key, value]) => 'export ' + key + '=' + quote(value) + '\n').join('') +
-      (binary ? '' : '[ "$#" -gt 0 ] || exit 2\ncase "$1" in /*) ;; *) exit 2 ;; esac\n') +
-      'receipt=$(/usr/bin/mktemp ' + quote(receipt) + ')\nexec ' +
-      [quote(prefixBinary), ...args, ...(binary ? [quote(binary)] : [])].join(' ') + ' "$@"\n';
+    const descriptor = path.join(control, name + '.json');
+    fs.writeFileSync(descriptor, JSON.stringify({name, binary, env: wrapperEnv, prefix: [prefixBinary, ...args],
+      verify: [verifyBinary, ...host.verifyCommand.slice(1).map(expand)], runs: layout.runs}), {flag: 'wx', mode: 0o600});
+    const body = '#!/bin/bash\nset -eu\nexec ' +
+      [fs.realpathSync(process.execPath), path.join(ownRoot, 'lane-launcher/host-exec.mjs'), descriptor].map(quote).join(' ') + ' "$@"\n';
     fs.writeFileSync(path.join(bin, name), body, {flag: 'wx', mode: 0o700});
   };
   for (const [name, binary] of binaries) createWrapper(name, binary);
   createWrapper('crew-host-exec', null);
   const vars = {...variables, LANE_RUNTIME: 'host', LANE_TMP: laneTmp, LANE_PATH: basePath,
+    ...(snapshot ? {HOST_JOPPA_SNAPSHOT_DIR: snapshot.root} : {}),
     HOST_UNTRUSTED_COMMAND: path.join(bin, 'crew-host-exec'),
     HOST_CANDIDATE_PREFIX: JSON.stringify([path.join(bin, 'crew-host-exec')]),
     HOST_AGENT_PATH: bin + path.delimiter + basePath, HOST_CODEX_HOME: layout.codex,
@@ -97,6 +104,7 @@ export function prepareHostWorkerStartup(run, {checkout, controlRoot, variables 
   // Shell steps keep the clean path. Only agent nodes must select HOST_AGENT_PATH.
   command.env.PATH = basePath;
   run.laneTmp = laneTmp;
+  if (snapshot) run.hostSnapshot = snapshot;
   run.hostStartup = {control, bin, agents: binaries.map(([name]) => name), preparedAt: new Date().toISOString()};
   return {command, variables: vars, layout, control, productionReady: false};
 }

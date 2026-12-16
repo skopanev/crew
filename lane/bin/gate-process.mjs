@@ -49,6 +49,7 @@ export async function execute(argv, log, seconds, {structured = false, sample = 
   const cap = Number(process.env.GATE_DEADLINE_MS || Infinity), start = Date.now();
   if (!(cap > start)) throw Object.assign(new Error('Gate budget exhausted'), {code: 124});
   const env = {...process.env};
+  const host = env.LANE_RUNTIME === 'host';
   delete env.CREW_GATE_RESOURCE_FILE;
   if (resourceFile) env.CREW_GATE_RESOURCE_FILE = resourceFile;
   if (structured) env.GIT_LITERAL_PATHSPECS = '1';
@@ -56,15 +57,22 @@ export async function execute(argv, log, seconds, {structured = false, sample = 
   let errorFd, timer, abort;
   try {
     if (structured) errorFd = fs.openSync(log + '.stderr', 'wx+', 0o600);
-    const child = spawn(argv[0], argv.slice(1), {detached: true, stdio: ['inherit', fd, errorFd ?? fd],
+    const child = spawn(argv[0], argv.slice(1), {detached: !host, stdio: ['inherit', fd, errorFd ?? fd],
       env});
     const pid = child.pid;
+    let childExited = false;
     const exited = new Promise((resolve, reject) => {
       child.once('error', reject);
-      child.once('exit', (code, name) => resolve(code ?? -constants.signals[name]));
+      child.once('exit', (code, name) => { childExited = true; resolve(code ?? -constants.signals[name]); });
     });
     let stopping, timedOut = false;
-    abort = () => { stopping ??= stopGroup(pid); };
+    const stopHost = async () => {
+      if (!childExited) child.kill('SIGTERM');
+      const deadline = performance.now() + 10000;
+      while (!childExited && performance.now() < deadline) await delay(50);
+      return childExited;
+    };
+    abort = () => { stopping ??= host ? stopHost() : stopGroup(pid); };
     signal?.addEventListener('abort', abort, {once: true});
     const deadline = performance.now() + seconds * 1000;
     let resource, invalid = false;
@@ -87,7 +95,7 @@ export async function execute(argv, log, seconds, {structured = false, sample = 
     clearTimeout(timer);
     if (Number.isFinite(cap) && !invalid && remainingTime() <= 0) timedOut = true;
     if (resourceFile && (!resource || resource.reused && status !== 0)) invalid = true;
-    if (Number.isFinite(cap) && send(pid, 0)) invalid = true;
+    if (Number.isFinite(cap) && (host ? !childExited : send(pid, 0))) invalid = true;
     if (sample || invalid || timedOut) abort();
     const stopped = stopping ? await stopping : null;
     if (signal?.aborted) {

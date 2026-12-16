@@ -1,7 +1,9 @@
 import {sameContract, sameContext, api} from './joppa-common.mjs';
 import {nodeAssignee, excludedNodeTag} from './joppa-nodes.mjs';
 import {dependencyCheck, remoteDependencyBlocker} from './dependencies.mjs';
-const require = (condition, message) => { if (!condition) throw new Error(message); };
+const require = (condition, message) => {
+  if (!condition) throw Object.assign(new Error(message), {code: 'STALE_CLAIM_CONTEXT'});
+};
 const text = value => typeof value === 'string' && Boolean(value.trim());
 const live = object => !nodeAssignee(object);
 
@@ -59,6 +61,7 @@ export async function requireCurrentClaim(claim, read) {
 
 export async function requireHostCurrent(run, read) {
   if (run.config.laneRuntime !== 'host') return;
+  if (run.hostSnapshot) (await import('./host-snapshot.mjs')).verifyHostSnapshot(run);
   const claim = {...run.claim, excluded_tags: run.config.joppa.excludeTags ?? []};
   const reader = read ?? ((tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}));
   const cache = new Map();

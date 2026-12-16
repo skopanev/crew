@@ -36,7 +36,7 @@ No production pin, existing workflow, frozen packet or Tester protocol changes i
 
 ## Worker startup preparation
 
-The pinned engine exports `prepareHostWorkerStartup` from `lane-launcher/host-worker-startup.mjs`.
+The pinned engine exports the async `prepareHostWorkerStartup` from `lane-launcher/host-worker-startup.mjs`.
 The trusted caller supplies the run, its canonical checkout, a control directory and workflow variables.
 The function prepares a native command. It does not claim a Task or start a process.
 The caller must save the updated run before execution. The run records its unique `laneTmp` and control paths.
@@ -49,7 +49,8 @@ Configure these host fields:
 
 Prefix arguments can use `{checkout}`, `{laneTmp}`, `{engine}`, `{workflow}` and `{receipt}`.
 The first prefix item must name an absolute executable. The function appends the resolved agent executable and its original arguments.
-Executable wrappers use `exec`. They preserve standard input, output and argument boundaries.
+Executable wrappers preserve standard input, output and argument boundaries. They create no new process group.
+Set `host.verifyCommand` to the trusted checkout check. It runs after every agent or candidate command.
 The control directory must stay outside the writable checkout and scratch root.
 
 Agent nodes must select `HOST_AGENT_PATH` as their `env.PATH`.
@@ -75,3 +76,10 @@ The host claim includes Test contract digests. Test changes must also prevent co
 The CLI publication check uses the same read-only algorithm.
 The host Tester adapter must call this check before the first capture and first admission.
 It must replay an existing durable admission receipt without repeating that admission.
+
+Set `host.snapshotModule` to a relative module in the pinned workflow.
+The module exports `captureHostSnapshot({run, read, root, promptRules})`.
+It uses the supplied read callback and writes the existing workflow snapshot formats.
+Startup checks the live claim before and after capture. It records file hashes with the claim in a trusted manifest.
+The snapshot enters the workflow as `HOST_JOPPA_SNAPSHOT_DIR` and the private sandbox as `JOPPA_SNAPSHOT_ROOT`.
+Snapshot file changes prevent the next host freshness check. No tracker credential enters the candidate sandbox.

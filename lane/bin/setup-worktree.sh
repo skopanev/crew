@@ -6,7 +6,10 @@ candidate_setup() {
     "$@"
   fi
 }
-if [ -f scripts/install-git-hooks.sh ]; then
+if [ "${LANE_RUNTIME:-}" = host ]; then
+  # The host gate plan runs hook checks in the sandbox. Trusted Git loads no candidate hooks.
+  :
+elif [ -f scripts/install-git-hooks.sh ]; then
   candidate_setup /bin/bash scripts/install-git-hooks.sh
 elif [ -d .githooks ]; then
   for hook in .githooks/*; do

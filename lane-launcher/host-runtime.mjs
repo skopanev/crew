@@ -11,7 +11,8 @@ export function hostSettings(config) {
   need(laneRuntime(config) === 'host', 'the preparation check requires laneRuntime: host');
   const host = config.host;
   need(host && typeof host === 'object' && !Array.isArray(host), 'host settings are required');
-  need(Object.keys(host).every(key => ['medulla', 'nofile', 'checkRoot', 'timeoutSeconds', 'agents', 'agentPrefix', 'path'].includes(key)),
+  need(Object.keys(host).every(key => ['medulla', 'nofile', 'checkRoot', 'timeoutSeconds', 'agents', 'agentPrefix', 'path',
+    'verifyCommand', 'snapshotModule'].includes(key)),
     'host has an unsupported setting');
   need(typeof host.medulla === 'string' && path.isAbsolute(host.medulla) && !/[\0\r\n]/.test(host.medulla),
     'host.medulla must name the installed executable by its absolute path');
@@ -54,6 +55,8 @@ export function hostEnvironment(layout, inherited = process.env) {
   return {...env, HOME: layout.home, TMPDIR: layout.tmp, TMP: layout.tmp, TEMP: layout.tmp,
     CODEX_HOME: layout.codex, CLAUDE_CONFIG_DIR: layout.claude, AGY_PROFILE_HOME: layout.agy,
     XDG_CONFIG_HOME: path.join(layout.home, '.config'), XDG_CACHE_HOME: path.join(layout.home, '.cache'),
+    GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: '/dev/null',
+    GIT_CONFIG_KEY_1: 'core.fsmonitor', GIT_CONFIG_VALUE_1: 'false',
     PYTHONDONTWRITEBYTECODE: '1'};
 }
 export function hostCommand(config, layout, workflow, vars) {
