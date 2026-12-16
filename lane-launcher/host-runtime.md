@@ -128,6 +128,24 @@ Native cleanup requires the original process group to stop and every supervisor 
 It also requires successful checkout verification for every wrapped call.
 A missing or incomplete receipt keeps the claim and checkout held. Native cleanup does not query Docker.
 Retention removes scratch only after it verifies the saved directory owner, device and inode.
+
+Optional `host.scratchCleanup` removes configured rebuildable directories before normal retention:
+
+```json
+{"host": {"scratchCleanup": ["build-cache", "test-mirror", "build-output", "companion-cache"]}}
+```
+
+These names are synthetic examples. The operator must declare only data that the workflow can rebuild.
+Each name selects one direct child directory of this run's scratch root. Paths and patterns are refused.
+An absent or empty list keeps the existing behavior. The engine supplies no project defaults.
+The operator must confirm that the receiving service and other runs do not use these directories after handoff.
+
+The worker requires a saved successful handoff, a confirmed release, stopped writers and a confirmed removed checkout.
+It also verifies the scratch directory owner, device and inode. It refuses links and paths that overlap recorded evidence or inputs.
+Failed, pending and retained-checkout runs keep their scratch for recovery. Native resume remains unsupported.
+The worker keeps the scratch root, all unlisted data, run history, artifacts, snapshots and transfer receipts.
+Each cleanup records removed, absent and skipped names in `hostStartup.scratchCleanup` in `launch.json`.
+Cleanup failure does not change the Task result. Normal retention settings remain unchanged.
 Worker cleanup removes run profiles after it confirms stopped writers and successful checkout verification.
 Profiles do not enter retained artifacts. A missing stop proof keeps them private for inspection.
 

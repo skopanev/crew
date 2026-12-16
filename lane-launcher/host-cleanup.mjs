@@ -29,7 +29,7 @@ export function hostWriterGone(run) {
     return true;
   } catch { return false; }
 }
-function verifiedScratch(run) {
+export function verifiedScratch(run) {
   const scratch = run.hostStartup?.scratch;
   if (!scratch || !fs.existsSync(scratch.path)) return;
   if (!hostWriterGone(run) || scratch.path !== run.laneTmp || fs.realpathSync(scratch.path) !== scratch.path ||

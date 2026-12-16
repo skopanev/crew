@@ -29,6 +29,7 @@ import {attachOvertimeMount} from './overtime-recovery.mjs';
 import {requireLaneRuntimeReady} from './host-runtime.mjs';
 import {prepareNativeLane} from './native-lane.mjs';
 import {nativeSecretFiles} from './native-secret-files.mjs';
+import {cleanupTerminalScratch} from './terminal-scratch.mjs';
 
 const stateFile = path.resolve(process.argv[2]);
 const dir = path.dirname(stateFile);
@@ -216,6 +217,7 @@ try {
     run.result.testResults = result.testResults;
     try { save(stateFile, run); } catch (error) { announce(`[lane] TEST_RESULTS summary not saved: ${error.message}`); }
   }
+  cleanupTerminalScratch(run, stateFile, announce);
   try {
     if (await notifyCompletion(run, result, artifacts)) {
       announce('[lane] Notification sent to channel');
