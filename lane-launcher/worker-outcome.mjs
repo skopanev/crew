@@ -125,6 +125,9 @@ export async function recordTaskOutcome({run, stateFile, result, artifacts, anno
     }
   }
   try {
+    if (run.config.laneRuntime === 'host' && result.code === 0 && run.launchPgid &&
+        (result.cleanupError || !writerGone(run, checkoutPath(run))))
+      throw new Error(result.cleanupError || 'Native writers need confirmed supervisor receipts');
     if (result.exitRecovery && (result.cleanupError || !writerGone(run, checkoutPath(run))))
       throw new Error(result.cleanupError || 'Lane writers are still active after exit recovery');
     artifacts ||= fs.existsSync(run.runFolder) ? fs.readdirSync(run.runFolder).sort().reverse()
