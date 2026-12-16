@@ -67,17 +67,19 @@ export function prepareHostWorkerStartup(run, {checkout, controlRoot, variables 
   fs.mkdirSync(bin, {mode: 0o700});
   const values = {checkout, laneTmp, engine: run.engine.root, workflow: workflow.root};
   for (const [name, binary] of binaries) {
-    const receipt = path.join(control, name + '-guard.json');
-    const args = prefix.slice(1).map(value => value.replace(/\{([A-Za-z]+)\}/g, (_, key) => {
-      need(key === 'receipt' || Object.hasOwn(values, key), 'unknown agent prefix variable');
-      return key === 'receipt' ? receipt : values[key];
-    }));
+    const receipt = path.join(control, name + '-guard-XXXXXXXX');
+    const args = prefix.slice(1).map(value => value === '{receipt}' ? '"$receipt"' :
+      quote(value.replace(/\{([A-Za-z]+)\}/g, (_, key) => {
+        need(Object.hasOwn(values, key), 'unknown agent prefix variable');
+        return values[key];
+      })));
     const wrapperEnv = {LANE_PATH: basePath, TOOLING_ROOT: run.engine.root, WORKFLOW_ROOT: workflow.root,
       SOURCE_ROOT: sourceRoot, CODEX_HOME: layout.codex, CLAUDE_CONFIG_DIR: layout.claude,
       AGY_PROFILE_HOME: layout.agy, SANDBOX_PASS_ENV: 'CODEX_HOME CLAUDE_CONFIG_DIR AGY_PROFILE_HOME'};
     const body = '#!/bin/bash\nset -eu\n' + Object.entries(wrapperEnv)
-      .map(([key, value]) => 'export ' + key + '=' + quote(value) + '\n').join('') + 'exec ' +
-      [prefixBinary, ...args, binary].map(quote).join(' ') + ' "$@"\n';
+      .map(([key, value]) => 'export ' + key + '=' + quote(value) + '\n').join('') +
+      'receipt=$(/usr/bin/mktemp ' + quote(receipt) + ')\nexec ' +
+      [quote(prefixBinary), ...args, quote(binary)].join(' ') + ' "$@"\n';
     fs.writeFileSync(path.join(bin, name), body, {flag: 'wx', mode: 0o700});
   }
   const vars = {...variables, LANE_TMP: laneTmp, LANE_PATH: basePath,
