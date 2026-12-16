@@ -13,7 +13,7 @@ export function hostSettings(config) {
   const host = config.host;
   need(host && typeof host === 'object' && !Array.isArray(host), 'host settings are required');
   need(Object.keys(host).every(key => ['medulla', 'nofile', 'checkRoot', 'timeoutSeconds', 'agents', 'agentPrefix', 'path',
-    'verifyCommand', 'snapshotModule', 'brokers', 'cbmConnector', 'trustedSecretFiles'].includes(key)),
+    'verifyCommand', 'snapshotModule', 'brokers', 'cbmConnector', 'trustedSecretFiles', 'agentPrefixes'].includes(key)),
     'host has an unsupported setting');
   need(typeof host.medulla === 'string' && path.isAbsolute(host.medulla) && !/[\0\r\n]/.test(host.medulla),
     'host.medulla must name the installed executable by its absolute path');
@@ -31,12 +31,25 @@ export function hostSettings(config) {
   secretFileMapping(host);
   return {...host, timeoutSeconds: seconds};
 }
-// Host preparation cannot authorize a production claim or an agent launch.
+// Validate the configured native backend before the dispatcher or worker can claim work.
 export function requireLaneRuntimeReady(config) {
   if (laneRuntime(config) === 'docker') return;
-  hostSettings(config);
-  throw Object.assign(new Error('HOST_PREPARE_ONLY: use bun run host:check; production needs verified OS isolation, ' +
-    'Docker API and local MCP denial, process-tree resource control and shutdown'), {code: 'HOST_PREPARE_ONLY'});
+  const host = hostSettings(config);
+  const command = value => Array.isArray(value) && value.length > 0 && value.every(item =>
+    typeof item === 'string' && !/[\0\r\n]/.test(item));
+  need(command(host.agentPrefix) && host.agentPrefix.includes('{receipt}'), 'agentPrefix requires a supervisor receipt');
+  need(command(host.verifyCommand), 'verifyCommand is required');
+  need(typeof host.path === 'string' && host.path.split(path.delimiter).every(item => item && path.isAbsolute(item)),
+    'host.path requires absolute search directories');
+  const agents = Object.keys(host.agents ?? {});
+  need(agents.length > 0 && agents.every(name => ['codex', 'claude', 'opencode', 'agy'].includes(name)),
+    'configure the required agent executables');
+  const overrides = host.agentPrefixes ?? {};
+  need(overrides && typeof overrides === 'object' && !Array.isArray(overrides) &&
+    Object.entries(overrides).every(([name, value]) => agents.includes(name) && command(value) && value.includes('{receipt}')),
+  'agentPrefixes must map configured agents to supervised commands');
+  need(typeof host.snapshotModule === 'string' && host.snapshotModule && !path.isAbsolute(host.snapshotModule) &&
+    !host.snapshotModule.split(/[\\/]/).includes('..'), 'configure a relative tracker snapshot producer');
 }
 export function hostLayout(root) {
   root = fs.realpathSync(root);

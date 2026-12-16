@@ -44,6 +44,7 @@ process.once('exit', () => fs.rmdirSync(lock));
 let run = read(stateFile);
 requireLaneRuntimeReady(run.config);
 const host = run.config.laneRuntime === 'host';
+if (host && (run.resume || run.finalizeOnly)) throw new Error('HOST_RUNTIME: native resume is unsupported; no Task was claimed');
 if (run.worker || run.claimRequest || run.result) {
   console.error('Joppa run already started. Inspect its claim and publication before retrying.');
   process.exit(2);

@@ -82,7 +82,12 @@ export async function prepareHostWorkerStartup(run, {checkout, controlRoot, vari
     return values[key];
   });
   const createWrapper = (name, binary) => {
-    const args = prefix.slice(1).map(value => value === '{receipt}' ? value : expand(value));
+    const selected = host.agentPrefixes?.[name] ?? prefix;
+    need(Array.isArray(selected) && selected.length > 0 && selected.every(value => typeof value === 'string' &&
+      !/[\0\r\n]/.test(value)), 'each agent prefix must be a command argument array');
+    const selectedBinary = executable(staticPath(selected[0]));
+    need(!inside(checkout, selectedBinary) && !inside(scratch, selectedBinary), 'agent prefix executable enters writable roots');
+    const args = selected.slice(1).map(value => value === '{receipt}' ? value : expand(value));
     const wrapperEnv = {LANE_PATH: basePath, TOOLING_ROOT: run.engine.root, WORKFLOW_ROOT: workflow.root,
       SOURCE_ROOT: sourceRoot, CODEX_HOME: layout.codex, CLAUDE_CONFIG_DIR: layout.claude,
       AGY_PROFILE_HOME: layout.agy, SANDBOX_PASS_ENV: 'CODEX_HOME CLAUDE_CONFIG_DIR AGY_PROFILE_HOME'};
@@ -92,7 +97,7 @@ export async function prepareHostWorkerStartup(run, {checkout, controlRoot, vari
     const descriptor = path.join(control, name + '.json');
     const broker = binary && host.brokers?.[name];
     fs.writeFileSync(descriptor, JSON.stringify({name, binary: broker ? null : binary, allowedBinary: broker ? binary : null,
-      env: wrapperEnv, prefix: [prefixBinary, ...args],
+      env: wrapperEnv, prefix: [selectedBinary, ...args],
       verify: [verifyBinary, ...host.verifyCommand.slice(1).map(expand)], runs: layout.runs}), {flag: 'wx', mode: 0o600});
     const launch = [fs.realpathSync(process.execPath), path.join(ownRoot, 'lane-launcher/host-exec.mjs'), descriptor];
     const body = brokerWrapper(broker, {binary, prefix: launch, checkout, scratch, brokerHome: fs.realpathSync(os.homedir()),

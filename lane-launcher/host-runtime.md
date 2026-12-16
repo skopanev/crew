@@ -1,4 +1,4 @@
-# Host preparation
+# Native lane runtime
 
 Run `bun run host:check CONFIG.json` from Crew. Use a synthetic configuration:
 
@@ -27,12 +27,12 @@ The scratch directory keeps the journal, log and receipt for review. The command
 
 `HOST_PREPARED` proves this shell check only. It never means production readiness or filesystem isolation.
 No CPU, memory, process, Docker API or local MCP access boundary is claimed.
-Normal Dolber refuses `laneRuntime: host` before credential reads or claims until these boundaries are implemented and verified.
+Normal Dolber validates the configured native backend before it claims work.
 Omitting `laneRuntime`, or setting it to `docker`, preserves existing behavior.
 `dockerEngine` still selects Docker-in-Docker. Its meaning does not change.
 Host configuration rejects Docker resource settings, private directory mounts and Docker mount lists instead of ignoring them.
 
-No production pin, existing workflow, frozen packet or Tester protocol changes in this preparation contract.
+The operator selects the workflow, resource guard and access boundary in configuration.
 
 ## Worker startup preparation
 
@@ -46,6 +46,11 @@ Configure these host fields:
 1. `agents`: executable paths for the required `codex`, `claude`, `opencode` or `agy` commands.
 2. `agentPrefix`: an argument array for the private supervisor and sandbox command.
 3. `path`: the real executable search path, without generated wrappers.
+
+Optional `agentPrefixes` maps an agent name to a different prefix argument array.
+Only configured agent names can have overrides. Every prefix requires a supervisor receipt placeholder.
+Other agents and candidate commands keep the default `agentPrefix`.
+The prefix determines that agent's filesystem and network boundary. A resource guard alone does not provide filesystem isolation.
 
 Prefix arguments can use `{checkout}`, `{laneTmp}`, `{engine}`, `{workflow}` and `{receipt}`.
 The first prefix item must name an absolute executable. The function appends the resolved agent executable and its original arguments.
@@ -63,7 +68,7 @@ The prefix must enforce the configured OS boundary and process supervision.
 
 Joppa OAuth stays with the trusted parent. Startup preparation passes no service credential.
 Model authentication still requires a separate, process-scoped broker contract.
-The normal dispatcher remains blocked for host execution. A prepared command does not prove production readiness.
+A prepared command does not prove a completed Task. Existing gates and outcome checks still apply.
 
 Candidate commands use `HOST_CANDIDATE_PREFIX`, a JSON argument array.
 Startup sets it to the generated `crew-host-exec` command in the trusted control directory.
@@ -89,7 +94,7 @@ Snapshot file changes prevent the next host freshness check. No tracker credenti
 ## Native backend and broker
 
 The existing worker selects the native backend in `lane-launcher/native-lane.mjs`.
-It keeps the existing claim and outcome controller. The host readiness guard still blocks ordinary host runs.
+It keeps the existing claim and outcome controller. Host runs use the configured prefixes and checkout verification.
 The backend creates the host CBM connector, checks sources and prepares a fresh clone without a checkout.
 Set `host.cbmConnector` only to reuse an existing scoped native connector.
 Host startup refuses cross-runtime resume. Docker mount paths never become native filesystem aliases.
@@ -127,4 +132,4 @@ Worker cleanup removes run profiles after it confirms stopped writers and succes
 Profiles do not enter retained artifacts. A missing stop proof keeps them private for inspection.
 
 Native CBM access inside the sandbox and file-based model profiles require separate verification.
-These preparation changes do not authorize a live start, change production pins or remove an operator pause.
+The operator controls live starts, production pins and dispatcher holds.
