@@ -56,7 +56,7 @@ export function activeCount(config, containers) {
 }
 
 function snapshots(config) {
-  if (!config.launchLanes) return [];
+  if (!config.launchLanes || config.laneRuntime === 'host') return [];
   // Read labels individually: Docker's comma-joined .Labels corrupts paths
   // containing commas. JSON quoting also preserves spaces and escapes.
   const format = '{"workflow":{{json (.Label "medulla.workflow")}},"runFolder":{{json (.Label "medulla.runs_under")}}}';

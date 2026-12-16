@@ -31,7 +31,7 @@ export async function prepareNativeLane(run, directory, {claimFile, reuseHead, o
   need(!run.resume && !run.finalizeOnly, 'native resume needs its own confirmed native run');
   signal?.throwIfAborted();
   let connector = config.host.cbmConnector ?? '';
-  if (!connector) {
+  if (!connector && config.cbmRequired !== false) {
     const bridge = fs.mkdtempSync(path.join(directory, 'host-cbm-'));
     fs.chmodSync(bridge, 0o700);
     try { connector = connect([config.cbmMcpCommand, config.sourceRoot, config.cbmCacheDir,
