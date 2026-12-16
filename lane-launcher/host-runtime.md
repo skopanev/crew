@@ -30,7 +30,7 @@ No CPU, memory, process, Docker API or local MCP access boundary is claimed.
 Normal Dolber refuses `laneRuntime: host` before credential reads or claims until these boundaries are implemented and verified.
 Omitting `laneRuntime`, or setting it to `docker`, preserves existing behavior.
 `dockerEngine` still selects Docker-in-Docker. Its meaning does not change.
-Host configuration rejects Docker resource settings and private directory mounts instead of ignoring them.
+Host configuration rejects Docker resource settings, private directory mounts and Docker mount lists instead of ignoring them.
 
 No production pin, existing workflow, frozen packet or Tester protocol changes in this preparation contract.
 
@@ -53,9 +53,10 @@ Executable wrappers preserve standard input, output and argument boundaries. The
 Set `host.verifyCommand` to the trusted checkout check. It runs after every agent or candidate command.
 The control directory must stay outside the writable checkout and scratch root.
 
-Agent nodes must select `HOST_AGENT_PATH` as their `env.PATH`.
+The Medulla parent uses `HOST_AGENT_PATH` to resolve bare agent commands through the trusted wrappers.
+Medulla rejects `env.PATH` in a node. Do not set it there.
 They can select `HOST_CODEX_HOME`, `HOST_CLAUDE_HOME` and `HOST_AGY_HOME` for their own profiles.
-Shell nodes keep `LANE_PATH`. They do not select the agent wrappers.
+Set `PATH="$LANE_PATH"` inside each trusted shell, pre and post command before it runs tools.
 The private sandbox receives the clean real path through `LANE_PATH`.
 The prefix must enforce the configured OS boundary and process supervision.
 
@@ -96,17 +97,20 @@ The parent writes `HOST_CHECKOUT_PREPARED` directly into the process environment
 User variables cannot replace this proof. The workflow verifies it with `bun run host:checkout` before it uses the clone.
 The proof fixes the execution, directory identities, initial HEAD, origin and Git configuration.
 
-An optional `host.brokers` map selects a dedicated broker account for each agent.
-Each entry has `launcher`, `engine`, `account` and `accountEnv`.
+An optional `host.brokers` map selects the trusted Broker launcher for each agent.
+Each entry has only `launcher` and `engine`. The Broker selects the account automatically.
 The launcher and engine must be canonical, outside writable roots and protected from group or other writes.
 `host.agents` still names the expected real CLI. The broker prefix refuses another resolved CLI.
-The outer launcher passes only account selection and `BROKER_ENGINE` plus `BROKER_SANDBOX_PREFIX`.
+The outer launcher uses the trusted operator home and the configured run profile.
+It sets `BROKER_ENGINE` and `BROKER_SANDBOX_PREFIX`. It sets no account variable.
+The sandbox must replace the body home with its own writable run directory.
 It stores no model credential. Model authentication must enter through the broker process environment.
 Codex and AGY stay blocked when the broker selects a profile outside the run.
 
 Each wrapped call writes a private intent before it starts a child.
 The final intent fixes the supervisor receipt hash and checkout verification result.
 Native cleanup requires the original process group to stop and every supervisor to confirm no survivors.
+It also requires successful checkout verification for every wrapped call.
 A missing or incomplete receipt keeps the claim and checkout held. Native cleanup does not query Docker.
 Retention removes scratch only after it verifies the saved directory owner, device and inode.
 

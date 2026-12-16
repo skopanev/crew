@@ -112,8 +112,8 @@ export async function prepareHostWorkerStartup(run, {checkout, controlRoot, vari
     HOST_CLAUDE_HOME: layout.claude, HOST_AGY_HOME: layout.agy};
   delete vars.HOST_CHECKOUT_PREPARED;
   const command = hostCommand(run.config, layout, workflow.file, vars);
-  // Shell steps keep the clean path. Only agent nodes must select HOST_AGENT_PATH.
-  command.env.PATH = basePath;
+  // Medulla resolves bare harness names through its parent path.
+  command.env.PATH = vars.HOST_AGENT_PATH;
   run.laneTmp = laneTmp;
   if (snapshot) run.hostSnapshot = snapshot;
   const {dev, ino} = fs.statSync(laneTmp);
