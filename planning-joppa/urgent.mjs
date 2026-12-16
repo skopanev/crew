@@ -66,7 +66,7 @@ export function urgentMatches(config, node) {
 }
 
 // The planner requests another page only while it needs more eligible rows.
-export async function* selectionPages(read, query, {selectionIssues = [], paginate = false, snapshot = false} = {}) {
+export async function* selectionPages(read, query, {selectionIssues = [], paginate = false, snapshot = false, partial = false, signal} = {}) {
   const limit = query.limit ?? 1;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
     throw new Error('Selection limit must be an integer from 1 to 100');
@@ -88,7 +88,14 @@ export async function* selectionPages(read, query, {selectionIssues = [], pagina
   if (!snapshot) { yield* pages; return; }
   // A retry reads the native order before slow admission checks can invalidate its cursor.
   const collected = [];
-  for await (const page of pages) collected.push(page);
+  try { for await (const page of pages) collected.push(page); }
+  catch (error) {
+    // Keep only this attempt's ordered prefix. Its last cursor marks the queue as incomplete.
+    if (!partial || !collected.length || !String(error.message).includes('object list changed, start again without cursor')) throw error;
+    selectionIssues.push({code: 'SELECTION_PARTIAL', message:
+      `Selection kept ${collected.reduce((count, page) => count + page.items.length, 0)} ordered rows after the cursor changed`});
+  }
+  signal?.throwIfAborted();
   yield* collected;
 }
 

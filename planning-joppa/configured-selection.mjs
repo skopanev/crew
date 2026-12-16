@@ -13,7 +13,7 @@ import {isDeepStrictEqual} from 'node:util';
 export async function configuredSelection(options) {
   for (let attempt = 0; ; attempt++) {
     options.signal?.throwIfAborted();
-    try { return await selectConfiguredOnce({...options, snapshot: attempt > 0}); }
+    try { return await selectConfiguredOnce({...options, snapshot: attempt > 0, partial: attempt === 2}); }
     catch (error) {
       if (attempt === 2 || !String(error.message).includes('object list changed, start again without cursor')) throw error;
       // Repeat discovery before admission, with fresh pages and no saved admission decisions.
@@ -21,7 +21,7 @@ export async function configuredSelection(options) {
   }
 }
 
-async function selectConfiguredOnce({config, root, tokenFile, signal, rows, pool, detached, concurrency, attempted, cooldowns, snapshot}) {
+async function selectConfiguredOnce({config, root, tokenFile, signal, rows, pool, detached, concurrency, attempted, cooldowns, snapshot, partial}) {
   const active = detached ? pool.runs.filter(run => run.active) : [...pool.active.values()].map(run => ({...run, config:run.config ?? config}));
   const occupied = occupiedSlots(config,active),conflicts=contextAdmission(config);
   const skipRetry=retryFilter(config,rows,attempted,cooldowns),stats={},queue=[],candidates=[];
@@ -124,7 +124,7 @@ async function selectConfiguredOnce({config, root, tokenFile, signal, rows, pool
       return false;
     };
     const result=await nextConfiguredItem(profile,tokenFile,signal,allow,stats,
-      {freeSlots:profile.slot||profile.related?1:concurrency-pool.size-candidates.length,read,snapshot});
+      {freeSlots:profile.slot||profile.related?1:concurrency-pool.size-candidates.length,read,snapshot,partial});
     count+=result.count;filtered+=result.filtered;queue.push(...result.queue);queueComplete &&= result.exhausted;
     for(const row of result.candidates ?? (result.next?[result.next]:[])){
       if(candidates.length>=concurrency-pool.size)break;
@@ -132,6 +132,7 @@ async function selectConfiguredOnce({config, root, tokenFile, signal, rows, pool
       candidates.push(candidate);if(!next)next=candidate;
     }
     if(candidates.length>=concurrency-pool.size){queueComplete=false;break;}
+    if(!result.exhausted){queueComplete=false;break;}
   }
   stats.rejections=[...rejected.values()].filter(row=>!candidates.some(candidate=>candidate.address===row.address));
   return {count,filtered,next,candidates:config.related?candidates.slice(0,1):candidates,queue,occupied,stats,queueComplete};
