@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {checkBranch as sampleBranch, introducedTests, canConfirmRemainder} from './branch-check.mjs';
+import {checkBranch as sampleBranch, introducedTests, confirmationCases, confirmsCases} from './branch-check.mjs';
 import {parallelBranchChecks} from './parallel-branches.mjs';
-import {failedTestsByFile} from './failure-attribution.mjs';
+import {failedTestsByFile, suspectsFirst} from './failure-attribution.mjs';
 import {isolateCompiler} from './compiler-isolation.mjs';
 import {compilerOwners} from './compiler-failure.mjs';
 import {resolveBatchFailure} from './batch-interaction.mjs';
@@ -11,30 +11,6 @@ import {gateBudget} from './gate-runner.mjs';
 export function evaluateCandidate(state, repo, heads, root, helpers) {
   const {git, merge, read, check, branchUnits, tolerates} = helpers;
   const checkBranch = (...args) => sampleBranch(...args, helpers);
-// The full gate runs first. Branch results keep their original order, including when samples run in parallel.
-// Owner, 4 Dec 2026 (speed): check first the branches that change files next to the failed tests.
-// The order changes only the time to the first culprit. Every branch keeps the same check.
-function suspectsFirst(state, units, failures) {
-  if (!failures?.size) return units;
-  const dirs = [...failures.keys()].map(file => path.dirname(file));
-  const score = unit => {
-    let best = 0;
-    for (const item of unit) {
-      let files = [];
-      try { files = git(state.checkout, 'diff', '--name-only', `${state.base}...${item.head}`).split('\n').filter(Boolean); }
-      catch { continue; }
-      for (const file of files) for (const dir of dirs) {
-        const a = path.dirname(file).split('/'), b = dir.split('/');
-        let shared = 0;
-        while (shared < a.length && shared < b.length && a[shared] === b[shared]) shared++;
-        best = Math.max(best, failures.has(file) ? 100 : shared);
-      }
-    }
-    return best;
-  };
-  return units.map((unit, index) => ({unit, index, score: score(unit)}))
-    .sort((x, y) => y.score - x.score || x.index - y.index).map(entry => entry.unit);
-}
 function incompleteCandidate(state, repo, heads, root, checked) {
   const failed = {}, files = checked.incomplete.files;
   const pending = result => ({accepted: [], failed, pending: result.infrastructure || 'GATE_INCOMPLETE',
@@ -88,7 +64,7 @@ function incompleteCandidate(state, repo, heads, root, checked) {
   const result = checkedCandidate(state, repo, remaining, root, false, null, true);
   return {...result, failed: {...failed, ...result.failed}};
 }
-function checkedCandidate(state, repo, heads, root, branchGates = false, failures = null, confirmation = false, introduced = []) {
+function checkedCandidate(state, repo, heads, root, branchGates = false, failures = null, confirmation = false, introduced = [], requiredCases = null) {
   const sampling = introduced.length ? {...state, introducedTests: introduced, branchChecks: state.branchChecks ??= []} : state;
   let accepted = [], failed = {};
   let excluded = false;
@@ -102,7 +78,7 @@ function checkedCandidate(state, repo, heads, root, branchGates = false, failure
     if (!baselineSample.passed && !baselineSample.absentTests)
       return {accepted:[], failed, pending:'BASELINE_RED', checked:baselineSample};
   }
-  const orderedUnits = suspectsFirst(state, branchUnits(heads), failures);
+  const orderedUnits = suspectsFirst(state, branchUnits(heads), failures, git);
   let samples;
   if (branchGates && repo.branchCheckCapacityCommand && orderedUnits.length) {
     try { samples = parallelBranchChecks(sampling, repo, orderedUnits, root, failures); }
@@ -133,12 +109,20 @@ function checkedCandidate(state, repo, heads, root, branchGates = false, failure
         git(state.checkout, 'clean', '-fdx');
         if (branchFailed) {
           for (const item of unit) failed[item.address] = 'BRANCH_GATE_FAIL';
-          if (!samples && index === 0 && introduced.length === 1) {
-            const remaining = heads.filter(item => !failed[item.address]);
-            if (canConfirmRemainder(sampling, baselineSample, result, unit, remaining, helpers)) {
-              helpers.write(path.join(root, 'lander.json'), {...state, failed:{...state.failed, ...failed}});
-              const reduced = checkedCandidate(state, repo, remaining, root, false, null, true);
-              return {...reduced, failed:{...failed, ...reduced.failed}};
+          if (failures && !samples && !excluded && !Object.values(failed).includes('MERGE_CONFLICT')) {
+            const remaining = [...accepted, ...orderedUnits.slice(index + 1).flat()];
+            requiredCases = confirmationCases(sampling, baselineSample, result, unit, remaining, repo, helpers);
+            if (requiredCases && index + 1 < orderedUnits.length) {
+              const prefix = state.mergeOrder;
+              state.failed = {...state.failed, ...failed};
+              helpers.write(path.join(root, 'lander.json'), state);
+              const reduced = checkedCandidate(state, repo, remaining, root, false, null, true, [], requiredCases);
+              if (reduced.pending !== 'CANDIDATE_NOT_GREEN')
+                return {...reduced, failed:{...failed, ...reduced.failed}};
+              // Continue at the next unsampled unit. check() remembers the red tree.
+              git(state.checkout, 'reset', '--hard', before);
+              git(state.checkout, 'clean', '-fdx');
+              state.mergeOrder = prefix;
             }
           }
           if (failures) excluded = true;
@@ -167,6 +151,9 @@ function checkedCandidate(state, repo, heads, root, branchGates = false, failure
     return {...reduced, failed:{...failed, ...reduced.failed}};
   }
   if (checked.infrastructure) return interrupted(checked);
+  if (checked.passed && requiredCases && !confirmsCases(state, checked, requiredCases, repo, helpers))
+    return {accepted: [], failed, pending: 'GATE_INCOMPLETE',
+      checked: {...checked, passed: false, error: 'The full report does not confirm the isolated cases.'}};
   if (checked.passed) return {accepted, failed, checked};
   if (checked.incomplete) {
     if (confirmation) return {accepted: [], failed, pending: 'GATE_INCOMPLETE', checked};

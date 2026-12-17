@@ -5,12 +5,18 @@ For a case with a literal `[test_id:…]` marker, Lander compares the tracked fi
 If the candidate adds the marker, a clean target sample records the missing case in `absentTests`.
 The case has no passing result there. A checkout with the marker must report that exact case.
 A missing or skipped result there stops diagnosis. An isolated failure requires a matching failed case.
-In a serial search, the first isolated branch can reproduce the only failure of a newly marked case.
-The target sample must confirm absence. The full and isolated reports must show the same failure.
-The failed file must match the candidate on that branch and the target on every remaining head.
-Lander then skips the other file samples and runs the full gate on the remaining batch.
-Every isolated failure leaves the candidate before one confirming full gate. That confirmation checks the reduced candidate.
-This focused path permits one full confirmation after a green combined sample. It does not start another full search after that confirmation fails.
+Lander checks branches that change the failed file first. It then prefers the longest common directory path.
+For equal paths, words in changed filenames break ties. Lander compares the test filename first and the test title second.
+This order does not prove which branch caused the failure.
+
+In a serial search, an isolated branch at any position can reproduce all failures from the full gate.
+Lander verifies the receipts, logs and JUnit reports. Each failure must match the test ID, full name and file exactly.
+Each existing case must pass on the target. For a single new case, the target sample must confirm absence.
+For that new case, the file must match the candidate on the isolated branch and the target on every remaining head.
+Lander can then skip the remaining samples and run the full gate on the batch without that branch.
+The full gate must pass and confirm the existing cases or the absence of the new case.
+If the evidence differs, Lander continues the normal search. If the reduced batch fails tests, Lander resumes at the next branch.
+It does not repeat completed samples or run another full gate on the same failed tree.
 Before an additional full gate starts, its command time limits must fit the remaining budget, with 60 seconds reserved.
 Otherwise the run reports `GATE_BUDGET_LOW`. It does not publish an unchecked candidate.
 After Medulla exits with `E_DEADLINE`, the final result records `TIMEOUT` and the actual engine error.

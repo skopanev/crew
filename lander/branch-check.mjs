@@ -1,5 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {equal} from '../lane/bin/gate-files.mjs';
+import {load} from '../lane/bin/no-new-red.mjs';
+import {parse} from '../lane/bin/test-report.mjs';
 
 // Bind a new case to a literal marker in the same tracked file at both pinned revisions.
 export function introducedTests(state, commit, failures, git) {
@@ -18,32 +21,64 @@ export function introducedTests(state, commit, failures, git) {
   return cases;
 }
 
-// A single new failure can identify one branch before the other serial samples.
-// An uncertain file or result keeps the normal search.
-export function canConfirmRemainder(state, baseline, isolated, unit, remaining, {git, read}) {
-  const cases = state.introducedTests;
-  if (cases?.length !== 1 || !remaining.length || baseline?.commit !== state.base) return false;
-  const {file, test, marker, commit} = cases[0];
+// A failed command stops the plan before prepush. Verify every executed log and the original XML.
+function verifiedRows(state, result, repo, {git, read}, passed, full) {
+  if (!result?.receipt || result.infrastructure || result.incomplete || result.compilerFailure) return null;
+  const receipt = read(result.receipt), report = receipt.test_report;
+  if (receipt.base !== result.commit || receipt.tree !== git(state.checkout, 'rev-parse', result.commit + '^{tree}') ||
+      receipt.execution_finished !== true || receipt.interrupted || receipt.passed !== passed ||
+      receipt.checks.some(row => row.timed_out !== false) || receipt.checks.at(-1).exit_code !== (passed ? 0 : 1) ||
+      !Object.keys(repo.testReport).every(key => report[key] === repo.testReport[key]) ||
+      full && !equal(receipt.commands, repo.gateCommands)) return null;
+  load(result.receipt, passed ? receipt : {...receipt, commands: receipt.commands.slice(0, receipt.checks.length)});
+  const xml = path.join(path.dirname(result.receipt), 'test-report', report.path);
+  const rows = parse(fs.readFileSync(xml), report.identity);
+  return equal(rows, report.results) ? rows : null;
+}
+
+function exactCase(rows, {test, file, marker}, outcome) {
+  const matches = rows.filter(row => row.test.includes(marker));
+  return matches.length === 1 && matches[0].test === test && matches[0].file === file && matches[0].outcome === outcome;
+}
+
+// Return the obligations for the reduced full gate. Uncertain evidence keeps the ordinary search.
+export function confirmationCases(state, baseline, isolated, unit, remaining, repo, helpers) {
   const full = state.fullCheckHistory?.at(-1);
-  if (full?.commit !== commit || !full.receipt || !isolated.receipt ||
-      baseline.absentTests?.length !== 1 || baseline.absentTests[0] !== test ||
-      isolated.failedTests?.length !== 1 || isolated.failedTests[0] !== test) return false;
+  if (!remaining.length || baseline?.commit !== state.base || !isolated.failedTests?.length) return null;
   try {
-    for (const result of [full, isolated]) {
-      const receipt = read(result.receipt), rows = receipt.test_report?.results;
-      if (receipt.base !== result.commit || receipt.unchanged !== true || receipt.execution_finished !== true ||
-          receipt.interrupted || receipt.test_report?.error || !Array.isArray(rows) ||
-          receipt.checks?.at(-1)?.exit_code !== 1) return false;
-      const matches = rows.filter(row => row.outcome === 'fail' || row.test?.includes(marker));
-      if (matches.length !== 1 || matches[0].outcome !== 'fail' || matches[0].test !== test ||
-          matches[0].file !== file) return false;
+    const original = verifiedRows(state, full, repo, helpers, false, true);
+    const target = verifiedRows(state, baseline, repo, helpers, true, false);
+    const sample = verifiedRows(state, isolated, repo, helpers, false, false);
+    if (!original || !target || !sample) return null;
+    const cases = original.filter(row => row.outcome === 'fail').map(({test, file}) =>
+      ({test, file, marker: test.match(/ > (\[test_id:[A-Za-z0-9_-]+\])(?: |$)/)?.[1]}));
+    if (!cases.length || cases.length !== isolated.failedTests.length ||
+        cases.length !== sample.filter(row => row.outcome === 'fail').length ||
+        !cases.every(item => item.marker && item.file && exactCase(original, item, 'fail') &&
+          exactCase(sample, item, 'fail') && isolated.failedTests.includes(item.test))) return null;
+    if (!state.introducedTests?.length) {
+      return baseline.passed && cases.every(item => exactCase(target, item, 'pass')) ? cases : null;
     }
-    const entry = ref => git(state.checkout, '--literal-pathspecs', 'ls-tree', ref, '--', file);
-    const original = entry(state.base), changed = entry(commit);
-    if (!original || !changed || original === changed || entry(isolated.commit) !== changed ||
-        git(state.checkout, 'cat-file', 'blob', commit + ':' + file).split(marker).length !== 2) return false;
-    return unit.some(item => entry(item.head) === changed) &&
-      remaining.every(item => entry(item.head) === original);
+    const {file, test, marker} = cases[0], introduced = state.introducedTests;
+    if (cases.length !== 1 || introduced.length !== 1 || introduced[0].commit !== full.commit ||
+        introduced[0].test !== test || introduced[0].file !== file || !equal(baseline.absentTests, [test]) ||
+        target.some(row => row.test.includes(marker)) ||
+        !target.some(row => row.file === file && row.outcome === 'pass')) return null;
+    const entry = ref => helpers.git(state.checkout, '--literal-pathspecs', 'ls-tree', ref, '--', file);
+    const base = entry(state.base), changed = entry(full.commit);
+    if (!base || !changed || base === changed || entry(isolated.commit) !== changed ||
+        helpers.git(state.checkout, 'cat-file', 'blob', full.commit + ':' + file).split(marker).length !== 2 ||
+        !unit.some(item => entry(item.head) === changed) || !remaining.every(item => entry(item.head) === base)) return null;
+    return [{file, test, marker, introduced: true}];
+  } catch { return null; }
+}
+
+export function confirmsCases(state, checked, cases, repo, helpers) {
+  try {
+    const rows = verifiedRows(state, checked, repo, helpers, true, true);
+    return rows && cases.every(item => item.introduced
+      ? !rows.some(row => row.test.includes(item.marker)) && rows.some(row => row.file === item.file && row.outcome === 'pass')
+      : exactCase(rows, item, 'pass'));
   } catch { return false; }
 }
 

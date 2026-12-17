@@ -1,5 +1,6 @@
 // Read paths and SQL identifiers from failed native test evidence.
 import fs from 'node:fs';
+import path from 'node:path';
 import {createHash} from 'node:crypto';
 
 /** Read an incomplete gate marker only from a finished, unchanged receipt and its bound log. */
@@ -145,4 +146,36 @@ export function referenceFiles(references, files, readFile) {
     if (found.length) matches.push({file, references:found});
   }
   return matches.sort((a,b) => a.file.localeCompare(b.file));
+}
+
+// Rank equal directory matches by words in the changed filename. Scores never prove a failure.
+export function suspectsFirst(state, units, failures, git) {
+  if (!failures?.size) return units;
+  const words = text => new Set(text.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().match(/[a-z]{4,}/g) ?? []);
+  const targets = [...failures].map(([file, names]) => ({
+    file, dirs: path.dirname(file).split('/'), stem: words(path.basename(file).split('.')[0]),
+    titles: words([...names].map(name => name.split(' > ').at(-1).replace(/\[test_id:[^\]]+\]/g, '')).join(' '))
+  }));
+  const compare = (a, b) => b.depth - a.depth || b.stem - a.stem || b.title - a.title;
+  const score = unit => {
+    let best = {depth: 0, stem: 0, title: 0};
+    for (const item of unit) {
+      let files;
+      try { files = git(state.checkout, 'diff', '--name-only', '-z', state.base + '...' + item.head); }
+      catch { continue; }
+      for (const file of files.split('\0').filter(Boolean)) {
+        const dirs = path.dirname(file).split('/'), tokens = [...words(path.parse(file).name)];
+        for (const target of targets) {
+          let depth = 0;
+          while (depth < dirs.length && dirs[depth] === target.dirs[depth]) depth++;
+          const match = {depth: file === target.file ? Number.MAX_SAFE_INTEGER : depth,
+            stem: tokens.filter(word => target.stem.has(word)).length,
+            title: tokens.filter(word => target.titles.has(word)).length};
+          if (compare(match, best) < 0) best = match;
+        }
+      }
+    }
+    return best;
+  };
+  return units.map(unit => ({unit, ...score(unit)})).sort(compare).map(entry => entry.unit);
 }
