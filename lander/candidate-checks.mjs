@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {checkBranch as sampleBranch, introducedTests} from './branch-check.mjs';
+import {checkBranch as sampleBranch, introducedTests, canConfirmRemainder} from './branch-check.mjs';
 import {parallelBranchChecks} from './parallel-branches.mjs';
 import {failedTestsByFile} from './failure-attribution.mjs';
 import {isolateCompiler} from './compiler-isolation.mjs';
@@ -95,10 +95,12 @@ function checkedCandidate(state, repo, heads, root, branchGates = false, failure
   const customSample = Boolean(repo.failureSampleCommand);
   merge(state, [], repo);
   const interrupted = result => ({accepted: [], failed, pending: result.infrastructure, checked: result});
+  let baselineSample;
   if (failures) {
-    const baseline = checkBranch(sampling, repo, root, state.base, [], failures);
-    if (baseline.infrastructure) return interrupted(baseline);
-    if (!baseline.passed && !baseline.absentTests) return {accepted:[], failed, pending:'BASELINE_RED', checked:baseline};
+    baselineSample = checkBranch(sampling, repo, root, state.base, [], failures);
+    if (baselineSample.infrastructure) return interrupted(baselineSample);
+    if (!baselineSample.passed && !baselineSample.absentTests)
+      return {accepted:[], failed, pending:'BASELINE_RED', checked:baselineSample};
   }
   const orderedUnits = suspectsFirst(state, branchUnits(heads), failures);
   let samples;
@@ -129,6 +131,14 @@ function checkedCandidate(state, repo, heads, root, branchGates = false, failure
         git(state.checkout, 'clean', '-fdx');
         if (branchFailed) {
           for (const item of unit) failed[item.address] = 'BRANCH_GATE_FAIL';
+          if (!samples && index === 0 && introduced.length === 1) {
+            const remaining = heads.filter(item => !failed[item.address]);
+            if (canConfirmRemainder(sampling, baselineSample, result, unit, remaining, helpers)) {
+              helpers.write(path.join(root, 'lander.json'), {...state, failed:{...state.failed, ...failed}});
+              const reduced = checkedCandidate(state, repo, remaining, root, false, null, true);
+              return {...reduced, failed:{...failed, ...reduced.failed}};
+            }
+          }
           if (failures) excluded = true;
           continue;
         }

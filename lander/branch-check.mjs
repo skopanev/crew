@@ -18,6 +18,35 @@ export function introducedTests(state, commit, failures, git) {
   return cases;
 }
 
+// A single new failure can identify one branch before the other serial samples.
+// An uncertain file or result keeps the normal search.
+export function canConfirmRemainder(state, baseline, isolated, unit, remaining, {git, read}) {
+  const cases = state.introducedTests;
+  if (cases?.length !== 1 || !remaining.length || baseline?.commit !== state.base) return false;
+  const {file, test, marker, commit} = cases[0];
+  const full = state.fullCheckHistory?.at(-1);
+  if (full?.commit !== commit || !full.receipt || !isolated.receipt ||
+      baseline.absentTests?.length !== 1 || baseline.absentTests[0] !== test ||
+      isolated.failedTests?.length !== 1 || isolated.failedTests[0] !== test) return false;
+  try {
+    for (const result of [full, isolated]) {
+      const receipt = read(result.receipt), rows = receipt.test_report?.results;
+      if (receipt.base !== result.commit || receipt.unchanged !== true || receipt.execution_finished !== true ||
+          receipt.interrupted || receipt.test_report?.error || !Array.isArray(rows) ||
+          receipt.checks?.at(-1)?.exit_code !== 1) return false;
+      const matches = rows.filter(row => row.outcome === 'fail' || row.test?.includes(marker));
+      if (matches.length !== 1 || matches[0].outcome !== 'fail' || matches[0].test !== test ||
+          matches[0].file !== file) return false;
+    }
+    const entry = ref => git(state.checkout, '--literal-pathspecs', 'ls-tree', ref, '--', file);
+    const original = entry(state.base), changed = entry(commit);
+    if (!original || !changed || original === changed || entry(isolated.commit) !== changed ||
+        git(state.checkout, 'cat-file', 'blob', commit + ':' + file).split(marker).length !== 2) return false;
+    return unit.some(item => entry(item.head) === changed) &&
+      remaining.every(item => entry(item.head) === original);
+  } catch { return false; }
+}
+
 function runFailedFiles(state, repo, attempt, log, commit, failures, {runGate, read, git}) {
   const absentTests = [];
   let result;
