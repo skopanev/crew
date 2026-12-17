@@ -1,4 +1,4 @@
-import fs from 'node:fs';
+import {read as readJson, save} from '../lane-launcher/runtime.mjs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {passingTests} from './acceptance.mjs';
@@ -36,8 +36,7 @@ export function completionPolicy(config, schema) {
   return policy;
 }
 
-async function inspect(config, policy, address, read, many) {
-  const ac = await read('joppa_objects', {address});
+function unavailable(config, policy, ac) {
   if (!present(ac) || ac.kind !== policy.kind || nodeAssignee(ac)) return {ac, ready: false, reason: 'AC unavailable or assigned'};
   if (!['to_implement', policy.done_stage].includes(data(ac).stage)) return {ac, ready: false, reason: 'AC is not in implementation'};
   const sourceFields = Object.entries(config._completionTypes[ac.kind]?.references ?? {})
@@ -46,22 +45,45 @@ async function inspect(config, policy, address, read, many) {
     ? !Array.isArray(data(ac)[field]) || data(ac)[field].length === 0 : !data(ac)[field])) {
     return {ac, ready: false, reason: 'The AC has no linked Source'};
   }
-  const query = policy.relation === 'parent' ? {parent: address, depth: 1}
-    : {relations_of: address, direction: 'incoming', relation: policy.relation};
+}
+
+// Each phase reads a fresh list and then verifies each child against that list.
+// Only containment has one parent per child. A relation uses a single AC.
+async function inspect(config, policy, addresses, read, many) {
+  const criteria = addresses.length === 1 ? [await read('joppa_objects', {address: addresses[0]})] : await many(addresses);
+  const values = new Map(criteria.map(ac => [ac.address, ac]));
+  need(values.size === addresses.length && addresses.every(address => values.has(address)), 'AC response is incomplete');
+  const skipped = new Map(criteria.map(ac => [ac.address, unavailable(config, policy, ac)]));
+  const active = addresses.filter(address => !skipped.get(address));
   const rows = [];
-  for await (const page of nodePages(read, {...query, kind: [...policy.task_kinds, ...policy.test_kinds],
-    status: ['red', 'yellow', 'orange', 'blue', 'green'], fields: ['revision', 'parent']})) rows.push(...page.items);
-  const listed = await many(rows.map(row => row.address));
-  need(listed.length === rows.length && listed.every(node =>
-    rows.some(row => row.address === node.address && row.revision === node.current_revision) &&
-    parents(node, policy.relation).includes(address)), 'AC children changed while reading');
-  const children = listed.filter(present);
-  const tasks = children.filter(node => policy.task_kinds.includes(node.kind));
-  const taskDone = node => policy.task_kinds.includes(node.kind) && !nodeAssignee(node) &&
-    data(node).stage === doneTaskStage(config, {types: config._completionTypes}, node);
-  const ready = tone(ac) === 'green' && tasks.every(taskDone) &&
-    passingTests({schema: {types: config._completionTypes}}, children);
-  return {ac, children, ready, reason: ready ? 'Current Tasks and Tests satisfy completion' : 'A Task or Test is not complete'};
+  if (active.length) {
+    const query = policy.relation === 'parent' ? {parent: active.length === 1 ? active[0] : active, depth: 1}
+      : {relations_of: active[0], direction: 'incoming', relation: policy.relation};
+    for await (const page of nodePages(read, {...query, kind: [...policy.task_kinds, ...policy.test_kinds],
+      status: ['red', 'yellow', 'orange', 'blue', 'green'], fields: ['revision', 'parent']})) rows.push(...page.items);
+  }
+  const owner = row => policy.relation === 'parent' ? row.parent : active[0];
+  need(rows.every(row => active.includes(owner(row))), 'Unexpected AC child parent');
+  const childrenRead = rows.length ? await many(rows.map(row => row.address)) : [];
+  need(childrenRead.length === rows.length, 'AC child response is incomplete');
+  const details = new Map(childrenRead.map(node => [node.address, node]));
+  return address => {
+    const ac = values.get(address);
+    if (skipped.get(address)) return skipped.get(address);
+    const listed = rows.filter(row => owner(row) === address).map(row => {
+      const node = details.get(row.address);
+      need(node && Number.isSafeInteger(row.revision) && row.revision === node.current_revision &&
+        parents(node, policy.relation).includes(address), 'AC children changed while reading');
+      return node;
+    });
+    const children = listed.filter(present);
+    const tasks = children.filter(node => policy.task_kinds.includes(node.kind));
+    const taskDone = node => policy.task_kinds.includes(node.kind) && !nodeAssignee(node) &&
+      data(node).stage === doneTaskStage(config, {types: config._completionTypes}, node);
+    const ready = tone(ac) === 'green' && tasks.every(taskDone) &&
+      passingTests({schema: {types: config._completionTypes}}, children);
+    return {ac, children, ready, reason: ready ? 'Current Tasks and Tests satisfy completion' : 'A Task or Test is not complete'};
+  };
 }
 
 export async function completeACs(config, input, state, result, {read, many, write, persist = () => {}, unassigned = []}) {
@@ -80,13 +102,10 @@ export async function completeACs(config, input, state, result, {read, many, wri
     .filter(item => item.address).map(item => [item.address, item]));
   for (const [address, previous] of priorOutcomes) if (previous.request &&
     ['unresolved', 'deferred'].includes(previous.status)) groups.add(address);
-  const revisions = new Map(unassigned.map(ac => [ac.address, ac.revision]));
+  const revisions = new Map(unassigned.map(ac => [ac.address, ac.revision])), outcomes = [];
   for (const address of revisions.keys()) groups.add(address);
-  const outcomes = [];
-  for (const address of groups) {
-    const latest = priorOutcomes.get(address);
-    const prior = latest?.request && ['unresolved', 'deferred'].includes(latest.status) ? latest : null;
-    const outcome = prior ? structuredClone(prior) : {address, status: 'deferred'};
+  const apply = async (outcome, observedAt, after) => {
+    const {address} = outcome;
     let revision = outcome.revision;
     const reopen = async ac => {
       need(ac.current_revision === revision && data(ac).stage === policy.done_stage,
@@ -98,27 +117,36 @@ export async function completeACs(config, input, state, result, {read, many, wri
       outcome.status = 'reopened';
       outcome.needs_recovery = false;
     };
-    outcomes.push(outcome);
     try {
       if (outcome.rollback) {
         await write(outcome.rollback);
-        Object.assign(outcome, {status: 'reopened', needs_recovery: false}); continue;
+        Object.assign(outcome, {status: 'reopened', needs_recovery: false}); return;
       }
-      const observed = await inspect(config, policy, address, read, many);
+      const observed = await observedAt(address);
+      if (after) {
+        if (observed.ac.current_revision !== revision || data(observed.ac).stage !== policy.done_stage) {
+          Object.assign(outcome, {status: 'owner_changed', needs_recovery: false,
+            reason: 'AC changed after completion; preserve the current owner update'}); return;
+        }
+        if (observed.ready) { Object.assign(outcome, {status: 'done', needs_recovery: false}); return; }
+        await reopen(observed.ac);
+        outcome.reason = observed.reason;
+        return;
+      }
       if (outcome.request && !['to_implement', policy.done_stage].includes(data(observed.ac).stage)) {
-        Object.assign(outcome, {status: 'owner_changed', needs_recovery: false, reason: 'AC is not in implementation'}); continue;
+        Object.assign(outcome, {status: 'owner_changed', needs_recovery: false, reason: 'AC is not in implementation'}); return;
       }
       if (outcome.request && data(observed.ac).stage === policy.done_stage && observed.ready) {
         Object.assign(outcome, {status: 'already_done', needs_recovery: false, revision: observed.ac.current_revision,
-          reason: observed.reason}); continue;
+          reason: observed.reason}); return;
       }
       const before = outcome.request ? null : observed;
       if (before && revisions.has(address) && (!Number.isSafeInteger(revisions.get(address)) ||
           before.ac.current_revision !== revisions.get(address))) {
-        Object.assign(outcome, {status:'waiting', reason:'AC changed after the completion scan'}); continue;
+        Object.assign(outcome, {status:'waiting', reason:'AC changed after the completion scan'}); return;
       }
       if (before && (!before.ready || data(before.ac).stage !== 'to_implement')) {
-        Object.assign(outcome, {status: before.ready ? 'already_done' : 'waiting', reason: before.reason}); continue;
+        Object.assign(outcome, {status: before.ready ? 'already_done' : 'waiting', reason: before.reason}); return;
       }
       const reason = 'Every current Task is done and every current Test has a recorded passing result.';
       const guards = before?.children.map(node => ({op: 'save_object', kind: node.kind,
@@ -128,16 +156,8 @@ export async function completeACs(config, input, state, result, {read, many, wri
       Object.assign(outcome, {previous_stage: outcome.previous_stage ?? data(before?.ac).stage,
         status: 'unresolved', needs_recovery: true}); persist(outcomes);
       const reply = await write(outcome.request);
-      revision = reply.results.at(-1).object.revision;
-      outcome.revision = revision; persist(outcomes);
-      const after = await inspect(config, policy, address, read, many);
-      if (after.ac.current_revision !== revision || data(after.ac).stage !== policy.done_stage) {
-        Object.assign(outcome, {status: 'owner_changed', needs_recovery: false,
-          reason: 'AC changed after completion; preserve the current owner update'}); continue;
-      }
-      if (after.ready) { Object.assign(outcome, {status: 'done', needs_recovery: false}); continue; }
-      await reopen(after.ac);
-      outcome.reason = after.reason;
+      outcome.revision = revision = reply.results.at(-1).object.revision;
+      return true;
     } catch (error) {
       outcome.reason = error.message;
       if (revision && outcome.status !== 'reopened' && !outcome.rollback) {
@@ -146,6 +166,31 @@ export async function completeACs(config, input, state, result, {read, many, wri
       }
     }
     finally { persist(outcomes); }
+  };
+  // Replay durable requests alone. Independent parents share reads but keep separate writes and receipts.
+  const queue = [...groups].map(address => {
+    const prior = priorOutcomes.get(address);
+    return prior?.request && ['unresolved', 'deferred'].includes(prior.status) ? structuredClone(prior) : {address, status: 'deferred'};
+  });
+  while (queue.length) {
+    let wave = [queue.shift()];
+    if (policy.relation === 'parent' && !wave[0].request)
+      while (wave.length < 5 && queue.length && !queue[0].request) wave.push(queue.shift());
+    outcomes.push(...wave);
+    for (const after of [false, true]) {
+      const addresses = wave.filter(item => !item.rollback).map(item => item.address);
+      let observedAt;
+      try { if (addresses.length) observedAt = await inspect(config, policy, addresses, read, many); }
+      catch (error) {
+        observedAt = addresses.length === 1 ? () => { throw error; }
+          : async address => (await inspect(config, policy, [address], read, many))(address);
+      }
+      const settled = await Promise.allSettled(wave.map(item => apply(item, observedAt, after)));
+      const failed = settled.find(item => item.status === 'rejected');
+      if (failed) throw failed.reason;
+      wave = wave.filter((_, i) => settled[i].value);
+      if (!wave.length) break;
+    }
   }
   return outcomes;
 }
@@ -153,11 +198,11 @@ export async function completeACs(config, input, state, result, {read, many, wri
 async function main() {
   let code = process.env.MEDULLA_LAST_SIGNAL;
   need(['READY', 'BLOCKED'].includes(code), 'AC completion requires the original publication signal');
-  let persist = () => {};
+  let attempt, persist = () => {};
   try {
   const root = path.join(process.env.MEDULLA_RUN_DIR, 'artifacts');
-  const load = name => JSON.parse(fs.readFileSync(path.join(root, name + '.json'), 'utf8'));
-  const config = JSON.parse(fs.readFileSync(process.env.PLANNING_JOPPA_CONFIG, 'utf8'));
+  const load = name => readJson(path.join(root, name + '.json'));
+  const config = readJson(process.env.PLANNING_JOPPA_CONFIG);
   const result = load('result'), state = load('lander'), input = load('input');
   const service = {joppa: {url: config.url, mcpCommand: config.mcp_command}}, worker = {tokenFile: config.token_file};
   const read = (tool, args) => api(service, worker, tool, {workspace: config.workspace, ...args});
@@ -165,20 +210,19 @@ async function main() {
     const rows = [];
     for (let offset = 0; offset < addresses.length; offset += 25) {
       const part = addresses.slice(offset, offset + 25);
-      const batch = await readDetails(config.url, config.token_file, {workspace: config.workspace}, part, {mcpCommand: config.mcp_command});
+      const batch = await readDetails(config.url, config.token_file, {workspace: config.workspace}, part,
+        {mcpCommand: config.mcp_command, fields: ['revision', 'parent', 'data', 'present', 'status', 'relations', 'result']});
       for (const address of part) rows.push(batch.get(address) ?? await read('joppa_objects', {address}));
     }
     return rows;
   };
-  let attempt;
   persist = outcomes => {
     if (!attempt) {
-      attempt = {started_at: new Date().toISOString(), outcomes: []};
-      state.ac_completion ??= [];
-      state.ac_completion.push(attempt);
+      attempt = {started_at: new Date().toISOString()};
+      (state.ac_completion ??= []).push(attempt);
     }
     attempt.outcomes = outcomes;
-    fs.writeFileSync(path.join(root, 'lander.json'), JSON.stringify(state));
+    save(path.join(root, 'lander.json'), state);
   };
     const outcomes = await completeACs(config, input, state, result, {read, many,
       write: request => mutateTasks({config: service, joppaWorker: worker}, request), persist});
@@ -196,7 +240,7 @@ async function main() {
       items.every(item => accepted.has(item.address) || state.failed?.[item.address] || deferred.has(item.address))) code = 'PARTIAL_LANDING';
   } catch (error) {
     console.error('AC completion deferred: ' + error.message);
-    try { persist([{status: 'deferred', reason: error.message}]); }
+    try { persist([...(attempt?.outcomes ?? []), {status: 'deferred', reason: error.message}]); }
     catch (persistError) { console.error('AC completion state unavailable: ' + persistError.message); }
   } finally { console.log(`<signal:${code}>Preserve the confirmed Task publication result.</signal:${code}>`); }
 }
