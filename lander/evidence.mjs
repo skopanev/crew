@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 // Medulla keeps a few run folders. The repair of a red pending Task needs this evidence until the Task is no longer red.
 // The gate logs under checks/ are evidence too. The setup-* folders hold checkouts and stay out.
 const EVIDENCE_FILES = ['input.json', 'lander.json'];
-function copyEvidence(from, to) {
+export function copyEvidence(from, to) {
   fs.mkdirSync(to, {recursive: true, mode: 0o700});
   for (const entry of fs.readdirSync(from, {withFileTypes: true})) {
     if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue;

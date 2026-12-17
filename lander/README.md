@@ -1,5 +1,24 @@
 # Lander
 
+## Use the full gate evidence
+
+Set each repository's `failureReviewFolder` to a persistent absolute directory outside the repository and the run folders.
+Use one shared directory for all workers. This mode requires strict gates. Omit `noNewRed`.
+It disables branch probes, target samples, focused retries, prefix searches and gate resume.
+Keep the full gate and push checks configured.
+
+Lander verifies the failed receipt, logs and JUnit report. A new test must have one exact ID and one implementing Task.
+Only that Task's branch can add the marker and change the reported file. Its file must match the failed candidate.
+Lander returns that Task for repair without assigning the cause. It checks the remaining batch once with all gates.
+The removed test has no passing result. Lander does not complete its Task.
+
+Other failures and a second refusal require human review. See `<repository-key>/<tree>/failure.json` and the saved evidence.
+A directory with only `input.json` records a running or interrupted gate. Check the run before intervening.
+A recorded tree blocks another check even when commit IDs change. The queue also skips refused inputs before claim.
+Use a new tree after repair. Keep the records until review is complete. A record never grants permission to push.
+
+## Diagnosis without a review folder
+
 After a red full gate, configured file samples check the failed files on the target and isolated branches.
 For a case with a literal `[test_id:…]` marker, Lander compares the tracked file on the target and the failed candidate.
 If the candidate adds the marker, a clean target sample records the missing case in `absentTests`.

@@ -1,4 +1,5 @@
 // Deterministic batch integration. Shared flow stages own every native claim and mutation.
+import {reviewNote} from './failure-review.mjs';
 import fs from 'node:fs';
 import {retainEvidence, releaseEvidence} from './evidence.mjs';
 import {checkoutRemovable} from './checkout-retention.mjs';
@@ -13,7 +14,6 @@ import {taskTests} from './task-tests.mjs';
 import {settings as landerSettings} from './settings.mjs';
 import {read, write, require, git, ancestor, remoteHeads, targetHead, create, pin, candidate,
   environment, cleanup, tooling} from './git.mjs';
-
 const root = path.join(process.env.MEDULLA_RUN_DIR, 'artifacts');
 const stateFile = path.join(root, 'lander.json');
 const signal = (code, message) => console.log('<signal:' + code + '>' + message + '</signal:' + code + '>');
@@ -33,10 +33,10 @@ function output(state, landed = []) {
   const done = new Set(landed.map(item => item.address));
   const compiler = state.checked?.compilerFailure;
   const compilerNote = compiler ? ' Compiler: ' + compiler.diagnostics[0].message +
-    '. Diagnostic file owners: ' + (compiler.owners.map(owner => owner.branch).join(', ') || 'unresolved') : '';
+    '. Diagnostic file owners: ' + ((compiler.owners || []).map(owner => owner.branch).join(', ') || 'unresolved') : '';
   const deferred = new Set((state.deferred || []).filter(item => item.reason === 'MIGRATION_BATCH_LIMIT').map(item => item.address));
   for (const item of items) {
-    if (deferred.has(item.address)) continue;
+    if (deferred.has(item.address) || state.review && state.checked?.repeatedTree && !state.failed[item.address]) continue;
     const address = item.address, reason = state.failed[address] || state.pending || 'NOT_LANDED';
     const branchCheck = (state.branchChecks || []).findLast(check => !check.passed && check.tasks.includes(address));
     const incomplete = state.incompleteChecks?.findLast(proof => proof.tasks.includes(address));
@@ -61,7 +61,7 @@ function output(state, landed = []) {
       id: 'lander-' + process.env.MEDULLA_RUN_ID + '-' + hash(address).slice(0, 12),
       text: reason + '. Original branch retained.' + compilerNote.slice(0, 1000) + (state.failed[address] && exhausted ?
         ` Repair budget exhausted. Owner review required. Field: ${budget.field}; count: ${item.document.data[budget.field].count}.` : '') + ' Run: ' + process.env.MEDULLA_RUN_ID +
-        '. Evidence: ' + path.join(root, 'checks') +
+        '. Evidence: ' + path.join(root, 'checks') + reviewNote(state, address) +
         (reason === 'BRANCH_GATE_FAIL' && branchCheck?.failedTests?.length ? '. Failed test: ' + branchCheck.failedTests[0] : '') +
         (reason === 'BRANCH_INCOMPLETE' && incomplete ? '. Missing case evidence: ' + incomplete.files.join(', ').slice(0, 1000) : '') +
         (branchCheck ? '. Branch log: ' + path.join(branchCheck.attempt, 'output.log') : '')}});

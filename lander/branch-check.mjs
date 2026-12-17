@@ -22,7 +22,7 @@ export function introducedTests(state, commit, failures, git) {
 }
 
 // A failed command stops the plan before prepush. Verify every executed log and the original XML.
-function verifiedRows(state, result, repo, {git, read}, passed, full) {
+export function verifiedRows(state, result, repo, {git, read}, passed, full) {
   if (!result?.receipt || result.infrastructure || result.incomplete || result.compilerFailure) return null;
   const receipt = read(result.receipt), report = receipt.test_report;
   const proof = result.workerProof;

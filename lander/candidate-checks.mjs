@@ -1,3 +1,4 @@
+import {evidenceGate} from './failure-review.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {checkBranch as sampleBranch, introducedTests, confirmationCases, confirmsCases} from './branch-check.mjs';
@@ -7,7 +8,6 @@ import {isolateCompiler} from './compiler-isolation.mjs';
 import {compilerOwners} from './compiler-failure.mjs';
 import {resolveBatchFailure} from './batch-interaction.mjs';
 import {gateBudget} from './gate-runner.mjs';
-
 export function evaluateCandidate(state, repo, heads, root, helpers) {
   const {git, merge, read, check, branchUnits, tolerates} = helpers;
   const checkBranch = (...args) => sampleBranch(...args, helpers);
@@ -164,6 +164,8 @@ function checkedCandidate(state, repo, heads, root, options = {}) {
     }
   }
   if (!accepted.length) return {accepted:[], failed, pending:'TASK_REJECTED'};
+  if (repo.failureReviewFolder) return evidenceGate(state, repo, accepted, failed, root, helpers,
+    confirmation ? null : remaining => checkedCandidate(state, repo, remaining, root, {confirmation: true}));
   const checked = check(state, repo, accepted, root, true);
   if (checked.compilerFailure) {
     checked.compilerFailure = compilerOwners(state, accepted, checked.compilerFailure, git);

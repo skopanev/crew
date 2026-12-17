@@ -1,3 +1,4 @@
+import {reviewRoot, inputFile} from './failure-review.mjs';
 import fs from 'node:fs';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -10,17 +11,19 @@ const candidateKey = (base, repo, heads) => digest([base, heads.toSorted(), repo
 
 // Check the target only for a known unresolved set. A changed head bypasses the refusal immediately.
 export function priorBuildRefusal(repo, signal) {
-  if (!repo?.redCandidateCache) return;
-  let cache;
-  try { cache = JSON.parse(fs.readFileSync(repo.redCandidateCache, 'utf8')); }
+  const folder = reviewRoot(repo);
+  if (folder && !fs.existsSync(path.join(folder, 'inputs'))) return;
+  if (!folder && !repo?.redCandidateCache) return;
+  let cache = {};
+  if (!folder) try { cache = JSON.parse(fs.readFileSync(repo.redCandidateCache, 'utf8')); }
   catch { return; }
   const refused = new Set(Object.values(cache ?? {}).filter(row => row?.code === 'BUILD_FAILED' && row.buildKey)
     .map(row => row.buildKey));
-  if (!refused.size) return;
+  if (!folder && !refused.size) return;
   let target;
   return async heads => {
     const key = buildKey(repo, heads);
-    if (!refused.has(key)) return false;
+    if (!folder && !refused.has(key)) return false;
     const ref = 'refs/heads/' + repo.targetBranch;
     target ??= promisify(execFile)('git', ['-C', repo.path, 'ls-remote', 'origin', ref],
       {signal, timeout:10000, env:{...process.env, GIT_TERMINAL_PROMPT:'0'}})
@@ -28,12 +31,24 @@ export function priorBuildRefusal(repo, signal) {
     const [base, name] = await target;
     signal?.throwIfAborted();
     if (!base || name !== ref) return false;
+    if (folder) {
+      try {
+        const tree = fs.readFileSync(inputFile(folder, base, heads), 'utf8');
+        return /^[a-f0-9]{40,64}$/.test(tree) && fs.existsSync(path.join(folder, tree));
+      } catch (error) { if (error.code !== 'ENOENT') throw error; return false; }
+    }
     const saved = cache[candidateKey(base, repo, heads)];
     return saved?.code === 'BUILD_FAILED' && saved.buildKey === key;
   };
 }
 
 export function candidatePolicy(state, repo, heads, check, git) {
+  if (reviewRoot(repo)) {
+    delete state.testOwner;
+    delete state.review;
+    delete state.resumeReceipt;
+    return check(heads);
+  }
   const file = repo.redCandidateCache;
   if (file !== undefined && (typeof file !== 'string' || !path.isAbsolute(file))) {
     throw new Error('redCandidateCache must name an absolute file');

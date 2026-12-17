@@ -21,10 +21,10 @@ export function environment(state, repo, attempt) {
     gate_timeout_seconds: String(repo.gateTimeoutSeconds || 900), VERIFY_ONLY: 'false',
     LANE_TEST_BINDINGS_REQUIRED: 'false',
     GATE_RESOURCE_INDEX: String(repo.gateResourceIndex ?? ''), GATE_DEADLINE_MS: '', CREW_GATE_RESOURCE_FILE: '',
-    GATE_RETRY_FILE_FIRST: repo.retryFailedFileFirst ? '1' : '',
+    GATE_RETRY_FILE_FIRST: !repo.failureReviewFolder && repo.retryFailedFileFirst ? '1' : '',
     // An inherited host flag must not enable the comparison for another repository.
     NO_NEW_RED: '', test_report: repo.testReport ? JSON.stringify(repo.testReport) : '',
-    NOT_REPRODUCED: repo.notReproduced ? JSON.stringify(repo.notReproduced) : '',
+    NOT_REPRODUCED: !repo.failureReviewFolder && repo.notReproduced ? JSON.stringify(repo.notReproduced) : '',
     ...(repo.noNewRed ? {NO_NEW_RED: 'last'} : {})};
 }
 export function runGate(state, repo, attempt, log, commands, extraEnv = {}) {
