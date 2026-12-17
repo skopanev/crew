@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {secretFileMapping} from './native-secret-files.mjs';
-import {scratchCleanupNames} from './terminal-scratch.mjs';
+import {failedScratchCleanupNames} from './terminal-scratch.mjs';
 
 const need = (ok, message) => { if (!ok) throw new Error('HOST_RUNTIME: ' + message); };
 export function laneRuntime(config) {
@@ -14,7 +14,7 @@ export function hostSettings(config) {
   const host = config.host;
   need(host && typeof host === 'object' && !Array.isArray(host), 'host settings are required');
   need(Object.keys(host).every(key => ['medulla', 'nofile', 'checkRoot', 'timeoutSeconds', 'agents', 'agentPrefix', 'path',
-    'verifyCommand', 'snapshotModule', 'brokers', 'cbmConnector', 'trustedSecretFiles', 'agentPrefixes', 'scratchCleanup'].includes(key)),
+    'verifyCommand', 'snapshotModule', 'brokers', 'cbmConnector', 'trustedSecretFiles', 'agentPrefixes', 'scratchCleanup', 'failedScratchCleanup'].includes(key)),
     'host has an unsupported setting');
   need(typeof host.medulla === 'string' && path.isAbsolute(host.medulla) && !/[\0\r\n]/.test(host.medulla),
     'host.medulla must name the installed executable by its absolute path');
@@ -30,7 +30,7 @@ export function hostSettings(config) {
   need(!(config.readOnlyRepos?.length || config.readWriteDirs?.length),
     'Docker mount lists do not provide host access; configure prepared sandbox inputs');
   secretFileMapping(host);
-  scratchCleanupNames(host.scratchCleanup);
+  failedScratchCleanupNames(host);
   return {...host, timeoutSeconds: seconds};
 }
 // Validate the configured native backend before the dispatcher or worker can claim work.

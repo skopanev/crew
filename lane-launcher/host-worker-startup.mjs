@@ -73,6 +73,7 @@ export async function prepareHostWorkerStartup(run, {checkout, controlRoot, vari
   run.laneTmp = laneTmp;
   const ownerFile = path.join(control, 'host-scratch.json');
   run.hostStartup = {control, scratch: {path: laneTmp, dev, ino}, ownerFile,
+    ...(host.failedScratchCleanup?.length ? {failedScratchCleanup: [...host.failedScratchCleanup]} : {}),
     agents: binaries.map(([name]) => name), preparedAt: new Date().toISOString()};
   const fd = fs.openSync(ownerFile, 'wx', 0o600);
   try {

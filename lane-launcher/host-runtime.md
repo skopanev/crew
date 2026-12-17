@@ -149,10 +149,32 @@ The operator must confirm that the receiving service and other runs do not use t
 
 The worker requires a saved successful handoff, a confirmed release, stopped writers and a confirmed removed checkout.
 It also verifies the scratch directory owner, device and inode. It refuses links and paths that overlap recorded evidence or inputs.
-Failed, pending and retained-checkout runs keep their scratch for recovery. Native resume remains unsupported.
+Failed runs keep their scratch unless the separate setting below applies. Pending and retained runs keep it for recovery.
+Native resume remains unsupported.
 The worker keeps the scratch root, all unlisted data, run history, artifacts, snapshots and transfer receipts.
 Each cleanup records removed, absent and skipped names in `hostStartup.scratchCleanup` in `launch.json`.
 Cleanup failure does not change the Task result. Normal retention settings remain unchanged.
+
+Optional `host.failedScratchCleanup` selects a subset of `host.scratchCleanup` for future failed runs:
+
+```json
+{"host": {"scratchCleanup": ["build-cache", "test-mirror", "build-output"], "failedScratchCleanup": ["build-cache", "test-mirror"]}}
+```
+
+An absent or empty list disables this policy. The operator must select only reproducible data.
+The engine records the list at startup in the private owner file and the saved run.
+All three copies must match the saved configuration. Old roots and running attempts do not acquire this policy.
+There is no historical sweep or cleanup command.
+
+A failed result needs a positive exit code, a finish time and a confirmed block or release.
+The saved result must match memory. Signals, held claims, pending handoffs, publication uncertainty and cleanup errors prevent removal.
+Resume, finalize, retained and interrupted runs keep their inputs. Any outcome recovery record prevents failed cleanup.
+A pending deferred outcome also prevents it. The same scratch identity and stopped-writer checks apply.
+
+Failed cleanup preserves the checkout, discarded checkout paths, recovery patches and all recorded evidence.
+It also preserves logs, artifacts, snapshots, run history, the scratch root and unlisted data.
+The checkout can remain present. Cleanup records its result in `hostStartup.scratchCleanup` without changing the failed Task result.
+
 Worker cleanup removes run profiles after it confirms stopped writers and successful checkout verification.
 Profiles do not enter retained artifacts. A missing stop proof keeps them private for inspection.
 
