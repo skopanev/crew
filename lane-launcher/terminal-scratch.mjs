@@ -41,10 +41,10 @@ function failedOutcomeReady(run, saved, names, checkout) {
     const result = current.result, original = current.deferredOriginalResult ?? result;
     need(result?.status === 'failed' && Number.isSafeInteger(result.code) && result.code > 0 &&
       Number.isFinite(Date.parse(result.finishedAt)) && !result.signal && !result.held && !result.handoffPending &&
-      !result.cleanupError && !result.publicationUncertain && !original.signal &&
+      !result.cleanupError && !result.publicationUncertain && !result.postLandWarning && !original.signal &&
       !original.cleanupError && !original.publicationUncertain && !original.postLandWarning &&
       !current.resume && !current.finalizeOnly && !current.retained && !current.interruptedRecovery &&
-      !current.outcomeRecovery && current.deferredOutcome?.state !== 'pending',
+      !current.outcomeRecovery && !current.recovery?.cleanupError && current.deferredOutcome?.state !== 'pending',
     'failed outcome is incomplete or recovery still needs its inputs');
   }
   need(run.result.blockConfirmed === true && saved.result.blockConfirmed === true ||
