@@ -6,13 +6,12 @@ export {retainEvidence, releaseEvidence} from './evidence.mjs';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {createHash, randomUUID} from 'node:crypto';
-import {hash} from '../lane/bin/gate-files.mjs';
+import {digest, hash} from '../lane/bin/gate-files.mjs';
 import {doneTaskStage} from '../lane-launcher/joppa-nodes.mjs';
 import {recordHistory} from '../planning-joppa/run-history.mjs';
 import {taskTests} from './task-tests.mjs';
 import {settings as landerSettings} from './settings.mjs';
-import {read, write, require, git, ancestor, remoteHead, targetHead, create, pin, candidate,
+import {read, write, require, git, ancestor, remoteHeads, targetHead, create, pin, candidate,
   environment, cleanup, tooling} from './git.mjs';
 
 const root = path.join(process.env.MEDULLA_RUN_DIR, 'artifacts');
@@ -21,9 +20,7 @@ const signal = (code, message) => console.log('<signal:' + code + '>' + message 
 const config = () => read(process.env.PLANNING_JOPPA_CONFIG);
 const settings = () => landerSettings(root);
 const repository = state => config().repositories.find(repo => repo.id === state.repository);
-function saveHistory(finished = false) {
-  recordHistory(config(), process.env.MEDULLA_RUN_DIR, {finished});
-}
+const saveHistory = (finished = false) => recordHistory(config(), process.env.MEDULLA_RUN_DIR, {finished});
 function output(state, landed = []) {
   const {value, assignment, items, failedData, budget} = settings(), operations = [];
   try {
@@ -61,7 +58,7 @@ function output(state, landed = []) {
       reason: (reason.startsWith('INTERACTION_') ? 'Lander excluded an incompatible combination member: ' :
         'Lander excluded this branch: ') + reason}});
     operations.push({command: {op: 'note', target: address,
-      id: 'lander-' + process.env.MEDULLA_RUN_ID + '-' + createHash('sha256').update(address).digest('hex').slice(0, 12),
+      id: 'lander-' + process.env.MEDULLA_RUN_ID + '-' + hash(address).slice(0, 12),
       text: reason + '. Original branch retained.' + compilerNote.slice(0, 1000) + (state.failed[address] && exhausted ?
         ` Repair budget exhausted. Owner review required. Field: ${budget.field}; count: ${item.document.data[budget.field].count}.` : '') + ' Run: ' + process.env.MEDULLA_RUN_ID +
         '. Evidence: ' + path.join(root, 'checks') +
@@ -121,22 +118,13 @@ function build() {
   if (state.pending || !state.accepted.length) { output(state); signal('REPORT', state.pending || 'No branch can land.'); }
   else signal('BUILT', 'Combined candidate passed the full configured gates.');
 }
-// gates.mjs verify compares both receipts again before land.sh pushes.
-function proof(checked) {
-  const sha = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-  write(path.join(checked.attempt, 'artifacts/gates/no-new-red.json'), {candidate: checked.receipt,
-    candidate_sha256: sha(checked.receipt), baseline: checked.baseline, baseline_sha256: sha(checked.baseline)});
-}
-function verifiedInputs() {
-  const result = spawnSync('bun', ['run', '--cwd', tooling, 'flow', 'verify'], {stdio: 'inherit'});
-  require(result.status === 0, 'Claimed inputs changed before target publication');
-}
 function push() {
   const state = read(stateFile), repo = repository(state);
   delete state.hookProof;
   for (let pass = 0; pass < 2; pass++) {
-    const now = targetHead(state), moved = state.pins.filter(item =>
-      !ancestor(state.checkout, item.head, now) && remoteHead(state.checkout, item.branch) !== item.head);
+    const now = targetHead(state), pending = state.pins.filter(item => !ancestor(state.checkout, item.head, now));
+    const heads = remoteHeads(state.checkout, pending.map(item => item.branch));
+    const moved = pending.filter(item => heads.get('refs/heads/' + item.branch) !== item.head);
     const rebuild = now !== state.base || moved.length || pass;
     if (moved.length) {
       for (const item of moved) state.failed[item.address] = 'BRANCH_MOVED';
@@ -154,11 +142,16 @@ function push() {
     write(stateFile, state);
     if (state.pending || !state.accepted.length) { output(state); signal('REPORT', state.pending || 'No branch can land.'); return; }
     // A rebuilt candidate needs a new input fence, not an old approval.
-    if (rebuild) verifiedInputs();
+    if (rebuild) require(spawnSync('bun', ['run', '--cwd', tooling, 'flow', 'verify'], {stdio: 'inherit'}).status === 0,
+      'Claimed inputs changed before target publication');
     require(state.checked?.passed === true || Boolean(repo.noNewRed && state.checked?.tolerated),
       'The push needs a candidate that passed the full configured gates or added no failure on a red target');
     git(state.checkout, 'reset', '--hard', state.checked.commit);
-    if (!state.checked.passed) proof(state.checked);
+    if (!state.checked.passed) {
+      const {attempt, receipt, baseline} = state.checked;
+      write(path.join(attempt, 'artifacts/gates/no-new-red.json'), {candidate: receipt,
+        candidate_sha256: digest(receipt), baseline, baseline_sha256: digest(baseline)});
+    }
     // The workspace schema can change while the gates run. The completion policy must hold before a commit goes to the target.
     settings();
     const pushBudget = (repo.prepushTimeoutSeconds || repo.gateTimeoutSeconds || 900) * 1000;

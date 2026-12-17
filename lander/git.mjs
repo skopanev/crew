@@ -28,12 +28,20 @@ export function branch(checkout, name) {
   git(checkout, 'check-ref-format', 'refs/heads/' + name);
   return name;
 }
-export function remoteHead(checkout, name) {
-  branch(checkout, name);
-  const rows = git(checkout, 'ls-remote', 'origin', 'refs/heads/' + name).split('\n').filter(Boolean);
-  require(rows.length <= 1, 'Remote returned more than one branch head');
-  return rows[0]?.split(/\s/)[0] || null;
+export function remoteHeads(checkout, names) {
+  const refs = new Set(names.map(name => 'refs/heads/' + branch(checkout, name)));
+  const heads = new Map();
+  if (!refs.size) return heads;
+  const output = git(checkout, 'ls-remote', '--refs', 'origin', ...refs);
+  for (const row of output.split('\n').filter(Boolean)) {
+    const [sha, ref, extra] = row.split('\t');
+    require(extra === undefined && refs.has(ref) && !heads.has(ref) && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(sha),
+      'Invalid or ambiguous remote branch response');
+    heads.set(ref, sha);
+  }
+  return heads;
 }
+export const remoteHead = (checkout, name) => remoteHeads(checkout, [name]).get('refs/heads/' + name) ?? null;
 export function targetHead(state) {
   const ref = 'refs/heads/' + branch(state.checkout, state.target);
   const tracking = 'refs/remotes/origin/' + state.target;
