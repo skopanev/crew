@@ -9,7 +9,8 @@ Lander checks branches that change the failed file first. It then prefers the lo
 For equal paths, words in changed filenames break ties. Lander compares the test filename first and the test title second.
 This order does not prove which branch caused the failure.
 
-In a serial search, an isolated branch at any position can reproduce all failures from the full gate.
+Lander samples only the branches that formed the failed candidate. It retains earlier merge conflicts and the original merge order.
+An isolated branch at any position can reproduce all failures from the full gate.
 Lander verifies the receipts, logs and JUnit reports. Each failure must match the test ID, full name and file exactly.
 Each existing case must pass on the target. For a single new case, the target sample must confirm absence.
 For that new case, the file must match the candidate on the isolated branch and the target on every remaining head.
@@ -236,6 +237,9 @@ Set repository `branchCheckCapacityCommand` to executable arguments to check iso
 The command reads the existing tooling capacity and returns JSON with a nonnegative integer `free`.
 It receives `LANDER_REPOSITORY`. The engine does not reserve tokens or replace the test runner lock.
 Each wave starts at most `free` branch units. Zero waits for the next capacity read.
+For failed files, Lander finishes the current wave before it starts a full check of the remaining branches.
+Each failed sample in that wave must reproduce all original failures. A mismatch keeps the normal search.
+If the reduced batch fails tests, Lander resumes with the first untested wave within the original time limit.
 Set `branchCheckPollSeconds` to change the five-second polling interval.
 You must set `branchCheckTimeoutSeconds` with this command. It bounds each complete search, including capacity waits.
 This budget has no default. Each gate keeps its separate `gateTimeoutSeconds` limit.

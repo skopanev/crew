@@ -74,6 +74,8 @@ try {
     });
     try { results.push(...await Promise.race([pending, interrupted])); }
     finally { abort.signal.removeEventListener('abort', onAbort); }
+    // Let the parent verify a failed wave before starting more workers.
+    if (job.failures && results.slice(offset).some(row => row.failedTests?.length || row.infrastructure)) break;
   }
   response = {results};
 } catch (error) { response = {error: abort.signal.aborted ? 'Parallel branch checks stopped' : error.message,

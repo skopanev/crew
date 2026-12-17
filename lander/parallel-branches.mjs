@@ -17,9 +17,13 @@ export function parallelBranchSettings(repo) {
   return {command, seconds, poll};
 }
 
-export function parallelBranchChecks(state, repo, units, root, failures) {
+export function parallelBranchChecks(state, repo, units, root, failures, deadline) {
   const settings = parallelBranchSettings(repo);
   if (!settings) return null;
+  if (deadline) {
+    settings.seconds = Math.ceil((deadline - Date.now()) / 1000);
+    if (settings.seconds <= 0) throw Object.assign(new Error('Parallel branch checks timed out'), {infrastructure:'GATE_TIMEOUT'});
+  }
   const job = {state: {checkout: state.checkout, base: state.base, target: state.target, introducedTests: state.introducedTests},
     repo, units, root: path.resolve(root), settings, offset: state.branchChecks?.length || 0,
     failures: failures ? [...failures].map(([file, names]) => [file, [...names]]) : null};
@@ -29,7 +33,10 @@ export function parallelBranchChecks(state, repo, units, root, failures) {
   if (result.error || result.signal || result.status !== 0) throw new Error('Parallel branch checks interrupted');
   const value = JSON.parse(result.stdout);
   if (value.error) throw Object.assign(new Error(value.error), {infrastructure: value.infrastructure});
-  if (!Array.isArray(value.results) || value.results.length !== units.length) throw new Error('Parallel branch results are incomplete');
+  const rows = value.results;
+  if (!Array.isArray(rows) || !rows.length || rows.length > units.length ||
+      rows.length < units.length && !(failures && rows.some(row => row.failedTests?.length || row.infrastructure)))
+    throw new Error('Parallel branch results are incomplete');
   state.branchChecks ??= [];
   state.branchChecks.push(...value.results.filter(result => result.attempt));
   return value.results;

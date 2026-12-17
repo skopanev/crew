@@ -61,27 +61,74 @@ function incompleteCandidate(state, repo, heads, root, checked) {
   const remaining = heads.filter(item => !failed[item.address]);
   if (!remaining.length) return {accepted: [], failed, pending: 'TASK_REJECTED', checked};
   // One reduced full gate can publish. Its refusal never starts another full search in this run.
-  const result = checkedCandidate(state, repo, remaining, root, false, null, true);
+  const result = checkedCandidate(state, repo, remaining, root, {confirmation: true});
   return {...result, failed: {...failed, ...result.failed}};
 }
-function checkedCandidate(state, repo, heads, root, branchGates = false, failures = null, confirmation = false, introduced = [], requiredCases = null) {
+// Diagnose only branches in the failed tree. Sampling order must not change merge order.
+function diagnoseFiles(heads, failed, full, failures, introduced) {
   const sampling = introduced.length ? {...state, introducedTests: introduced, branchChecks: state.branchChecks ??= []} : state;
-  let accepted = [], failed = {};
-  let excluded = false;
+  const interrupted = result => ({accepted: [], failed, pending: result.infrastructure, checked: result});
+  merge(state, [], repo);
+  const baseline = checkBranch(sampling, repo, root, state.base, [], failures);
+  if (baseline.infrastructure) return interrupted(baseline);
+  if (!baseline.passed && !baseline.absentTests)
+    return {accepted: [], failed, pending: 'BASELINE_RED', checked: baseline};
+  const units = suspectsFirst(state, branchUnits(heads), failures, git);
+  const parallel = Boolean(repo.branchCheckCapacityCommand);
+  const deadline = parallel ? Date.now() + repo.branchCheckTimeoutSeconds * 1000 : null;
+  let cases, excluded = false, remaining = heads;
+  for (let index = 0; index < units.length;) {
+    let results;
+    if (parallel) {
+      try { results = parallelBranchChecks(sampling, repo, units.slice(index), root, failures, deadline); }
+      catch (error) { return interrupted({infrastructure: error.infrastructure || 'GATE_INTERRUPTED', error: error.message}); }
+    } else {
+      const unit = units[index], isolated = merge({...state}, unit, repo);
+      results = [isolated.infrastructure || isolated.conflict ? isolated :
+        checkBranch(sampling, repo, root, state.base, unit.map(item => item.address), failures)];
+    }
+    const blocked = results.find(result => result.infrastructure);
+    if (blocked) return interrupted(blocked);
+    const red = [];
+    for (const result of results) {
+      const unit = units[index++];
+      if (result.conflict || result.passed || result.absentTests) continue;
+      red.push({unit, result});
+      for (const item of unit) failed[item.address] = 'BRANCH_GATE_FAIL';
+    }
+    if (!red.length) continue;
+    remaining = heads.filter(item => !failed[item.address]);
+    if (!remaining.length) return {accepted: [], failed, pending: 'TASK_REJECTED'};
+    if (!excluded) {
+      const proofs = red.map(({result, unit}) => confirmationCases(sampling, full, baseline, result, unit, remaining, repo, helpers));
+      if (proofs.every(Boolean)) cases = proofs[0];
+    }
+    const confirm = !excluded && cases && index < units.length;
+    excluded = true;
+    if (!confirm) continue;
+    state.failed = {...state.failed, ...failed};
+    helpers.write(path.join(root, 'lander.json'), state);
+    const reduced = checkedCandidate(state, repo, remaining, root, {confirmation: true, requiredCases: cases});
+    if (reduced.pending !== 'CANDIDATE_NOT_GREEN')
+      return {...reduced, failed: {...failed, ...reduced.failed}};
+    // Resume after the last completed unit. check() remembers the red tree.
+    merge(state, [], repo);
+  }
+  if (!excluded) return resolveBatchFailure(state, repo, heads, failed, root, failures,
+    {...helpers, sample: group => checkBranch(state, repo, root, state.base, group.map(item => item.address), failures)});
+  const result = checkedCandidate(state, repo, remaining, root, {afterSamples: true, requiredCases: cases});
+  return {...result, failed: {...failed, ...result.failed}};
+}
+function checkedCandidate(state, repo, heads, root, options = {}) {
+  const {branchGates, confirmation, requiredCases, afterSamples} = options;
+  const accepted = [], failed = {};
   const customSample = Boolean(repo.failureSampleCommand);
   merge(state, [], repo);
   const interrupted = result => ({accepted: [], failed, pending: result.infrastructure, checked: result});
-  let baselineSample;
-  if (failures) {
-    baselineSample = checkBranch(sampling, repo, root, state.base, [], failures);
-    if (baselineSample.infrastructure) return interrupted(baselineSample);
-    if (!baselineSample.passed && !baselineSample.absentTests)
-      return {accepted:[], failed, pending:'BASELINE_RED', checked:baselineSample};
-  }
-  const orderedUnits = suspectsFirst(state, branchUnits(heads), failures, git);
+  const orderedUnits = branchUnits(heads);
   let samples;
   if (branchGates && repo.branchCheckCapacityCommand && orderedUnits.length) {
-    try { samples = parallelBranchChecks(sampling, repo, orderedUnits, root, failures); }
+    try { samples = parallelBranchChecks(state, repo, orderedUnits, root, null); }
     catch (error) { return interrupted({infrastructure: error.infrastructure || 'GATE_INTERRUPTED', error: error.message}); }
   }
   for (const [index, unit] of orderedUnits.entries()) {
@@ -96,36 +143,19 @@ function checkedCandidate(state, repo, heads, root, branchGates = false, failure
       for (const item of unit) failed[item.address] = 'MERGE_CONFLICT';
     }
     else {
-      if (branchGates && (!excluded || failures)) {
+      if (branchGates) {
         const combined = git(state.checkout, 'rev-parse', 'HEAD');
         // Run the branch on the target alone before assigning a failure to it.
         const isolated = samples ? samples[index] : merge({...state}, unit, repo);
         if (isolated.infrastructure) return interrupted(isolated);
-        const result = isolated.conflict ? null : samples ? isolated : checkBranch(sampling, repo, root, state.base,
-          unit.map(item => item.address), failures);
+        const result = isolated.conflict ? null : samples ? isolated : checkBranch(state, repo, root, state.base,
+          unit.map(item => item.address));
         if (result?.infrastructure) return interrupted(result);
         const branchFailed = result && !result.passed && !result.absentTests;
         git(state.checkout, 'reset', '--hard', branchFailed ? before : combined);
         git(state.checkout, 'clean', '-fdx');
         if (branchFailed) {
           for (const item of unit) failed[item.address] = 'BRANCH_GATE_FAIL';
-          if (failures && !samples && !excluded && !Object.values(failed).includes('MERGE_CONFLICT')) {
-            const remaining = [...accepted, ...orderedUnits.slice(index + 1).flat()];
-            requiredCases = confirmationCases(sampling, baselineSample, result, unit, remaining, repo, helpers);
-            if (requiredCases && index + 1 < orderedUnits.length) {
-              const prefix = state.mergeOrder;
-              state.failed = {...state.failed, ...failed};
-              helpers.write(path.join(root, 'lander.json'), state);
-              const reduced = checkedCandidate(state, repo, remaining, root, false, null, true, [], requiredCases);
-              if (reduced.pending !== 'CANDIDATE_NOT_GREEN')
-                return {...reduced, failed:{...failed, ...reduced.failed}};
-              // Continue at the next unsampled unit. check() remembers the red tree.
-              git(state.checkout, 'reset', '--hard', before);
-              git(state.checkout, 'clean', '-fdx');
-              state.mergeOrder = prefix;
-            }
-          }
-          if (failures) excluded = true;
           continue;
         }
       }
@@ -134,8 +164,6 @@ function checkedCandidate(state, repo, heads, root, branchGates = false, failure
     }
   }
   if (!accepted.length) return {accepted:[], failed, pending:'TASK_REJECTED'};
-  if (failures && !excluded) return resolveBatchFailure(state, repo, accepted, failed, root, failures,
-    {...helpers, sample: group => checkBranch(state, repo, root, state.base, group.map(item => item.address), failures)});
   const checked = check(state, repo, accepted, root, true);
   if (checked.compilerFailure) {
     checked.compilerFailure = compilerOwners(state, accepted, checked.compilerFailure, git);
@@ -147,7 +175,7 @@ function checkedCandidate(state, repo, heads, root, branchGates = false, failure
     const remaining = accepted.filter(item => !failed[item.address]);
     helpers.write(path.join(root, 'lander.json'), {...state, failed:{...state.failed, ...failed}});
     if (!remaining.length) return {accepted:[], failed, pending:'TASK_REJECTED', checked};
-    const reduced = checkedCandidate(state, repo, remaining, root, false, null, true);
+    const reduced = checkedCandidate(state, repo, remaining, root, {confirmation: true});
     return {...reduced, failed:{...failed, ...reduced.failed}};
   }
   if (checked.infrastructure) return interrupted(checked);
@@ -161,7 +189,7 @@ function checkedCandidate(state, repo, heads, root, branchGates = false, failure
     return {...result, failed: {...failed, ...result.failed}};
   }
   if (confirmation) return {accepted: [], failed, pending: 'CANDIDATE_NOT_GREEN', checked};
-  if (failures) return {accepted:[], failed, pending:excluded ? 'TASK_REJECTED' : 'CANDIDATE_NOT_GREEN', checked};
+  if (afterSamples) return {accepted:[], failed, pending:'TASK_REJECTED', checked};
   if (customSample || repo.notReproduced?.command && !repo.noNewRed) {
     const receipt = checked.receipt && read(checked.receipt);
     const log = checked.receipt && path.join(path.dirname(checked.receipt), 'test-report', 'native.log');
@@ -175,12 +203,12 @@ function checkedCandidate(state, repo, heads, root, branchGates = false, failure
           return interrupted({passed:false, infrastructure:'GATE_INTERRUPTED'});
       }
       catch { return interrupted({passed:false, infrastructure:'GATE_INTERRUPTED'}); }
-      return checkedCandidate(state, repo, heads, root, true, tests, false, introduced);
+      return diagnoseFiles(accepted, failed, checked, tests, introduced);
     }
     if (customSample) return {accepted:[], failed, pending:'CANDIDATE_NOT_GREEN', checked};
   }
   if (!branchGates && repo.branchGateCommands) {
-    return checkedCandidate(state, repo, heads, root, true);
+    return checkedCandidate(state, repo, heads, root, {branchGates: true});
   }
   const baseline = check(state, repo, [], root);
   if (baseline.infrastructure) return interrupted(baseline);
@@ -207,7 +235,7 @@ function checkedCandidate(state, repo, heads, root, branchGates = false, failure
     const excluded = {...failed, ...Object.fromEntries(unit.map(item => [item.address, 'BRANCH_GATE_FAIL']))};
     if (!remaining.length) return {accepted: [], failed: excluded, pending: 'TASK_REJECTED', checked: result};
     // Reuse the bounded confirmation path. Another refusal must not start another full search.
-    const confirmed = checkedCandidate(state, repo, remaining, root, false, null, true);
+    const confirmed = checkedCandidate(state, repo, remaining, root, {confirmation: true});
     if (red && confirmed.checked && !confirmed.checked.compilerFailure && green(confirmed.checked)) {
       confirmed.accepted = remaining.filter(item => !confirmed.failed[item.address]);
       delete confirmed.pending;

@@ -25,7 +25,10 @@ export function introducedTests(state, commit, failures, git) {
 function verifiedRows(state, result, repo, {git, read}, passed, full) {
   if (!result?.receipt || result.infrastructure || result.incomplete || result.compilerFailure) return null;
   const receipt = read(result.receipt), report = receipt.test_report;
-  if (receipt.base !== result.commit || receipt.tree !== git(state.checkout, 'rev-parse', result.commit + '^{tree}') ||
+  const proof = result.workerProof;
+  if (proof && proof.commit !== result.commit) return null;
+  const tree = proof ? proof.tree : git(state.checkout, 'rev-parse', result.commit + '^{tree}');
+  if (receipt.base !== result.commit || receipt.tree !== tree ||
       receipt.execution_finished !== true || receipt.interrupted || receipt.passed !== passed ||
       receipt.checks.some(row => row.timed_out !== false) || receipt.checks.at(-1).exit_code !== (passed ? 0 : 1) ||
       !Object.keys(repo.testReport).every(key => report[key] === repo.testReport[key]) ||
@@ -42,8 +45,7 @@ function exactCase(rows, {test, file, marker}, outcome) {
 }
 
 // Return the obligations for the reduced full gate. Uncertain evidence keeps the ordinary search.
-export function confirmationCases(state, baseline, isolated, unit, remaining, repo, helpers) {
-  const full = state.fullCheckHistory?.at(-1);
+export function confirmationCases(state, full, baseline, isolated, unit, remaining, repo, helpers) {
   if (!remaining.length || baseline?.commit !== state.base || !isolated.failedTests?.length) return null;
   try {
     const original = verifiedRows(state, full, repo, helpers, false, true);
@@ -66,7 +68,8 @@ export function confirmationCases(state, baseline, isolated, unit, remaining, re
         !target.some(row => row.file === file && row.outcome === 'pass')) return null;
     const entry = ref => helpers.git(state.checkout, '--literal-pathspecs', 'ls-tree', ref, '--', file);
     const base = entry(state.base), changed = entry(full.commit);
-    if (!base || !changed || base === changed || entry(isolated.commit) !== changed ||
+    const isolatedEntry = isolated.workerProof ? isolated.workerProof.entry : entry(isolated.commit);
+    if (!base || !changed || base === changed || isolatedEntry !== changed ||
         helpers.git(state.checkout, 'cat-file', 'blob', full.commit + ':' + file).split(marker).length !== 2 ||
         !unit.some(item => entry(item.head) === changed) || !remaining.every(item => entry(item.head) === base)) return null;
     return [{file, test, marker, introduced: true}];
@@ -170,6 +173,13 @@ export function checkBranch(state, repo, root, before, tasks, failures = null, h
     }
   } finally { fs.closeSync(log); }
   const evidence = {...result, base:before, commit, attempt, tasks, introducedTests:state.introducedTests};
+  // The parent cannot resolve the isolated commit after the worker removes its private clone.
+  if (state.isolatedBranchCheck && result.failedTests?.length) {
+    const proof = {commit, tree: git(state.checkout, 'rev-parse', commit + '^{tree}')};
+    if (state.introducedTests?.length === 1)
+      proof.entry = git(state.checkout, '--literal-pathspecs', 'ls-tree', commit, '--', state.introducedTests[0].file);
+    evidence.workerProof = proof;
+  }
   attempts.push(evidence);
   write(path.join(attempt, 'artifacts/branch-check.json'), evidence);
   return evidence;
