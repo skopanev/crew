@@ -1,6 +1,37 @@
 import fs from 'node:fs';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import path from 'node:path';
 import {createHash, randomUUID} from 'node:crypto';
+
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const buildKey = (repo, heads) => digest(['compiler-isolation-v1', repo, heads.toSorted()]);
+const candidateKey = (base, repo, heads) => digest([base, heads.toSorted(), repo]);
+
+// Check the target only for a known unresolved set. A changed head bypasses the refusal immediately.
+export function priorBuildRefusal(repo, signal) {
+  if (!repo?.redCandidateCache) return;
+  let cache;
+  try { cache = JSON.parse(fs.readFileSync(repo.redCandidateCache, 'utf8')); }
+  catch { return; }
+  const refused = new Set(Object.values(cache ?? {}).filter(row => row?.code === 'BUILD_FAILED' && row.buildKey)
+    .map(row => row.buildKey));
+  if (!refused.size) return;
+  let target;
+  return async heads => {
+    const key = buildKey(repo, heads);
+    if (!refused.has(key)) return false;
+    const ref = 'refs/heads/' + repo.targetBranch;
+    target ??= promisify(execFile)('git', ['-C', repo.path, 'ls-remote', 'origin', ref],
+      {signal, timeout:10000, env:{...process.env, GIT_TERMINAL_PROMPT:'0'}})
+      .then(({stdout}) => stdout.trim().split('\t')).catch(() => []);
+    const [base, name] = await target;
+    signal?.throwIfAborted();
+    if (!base || name !== ref) return false;
+    const saved = cache[candidateKey(base, repo, heads)];
+    return saved?.code === 'BUILD_FAILED' && saved.buildKey === key;
+  };
+}
 
 export function candidatePolicy(state, repo, heads, check, git) {
   const file = repo.redCandidateCache;
@@ -8,7 +39,6 @@ export function candidatePolicy(state, repo, heads, check, git) {
     throw new Error('redCandidateCache must name an absolute file');
   }
   // A changed target, candidate or check configuration invalidates the remembered refusal.
-  const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
   const units = new Map();
   for (const item of heads) {
     const unit = item.branch || item.address;
@@ -34,9 +64,10 @@ export function candidatePolicy(state, repo, heads, check, git) {
     }
   }
   const selected = heads.filter(item => !excluded[item.address]);
-  const key = digest([state.base, selected.map(item => item.head).sort(), repo]);
+  const hashes = selected.map(item => item.head);
+  const key = candidateKey(state.base, repo, hashes);
   if (file) {
-    if (red[key]) {
+    if (red[key] && (red[key].code !== 'BUILD_FAILED' || red[key].buildKey === buildKey(repo, hashes))) {
       const saved = typeof red[key] === 'string' ? {code: 'BASELINE_RED', at: red[key]} : red[key];
       return {accepted: [], failed: excluded, pending: saved.code, deferred: [],
         ...(saved.batchInteraction ? {batchInteraction: saved.batchInteraction} : {}),
@@ -58,8 +89,10 @@ export function candidatePolicy(state, repo, heads, check, git) {
       failed: Object.fromEntries(unit.map(item => [item.address, 'BRANCH_INCOMPLETE']))};
     changed = true;
   }
-  if (file && ['BASELINE_RED', 'BUILD_FAILED', 'BATCH_INTERACTION'].includes(result.pending)) {
+  if (file && !Object.keys(result.failed).length &&
+      ['BASELINE_RED', 'BUILD_FAILED', 'BATCH_INTERACTION'].includes(result.pending)) {
     red[key] = {code: result.pending, at: new Date().toISOString(),
+      ...(result.pending === 'BUILD_FAILED' ? {buildKey:buildKey(repo, hashes)} : {}),
       ...(result.batchInteraction ? {batchInteraction: result.batchInteraction} : {}),
       ...(result.checked?.compilerFailure ? {compilerFailure: result.checked.compilerFailure} : {})};
     changed = true;

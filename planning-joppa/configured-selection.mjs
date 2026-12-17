@@ -65,6 +65,18 @@ async function selectConfiguredOnce({config, root, tokenFile, signal, rows, pool
   };
   let count=0,filtered=0,next=null,queueComplete=true;
   if(pool.size>=concurrency)return {count,filtered,next,candidates,queue,occupied,stats,queueComplete:false};
+  // Give the least recently served repository the next turn. Keep the original profile indices for claims.
+  if (concurrency === 1 && profiles.length > 1 && profiles.every(({profile}) =>
+    profile.batch && typeof profile.selection?.data?.repository === 'string')) {
+    const last = new Map();
+    for (const row of rows) {
+      if (row.active) continue;
+      const repository = row.repository ?? profiles.find(({profile}) => row.slot && row.slot === profile.slot)?.profile.selection.data.repository;
+      if (repository) last.set(repository, Math.max(last.get(repository) || 0, Date.parse(row.start) || 0));
+    }
+    const served = entry => last.get(entry.profile.selection.data.repository) || 0;
+    profiles.sort((a,b) => served(a) - served(b));
+  }
   const passes=grouped?[{profile:{...config,selection,inputs:undefined}}]:config.priority_children&&profiles.length>1?[...profiles.map(entry=>({...entry,priority:true})),
     ...profiles.map(entry=>({...entry,priority:false}))]:profiles;
   for(const entry of passes){

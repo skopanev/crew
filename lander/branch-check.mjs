@@ -1,7 +1,25 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-function runFailedFiles(state, repo, attempt, log, commit, failures, {runGate, read}) {
+// Bind a new case to a literal marker in the same tracked file at both pinned revisions.
+export function introducedTests(state, commit, failures, git) {
+  const cases = [];
+  for (const [file, names] of failures) {
+    for (const test of names) {
+      const marker = test.match(/ > (\[test_id:[A-Za-z0-9_-]+\])(?: |$)/)?.[1];
+      if (!marker) continue;
+      const regular = ref => /^100(?:644|755) blob /.test(
+        git(state.checkout, '--literal-pathspecs', 'ls-tree', ref, '--', file));
+      if (!regular(state.base) || !regular(commit)) continue;
+      const contains = ref => git(state.checkout, 'cat-file', 'blob', ref + ':' + file).includes(marker);
+      if (!contains(state.base) && contains(commit)) cases.push({file, test, marker, commit});
+    }
+  }
+  return cases;
+}
+
+function runFailedFiles(state, repo, attempt, log, commit, failures, {runGate, read, git}) {
+  const absentTests = [];
   let result;
   const groups = repo.failureSampleCommand ? [failures] : failures.map(entry => [entry]);
   for (const group of groups) {
@@ -21,18 +39,39 @@ function runFailedFiles(state, repo, attempt, log, commit, failures, {runGate, r
     if (receipt.base === commit && receipt.unchanged === true && result.incomplete)
       return names.size ? {...result, infrastructure: 'GATE_INCOMPLETE'} : result;
     if (receipt.base !== commit || receipt.unchanged !== true || !Array.isArray(rows) ||
-        !rows.length || rows.some(row => !files.includes(row.file))) return {...result, infrastructure:'GATE_INTERRUPTED'};
+        !rows.length || rows.some(row => !files.includes(row.file))) return {...result, passed:false, infrastructure:'GATE_INTERRUPTED'};
+    const interrupted = {...result, passed:false, infrastructure:'GATE_INTERRUPTED'};
+    const introduced = state.introducedTests?.filter(item => names.has(item.test)) ?? [];
+    if (introduced.length) {
+      if (!receipt.execution_finished || receipt.test_report.error || receipt.interrupted) return interrupted;
+      for (const {file, test, marker} of introduced) {
+        const present = git(state.checkout, 'cat-file', 'blob', commit + ':' + file).includes(marker);
+        const matches = rows.filter(row => row.test === test);
+        if (present) {
+          if (matches.length !== 1 || matches[0].file !== file || !['pass','fail'].includes(matches[0].outcome))
+            return interrupted;
+        } else {
+          if (matches.length || rows.some(row => row.test?.includes(marker)) ||
+              !rows.some(row => row.file === file && row.outcome === 'pass')) return interrupted;
+          absentTests.push(test);
+          names.delete(test);
+        }
+      }
+    }
     const outcomes = new Map(rows.filter(row => names.has(row.test)).map(row => [row.test, row.outcome]));
     const failedTests = rows.filter(row => row.outcome === 'fail').map(row => row.test);
-    if (failedTests.length) return {passed:false, receipt:result.receipt, failedTests};
+    if (failedTests.length) {
+      if (introduced.length && !failedTests.some(test => names.has(test))) return interrupted;
+      return {passed:false, receipt:result.receipt, failedTests};
+    }
     if (!names.size && files.some(file => !rows.some(row => row.file === file && row.outcome === 'pass')))
       return {...result, passed: false, infrastructure: 'GATE_INCOMPLETE'};
-    if ([...names].some(name => outcomes.get(name) !== 'pass')) return {...result, infrastructure:'GATE_INTERRUPTED'};
-    if (!result.passed) return {...result, infrastructure:'GATE_INTERRUPTED'};
+    if ([...names].some(name => outcomes.get(name) !== 'pass')) return {...result, passed:false, infrastructure:'GATE_INTERRUPTED'};
+    if (!result.passed) return {...result, passed:false, infrastructure:'GATE_INTERRUPTED'};
     // The sample confirms these cases. Landing still requires a full gate.
     result = {...result, passed:true};
   }
-  return result;
+  return absentTests.length ? {...result, passed:false, absentTests} : result;
 }
 
 export function checkBranch(state, repo, root, before, tasks, failures = null, helpers) {
@@ -40,6 +79,8 @@ export function checkBranch(state, repo, root, before, tasks, failures = null, h
   const commit = git(state.checkout, 'rev-parse', 'HEAD');
   const selected = failures && [...failures].filter(([file]) => /^100(?:644|755) blob /.test(
     git(state.checkout, '--literal-pathspecs', 'ls-tree', commit, '--', file)));
+  if (state.introducedTests?.some(item => !selected?.some(([file]) => file === item.file)))
+    return {passed:false, infrastructure:'GATE_INTERRUPTED'};
   if (selected && !selected.length) return {passed:true};
   const attempts = state.branchChecks ??= [];
   const checks = path.join(root, 'checks');
@@ -64,7 +105,7 @@ export function checkBranch(state, repo, root, before, tasks, failures = null, h
       }
     }
   } finally { fs.closeSync(log); }
-  const evidence = {...result, base:before, commit, attempt, tasks};
+  const evidence = {...result, base:before, commit, attempt, tasks, introducedTests:state.introducedTests};
   attempts.push(evidence);
   write(path.join(attempt, 'artifacts/branch-check.json'), evidence);
   return evidence;

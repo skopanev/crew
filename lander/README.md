@@ -1,6 +1,10 @@
 # Lander
 
 After a red full gate, configured file samples check the failed files on the target and isolated branches.
+For a case with a literal `[test_id:…]` marker, Lander compares the tracked file on the target and the failed candidate.
+If the candidate adds the marker, a clean target sample records the missing case in `absentTests`.
+The case has no passing result there. A checkout with the marker must report that exact case.
+A missing or skipped result there stops diagnosis. An isolated failure requires a matching failed case.
 Every isolated failure leaves the candidate before one confirming full gate. That confirmation checks the reduced candidate.
 This focused path permits one full confirmation after a green combined sample. It does not start another full search after that confirmation fails.
 Before an additional full gate starts, its command time limits must fit the remaining budget, with 60 seconds reserved.
@@ -33,7 +37,18 @@ With `redCandidateCache`, a proven BRANCH_INCOMPLETE refusal also excludes that 
 Its identity includes the target commit, Task addresses, branch heads, repository settings, and workflow hash.
 A changed identity requires new evidence. Cached refusals retain the original sample proof and failure note.
 
-A compiler diagnostic stops the candidate with `BUILD_FAILED` before branch test isolation.
+For a compiler error, Lander checks the same target without the branches.
+A failed setup uses the same setup command. A failed gate uses full checks.
+After a green target, Lander narrows the failing prefix and checks one branch alone.
+Only the same diagnostic from the same failed command on that branch permits `BRANCH_GATE_FAIL`.
+The remaining branches need a full green gate. An unresolved failure leaves the branches pending.
+With `redCandidateCache`, the dispatcher skips a known unresolved build before claim when the target, heads and repository settings still match.
+Older build refusals without isolation evidence get a fresh check.
+
+With one worker, repository batch profiles use the least recent run time first.
+This applies to both `slots` and `inputs`. Equal times keep configuration order.
+Each profile keeps its batch limits and admission checks.
+
 `compilerFailurePatterns` can replace the default TypeScript and missing-export patterns for each repository.
 The result keeps the diagnostic output and the branches that changed the named source files.
 Ambiguous ownership remains unresolved. It never rejects a randomly selected branch.

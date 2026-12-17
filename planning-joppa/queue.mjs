@@ -4,6 +4,7 @@ import {api} from '../lane-launcher/joppa.mjs';
 import {urgentBatchSettings, urgentParents, busyUrgentGroups} from './urgent-batch.mjs';
 import {validateNodeFilter} from '../lane-launcher/task-filter.mjs';
 import {batchSettings, batchField, batchReady, batchProjection, batchItems, batchQueue, batchUrgent, batchMixesUrgent} from './flow-batch.mjs';
+import {priorBuildRefusal} from '../lander/candidate-policy.mjs';
 import {retryPolicy} from './retry.mjs';
 import {nativeChildFilter} from './child-filter.mjs';
 import {admissionSettings} from './configured-admission.mjs';
@@ -142,6 +143,7 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
     partial: (stats.selectionIssues ?? []).slice(initialIssues).some(issue => issue.code === 'SELECTION_PARTIAL')});
   const priorityTag = urgentTag(config);
   const waitUrgent = batch?.wait_for_urgent && priorityTag, mixUrgent = batchMixesUrgent(batch) && priorityTag;
+  const refusals = new Map();
   const ready = async full => {
     const parents = mixUrgent && eligible.length ? await urgentParents(read, priorityTag) : undefined;
     const ordered = parents ? [...eligible.filter(row => batchUrgent(row, priorityTag, parents)),
@@ -162,6 +164,15 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
         }
       }
       if ((full && size < batch.size && !(urgent && !mixUrgent)) || !batchReady(batch,items,priorityTag,parents)) continue;
+      if (batch.by === 'data.repository' && batch.unit_field === 'data.delivery.branch' && Array.isArray(config.repositories)) {
+        const repo = config.repositories.find(item => item.id === repository);
+        if (!refusals.has(repository)) refusals.set(repository, priorBuildRefusal(repo, signal));
+        const blocked = refusals.get(repository);
+        if (blocked && await blocked(items.map(item => batchField(item, 'data.delivery.head')))) {
+          (stats.waiting ??= {}).BUILD_FAILED = items.length;
+          continue;
+        }
+      }
       return items[0];
     }
     return null;

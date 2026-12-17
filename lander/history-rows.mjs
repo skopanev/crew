@@ -15,7 +15,7 @@ export function historyRows(root, present, scope) {
     const pace = landingPace(null, null, null, row), count = pace?.paceCount || 0;
     const code = row.reason_code || 'INTERRUPTED', status = count ? count === row.batch_size ? 'READY' : 'PARTIAL' : 'BLOCKED';
     return [{ticket: (row.tasks || []).join(', '), batchLabel: `${row.batch_size} Tasks`,
-      ac: row.selected || row.tasks?.[0], runFolder: path.join(root, row.run_id),
+      ac: row.selected || row.tasks?.[0], repository:row.repository, runFolder: path.join(root, row.run_id),
       runId: row.run_id.slice(20), engine: row.engine?.version, start: row.started_at, end: row.ended_at,
       active: false, status, reasonCode: code, displayStatus: count ? `LANDED ${count}/${row.batch_size}` : code,
       stage: code, outcomeTone: count ? 'ready' : 'red', ...pace,

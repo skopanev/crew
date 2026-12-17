@@ -98,7 +98,8 @@ export function check(state, repo, heads, root, premerged = false) {
   let result;
   try {
     const setup = prepare(state, repo, attempt, log);
-    if (!setup.passed) result = {...setup, infrastructure:setup.infrastructure ?? 'GATE_INTERRUPTED'};
+    if (!setup.passed) result = {...setup, preflight:true,
+      infrastructure:setup.infrastructure ?? (setup.compilerFailure ? undefined : 'GATE_INTERRUPTED')};
     else if (!enoughTime()) result = noBudget();
     else {
       state.fullCheckCount = (state.fullCheckCount || 0) + 1;
@@ -190,7 +191,7 @@ export function candidate(state, repo, heads, root) {
     if (restoreCandidate(state, repo, selected, root)) {
       const checked = check(state, repo, selected, root, true);
       delete state.resumeReceipt;
-      if (checked.incomplete) return {...evaluateCandidate(state, repo, selected, root,
+      if (checked.incomplete || checked.compilerFailure) return {...evaluateCandidate(state, repo, selected, root,
         {git, merge, read, write, prepare, runGate, check, branchUnits, tolerates, tooling}), deferred: []};
       return {accepted: checked.passed ? selected : [], failed: {}, checked, deferred: [],
         ...(checked.passed ? {} : {pending: checked.infrastructure || 'GATE_FAILED'})};
@@ -203,6 +204,7 @@ export function isolatedBranch({state, repo, unit, root, index, failures}) {
   const parent = fs.realpathSync(path.dirname(state.checkout));
   const isolated = create({...repo, path: state.checkout, targetBranch: state.target}, parent, `branch-${index}`);
   isolated.base = state.base;
+  isolated.introducedTests = state.introducedTests;
   isolated.branchChecks = Array(index).fill(null);
   isolated.isolatedBranchCheck = true;
   try {

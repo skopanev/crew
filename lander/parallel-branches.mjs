@@ -20,7 +20,7 @@ export function parallelBranchSettings(repo) {
 export function parallelBranchChecks(state, repo, units, root, failures) {
   const settings = parallelBranchSettings(repo);
   if (!settings) return null;
-  const job = {state: {checkout: state.checkout, base: state.base, target: state.target},
+  const job = {state: {checkout: state.checkout, base: state.base, target: state.target, introducedTests: state.introducedTests},
     repo, units, root: path.resolve(root), settings, offset: state.branchChecks?.length || 0,
     failures: failures ? [...failures].map(([file, names]) => [file, [...names]]) : null};
   const result = spawnSync(process.execPath, [fileURLToPath(new URL('./parallel-driver.mjs', import.meta.url))],
