@@ -37,9 +37,57 @@ export function compilerFailure(attempt, patterns = defaults) {
   return diagnostics.length ? {code: 'BUILD_FAILED', diagnostics} : null;
 }
 
+// Resolve package names from the failed candidate, never from installed dependencies.
+function workspaceRoots(checkout, tracked, git) {
+  const roots = new Map();
+  if (!tracked.has('package.json')) return roots;
+  const manifest = file => JSON.parse(git(checkout, 'cat-file', 'blob', 'HEAD:' + file));
+  try {
+    const {workspaces} = manifest('package.json');
+    const patterns = Array.isArray(workspaces) ? workspaces : workspaces?.packages;
+    if (!Array.isArray(patterns) || patterns.some(pattern => typeof pattern !== 'string' || pattern.startsWith('!')))
+      return roots;
+    for (const file of tracked) {
+      if (!file.endsWith('/package.json')) continue;
+      const dir = path.posix.dirname(file);
+      if (!patterns.some(pattern => path.posix.matchesGlob(dir, pattern.replace(/^\.\//, '').replace(/\/$/, '')))) continue;
+      const {name} = manifest(file);
+      if (typeof name === 'string') roots.set(name, roots.has(name) ? null : dir);
+    }
+    return roots;
+  } catch { return new Map(); }
+}
+
 export function compilerOwners(state, heads, failure, git) {
-  const tracked = git(state.checkout, 'ls-files', '-z').split('\0').filter(Boolean);
-  const files = tracked.filter(file => failure.diagnostics.some(row => row.message.includes(file)));
+  const tracked = new Set(git(state.checkout, 'ls-files', '-z').split('\0').filter(Boolean));
+  const found = new Set();
+  let roots;
+  for (const {message} of failure.diagnostics) {
+    const prefix = /^\s*(?!error TS\d+:)((?:@[\w.-]+\/)?[\w.-]+)\s+[\w.:-]+:\s+/.exec(message);
+    const text = message.slice(prefix?.[0].length ?? 0).trimStart();
+    const location = /^(.+?)(?=\(\d+,\s*\d+\)|:\d+(?:\D|$)|:?\s+(?:- )?error TS\d+:)/.exec(text);
+    let file = location?.[1].replace(/^\.\//, '');
+    if (file?.startsWith(state.checkout + '/')) file = file.slice(state.checkout.length + 1);
+    else if (prefix) {
+      if (!file) continue;
+      roots ??= workspaceRoots(state.checkout, tracked, git);
+      const dir = roots.get(prefix[1]);
+      if (!dir || file.includes('\\') || file.split('/').some(part => !part || part === '.' || part === '..')) continue;
+      const relative = dir + '/' + file;
+      if (file.startsWith(dir + '/') && tracked.has(file)) {
+        if (tracked.has(relative)) continue;
+      } else file = relative;
+    }
+    if (tracked.has(file)) found.add(file);
+    else if (!prefix) {
+      // A missing-export message can quote a path before another location.
+      for (const match of text.matchAll(/"([^"]+)"|'([^']+)'|[^\s"']+/g)) {
+        const token = (match[1] ?? match[2] ?? match[0]).replace(/^\.\//, '');
+        if (tracked.has(token)) found.add(token);
+      }
+    }
+  }
+  const files = [...tracked].filter(file => found.has(file));
   const owners = heads.filter(item => git(state.checkout, 'diff', '--name-only', '-z',
     `${state.base}...${item.head}`).split('\0').some(file => files.includes(file)));
   return {...failure, files, owners: owners.map(({address, branch, head}) => ({address, branch, head})),
