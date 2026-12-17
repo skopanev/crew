@@ -4,7 +4,7 @@ import {pathToFileURL} from 'node:url';
 import {passingTests} from './acceptance.mjs';
 import {doneTaskStage, nodeAssignee, nodePages, saveNode} from '../lane-launcher/joppa-nodes.mjs';
 import {api, batchRequest, mutateTasks} from '../lane-launcher/joppa-common.mjs';
-import {readDetails} from '../lane-launcher/joppa-api.mjs';
+import {closeJoppaClients, readDetails} from '../lane-launcher/joppa-api.mjs';
 
 const need = (ok, message) => { if (!ok) throw new Error(message); };
 const data = node => node?.document?.data ?? {};
@@ -245,5 +245,5 @@ async function main() {
   } finally { console.log(`<signal:${code}>Preserve the confirmed Task publication result.</signal:${code}>`); }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  main().catch(error => { console.error(error.message); process.exitCode = 2; });
+  main().catch(error => { console.error(error.message); process.exitCode = 2; }).finally(closeJoppaClients);
 }
