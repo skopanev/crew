@@ -1,4 +1,5 @@
 // A configured red pending branch keeps its Task and its reviewed scope during integration repair.
+import {deferConflictingRepair} from './repair-conflict.mjs';
 import {readLanderInput} from '../planning-joppa/lander-input.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -112,7 +113,10 @@ export async function validateRepairTask(config, object, read, expected) {
   if (expected) need(repairCandidate(config, object) && object.document.data.delivery.branch === expected.branch &&
     object.document.data.delivery.head === expected.head, 'the frozen repair marker or branch changed');
   if (!repairCandidate(config, object)) return;
-  repairEvidence(config, object);
+  const repair = repairEvidence(config, object);
+  // Dispatch preflight and the worker both check before the claim. Never interrupt a held repair.
+  if (!expected && repair.reason === 'MERGE_CONFLICT')
+    await deferConflictingRepair(config, taskRepositoryChoice(config, data(object), {required: true}), repair);
   const parent = await read('joppa_objects', {address: object.document.parent});
   need(parent?.address === object.document.parent && parent.historical === false &&
     parent.document?.present === true && !nodeAssignee(parent) && repairParentReady(config, parent),
