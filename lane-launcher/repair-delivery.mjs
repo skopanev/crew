@@ -12,7 +12,8 @@ const data = node => node.document?.data ?? node.data ?? node;
 const value = (node, key) => node.document?.data?.[key] ?? node.data?.[key] ?? node['data.' + key];
 const digest = (node, policy) => {
   const authored = {...node.document.data};
-  for (const key of ['delivery', 'priority', policy.attemptField, ...Object.keys(policy.redData)]) delete authored[key];
+  // Tester updates its run state after it saves the failed branch evidence.
+  for (const key of ['delivery', 'priority', 'tester', policy.attemptField, ...Object.keys(policy.redData)]) delete authored[key];
   return contractDigest({...node, document: {...node.document, data: authored}});
 };
 
