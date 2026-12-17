@@ -38,6 +38,6 @@ export function recordHistory(config, folder, {finished = false} = {}) {
     failed_tasks: state.failed ?? {}, failed_task: Object.keys(state.failed ?? {})[0] ?? null, minutes: Math.round(elapsed / 60 * 100) / 100,
     started_at: started, ended_at: ended, reason_code: error.code === 'E_DEADLINE' ? 'TIMEOUT' : result.reason_code || state.pending || null,
     publication_confirmed: confirmed, first_error: first ?? null, compiler_failure: Object.keys(compiler).length ? compiler : null,
-    cloud, delivery: {head: state.landed ?? null}, candidate: state.checkpoint ?? null, merge_order: state.mergeOrder ?? [],
+    cloud, delivery: {head: state.landed ?? null}, candidate: state.checkpoint ?? null, merge_order: state.checkpoint?.mergeOrder ?? state.mergeOrder ?? [],
     batch_interaction: state.batchInteraction ?? null, updated_at: now});
 }

@@ -110,7 +110,9 @@ function checkedCandidate(state, repo, heads, root, branchGates = false, failure
   }
   for (const [index, unit] of orderedUnits.entries()) {
     const before = git(state.checkout,'rev-parse','HEAD');
-    const merged = merge(state, unit, repo, false);
+    // Commit the whole unit to the candidate order only after it survives isolation.
+    const combinedState = {...state, mergeOrder: [...(state.mergeOrder ?? [])]};
+    const merged = merge(combinedState, unit, repo, false);
     if (merged.infrastructure) return {accepted:[],failed,pending:merged.infrastructure,checked:merged};
     if (merged.conflict) {
       git(state.checkout,'reset','--hard',before);
@@ -121,7 +123,7 @@ function checkedCandidate(state, repo, heads, root, branchGates = false, failure
       if (branchGates && (!excluded || failures)) {
         const combined = git(state.checkout, 'rev-parse', 'HEAD');
         // Run the branch on the target alone before assigning a failure to it.
-        const isolated = samples ? samples[index] : merge(state, unit, repo);
+        const isolated = samples ? samples[index] : merge({...state}, unit, repo);
         if (isolated.infrastructure) return interrupted(isolated);
         const result = isolated.conflict ? null : samples ? isolated : checkBranch(sampling, repo, root, state.base,
           unit.map(item => item.address), failures);
@@ -143,6 +145,7 @@ function checkedCandidate(state, repo, heads, root, branchGates = false, failure
           continue;
         }
       }
+      state.mergeOrder = combinedState.mergeOrder;
       accepted.push(...unit);
     }
   }

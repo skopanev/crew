@@ -33,7 +33,7 @@ export function saveCandidate(state, repo, heads, root) {
   const commits = git(state.checkout, 'log', '--reverse', '--first-parent', '--format=%H %P %s', state.base + '..HEAD').split('\n').filter(Boolean);
   const value = {schema: 1, hash, repository: repo.id, base: state.base, commit, tree, heads, commits, renumbers,
     writerPid: process.pid, host: os.hostname(),
-    mergeOrder: state.mergeOrder || [], proofFolder, bundle: commit === state.base ? null : bundle,
+    mergeOrder: [...(state.mergeOrder || [])], proofFolder, bundle: commit === state.base ? null : bundle,
     bundleSha256: commit === state.base ? null : digest(bundle)};
   const file = path.join(folder, 'candidate.json'), temporary = file + '.' + randomUUID();
   try { fs.writeFileSync(temporary, JSON.stringify(value), {mode: 0o600}); fs.renameSync(temporary, file); }
@@ -45,6 +45,25 @@ export function saveCandidate(state, repo, heads, root) {
     checked: {commit, tree, retainCheckout: true, attempt: state.checked?.attempt}}));
   return value;
 }
+// Recover the actual merge chain if a saved order describes an isolated sample.
+function restoredOrder(state, saved, heads) {
+  const order = saved.mergeOrder;
+  if (Array.isArray(order) && (order.at(-1)?.after ?? state.base) === saved.commit &&
+      order.every((row, i) => row?.before === (i ? order[i - 1].after : state.base) &&
+        heads.some(item => item.head === row.head && item.branch === row.branch))) return order;
+  const log = git(state.checkout, 'log', '--reverse', '--first-parent', '--format=%H %P %s', state.base + '..HEAD');
+  const recovered = [];
+  for (const line of log.split('\n').filter(Boolean)) {
+    const [after, before, head, ...subject] = line.split(' ');
+    const branches = new Set(heads.filter(item => item.head === head).map(item => item.branch));
+    const message = subject.join(' ');
+    if (branches.size !== 1 || before !== (recovered.at(-1)?.after ?? state.base) ||
+        !['Integrate checked Task branch', 'Renumber migrations'].includes(message)) return [];
+    recovered.push({branch: [...branches][0], head, before, after, renumbered: message === 'Renumber migrations'});
+  }
+  return recovered;
+}
+
 export function restoreCandidate(state, repo, heads, root) {
   if (repo.resumeGates !== true) return false;
   const {folder, hash} = identity(state, repo, heads, root);
@@ -71,7 +90,7 @@ export function restoreCandidate(state, repo, heads, root) {
   git(state.checkout, 'reset', '--hard', saved.commit);
   git(state.checkout, 'clean', '-fdx');
   if (git(state.checkout, 'rev-parse', 'HEAD^{tree}') !== saved.tree) throw new Error('Candidate bundle tree differs');
-  state.mergeOrder = saved.mergeOrder;
+  state.mergeOrder = restoredOrder(state, saved, heads);
   state.resumeReceipt = receipt;
   console.error('LANDER_RESUME: exact candidate ' + saved.commit + '; receipt ' + receipt);
   return true;
