@@ -68,11 +68,18 @@ export function taskQuery(config, {limit = 1, exclusions} = {}) {
     const parent = config.joppa.filter?.parent;
     const urgent = (query.tiers || []).filter(tier => tier.data_any?.tags?.includes(urgentTag(config)));
     const ordinary = (query.tiers || [{}]).filter(tier => !urgent.includes(tier));
-    // Joppa 0a9d540: a parent list is one native scope.
-    query.tiers = urgent.concat([parent].map(parent => ({...(parent === undefined ? {} : {parent}),
-      ...(config.joppa.filter?.depth === undefined ? {} : {depth: config.joppa.filter.depth}), data: {...config.joppa.filter.data, ...policy.redData},
-      data_any: {tags: [policy.redTag]},
-      data_none: {tags: (config.joppa.excludeTags || []).filter(tag => tag !== policy.redTag)}})), ordinary);
+    const repair = {...(parent === undefined ? {} : {parent}),
+      ...(config.joppa.filter?.depth === undefined ? {} : {depth: config.joppa.filter.depth}),
+      data: {...config.joppa.filter.data, ...policy.redData}, data_any: {tags: [policy.redTag]},
+      data_none: {tags: (config.joppa.excludeTags || []).filter(tag => tag !== policy.redTag)}};
+    // Count and select the same union. A missing counter means zero. Only a marked
+    // branch is a repair, so an ordinary Task keeps its place even with an old counter.
+    const count = policy.attemptField + '.count';
+    const belowLimit = tier => [{...tier, empty: [count]}, {...tier, range: {[count]: {lt: policy.maxAttempts}}}];
+    const nonRepair = tier => [{...tier, not_data: {...policy.redData, tags: [policy.redTag]}},
+      {...tier, empty: ['delivery.branch']}];
+    query.tiers = [...urgent.flatMap(tier => [...nonRepair(tier), ...belowLimit(tier)]),
+      ...belowLimit(repair), ...ordinary.flatMap(nonRepair)];
   }
   return excludeQuery(query, exclusions);
 }
