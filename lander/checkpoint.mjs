@@ -47,14 +47,21 @@ export function saveCandidate(state, repo, heads, root) {
 }
 // Recover the actual merge chain if a saved order describes an isolated sample.
 function restoredOrder(state, saved, heads) {
-  const order = saved.mergeOrder;
-  if (Array.isArray(order) && (order.at(-1)?.after ?? state.base) === saved.commit &&
-      order.every((row, i) => row?.before === (i ? order[i - 1].after : state.base) &&
-        heads.some(item => item.head === row.head && item.branch === row.branch))) return order;
   const log = git(state.checkout, 'log', '--reverse', '--first-parent', '--format=%H %P %s', state.base + '..HEAD');
+  const commits = log.split('\n').filter(Boolean).map(line => line.split(' '));
+  const order = saved.mergeOrder;
+  // A head already in the target can have an order entry without a merge commit.
+  let index = 0;
+  if (Array.isArray(order) && (order.at(-1)?.after ?? state.base) === saved.commit &&
+      order.every((row, i) => {
+        if (!row || row.before !== (i ? order[i - 1].after : state.base) ||
+            !heads.some(item => item.head === row.head && item.branch === row.branch)) return false;
+        if (row.before === row.after) return true;
+        const [after, before, head] = commits[index++] ?? [];
+        return after === row.after && before === row.before && head === row.head;
+      }) && index === commits.length) return order;
   const recovered = [];
-  for (const line of log.split('\n').filter(Boolean)) {
-    const [after, before, head, ...subject] = line.split(' ');
+  for (const [after, before, head, ...subject] of commits) {
     const branches = new Set(heads.filter(item => item.head === head).map(item => item.branch));
     const message = subject.join(' ');
     if (branches.size !== 1 || before !== (recovered.at(-1)?.after ?? state.base) ||
