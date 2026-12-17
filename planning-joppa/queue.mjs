@@ -89,22 +89,23 @@ export function flowSettings(config) {
 
 // Stop when the available slots are full or the server has no more candidates.
 export async function nextConfiguredItem(config, tokenFile, signal, skip = () => false, stats = {},
-  {freeSlots = config.concurrency ?? 1, read: suppliedRead} = {}) {
+  {freeSlots = config.concurrency ?? 1, read: suppliedRead, snapshot = false, partial = false} = {}) {
   config = normalizeUrgent(config);
   const flow = flowSettings(config);
   if (flow.inputs) {
-    let count = 0, filtered = 0, exhausted = true;
+    let count = 0, filtered = 0, exhausted = true, incomplete = false;
     const queue = [], candidates = [];
     for (const [input, profile] of flow.inputs.entries()) {
       if (candidates.length >= freeSlots) { exhausted = false; break; }
       const result = await nextConfiguredItem({...config, ...profile, inputs: undefined}, tokenFile, signal,
         async (...args) => candidates.some(row => row.address === args[0].address) || await skip(...args), stats,
-        {freeSlots: profile.slot ? 1 : freeSlots-candidates.length, read: suppliedRead});
+        {freeSlots: profile.slot ? 1 : freeSlots-candidates.length, read: suppliedRead, snapshot, partial});
       count += result.count; filtered += result.filtered; queue.push(...result.queue);
       exhausted &&= result.exhausted;
       candidates.push(...result.candidates.map(row => ({...row, input, ...(profile.slot ? {slot: profile.slot} : {})})));
+      if (result.partial) { incomplete = true; break; }
     }
-    return {count, filtered, next:candidates[0] ?? null, candidates, queue, exhausted};
+    return {count, filtered, next:candidates[0] ?? null, candidates, queue, exhausted, partial: incomplete};
   }
 
   const service = {joppa: {url: config.url, mcpCommand: config.mcp_command}};
@@ -118,12 +119,13 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
     {fields, excludeTags: config.exclude_tags, limit: batch ? 50 : Math.min(100, freeSlots),
       candidate: Boolean(config.wait_for_dependencies), order: flow.order.map(({field, direction}) => `${field} ${direction}`)});
   let hasMore = false;
+  const initialIssues = stats.selectionIssues?.length ?? 0;
   const pages = selectionPages(async (tool, args) => {
     const page = await read(tool, args);
     hasMore = Boolean(page?.next_cursor);
     return page;
-  }, query, {paginate: true,
-    selectionIssues: flow.order.some(item => item.field === 'parent.dependents') ? (stats.selectionIssues ??= []) : undefined});
+  }, query, {paginate: true, snapshot, partial: partial && !batch, signal,
+    selectionIssues: partial || flow.order.some(item => item.field === 'parent.dependents') ? (stats.selectionIssues ??= []) : undefined});
   const membership = {...flow.selection, parent:'*',assignee:'',fields,
     ...(config.exclude_tags?.length ? {data_none:{tags:config.exclude_tags}} : {})};
   delete membership.depth;
@@ -136,7 +138,8 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
   let filtered = 0, exhausted = false;
   const result = next => ({count:rows.length,filtered,next,
     candidates:batch ? (next ? [next] : []) : eligible.slice(0,freeSlots),
-    queue:batchQueue(batch,rows,config.exclude_tags,config.slot),exhausted});
+    queue:batchQueue(batch,rows,config.exclude_tags,config.slot),exhausted,
+    partial: (stats.selectionIssues ?? []).slice(initialIssues).some(issue => issue.code === 'SELECTION_PARTIAL')});
   const priorityTag = urgentTag(config);
   const waitUrgent = batch?.wait_for_urgent && priorityTag, mixUrgent = batchMixesUrgent(batch) && priorityTag;
   const ready = async full => {
