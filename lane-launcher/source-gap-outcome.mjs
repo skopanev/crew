@@ -1,3 +1,4 @@
+import {SOURCE_FIELDS} from './joppa-detail.mjs';
 import {api, batchRequest, claimTasks, mutateTasks, sameContext, sameContract} from './joppa-common.mjs';
 import {failureOrigin} from './failure-exit.mjs';
 import {nodeAssignee, saveNode} from './joppa-nodes.mjs';
@@ -17,7 +18,7 @@ export async function finishSourceGap(run, result, artifacts, objects, persist) 
     const value = JSON.parse(origin.message);
     const snapshot = run.claim.contexts?.find(item => item.criterion && item.address === value.ac);
     need(snapshot && snapshot.revision === value.revision, 'The AC is outside the claimed context or stale.');
-    const read = address => api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address});
+    const read = address => api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address, fields: SOURCE_FIELDS});
     const ac = await read(snapshot.address);
     need(ac.address === snapshot.address && !nodeAssignee(ac) && sameContext(ac, snapshot, run.claim),
       'The AC changed or has a planner.');

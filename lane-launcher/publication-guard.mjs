@@ -1,4 +1,5 @@
 // Check dependency delivery before a new worker runs any repository code.
+import {CONTRACT_FIELDS} from './joppa-detail.mjs';
 import {remoteDependencyBlocker} from './dependencies.mjs';
 import {taskContract, taskRepositoryChoice} from './task-contract.mjs';
 import {execFile} from 'node:child_process';
@@ -47,7 +48,7 @@ export async function guardPublications(run, read, ancestor) {
   const cache = new Map(), visited = new Set();
   let needsReader = false;
   const object = async (address, allowAbsent = false) => {
-    if (!cache.has(address)) cache.set(address, read('joppa_objects', {address}));
+    if (!cache.has(address)) cache.set(address, read('joppa_objects', {address, fields: [...CONTRACT_FIELDS, 'computed']}));
     const value = await cache.get(address);
     if (allowAbsent && value?.archived) return value;
     if (!value || value.address !== address || value.historical !== false || !value.document ||

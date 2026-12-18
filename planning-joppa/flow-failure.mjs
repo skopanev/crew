@@ -28,7 +28,8 @@ export async function fail(api, config, target, reason, {refused = null} = {}) {
     const policy = config.failure_escalation ?? {};
     let selected = value;
     if (policy.counter) {
-      selected = await objectRead(api, config.workspace, address);
+      selected = await objectRead(api, config.workspace, address,
+        {fields: ['revision', 'present', 'data.assignee', 'data.tags', 'data.' + policy.counter]});
       require(claims.assigneeOf(selected) === claims.assigneeOf(value), 'The failure counter holder changed before release');
     }
     const command = claims.saveCommand(selected, null, 'Release the failed configured workflow claim.');

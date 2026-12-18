@@ -15,9 +15,10 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 const within = (value, names) => Object.keys(value).every(key => names.includes(key));
 
 export async function structurePermissions(config, assignment, rows, api = null) {
+  const fields = ['revision', 'parent', 'present', 'data.assignee', 'data.tags'];
   if (!api) {
     const client = new Joppa(config.url, config.token_file, config.mcp_command);
-    return authorize({config, assignment, rows}, address => objectRead(client, config.workspace, address));
+    return authorize({config, assignment, rows}, address => objectRead(client, config.workspace, address, {fields}));
   }
   const owned = new Set(members(assignment).map(item => item.address));
   const pending = rows.filter(row => typeof row?.command?.parent === 'string' && !owned.has(row.command.parent)).map(row => row.command.parent);
@@ -31,7 +32,7 @@ export async function structurePermissions(config, assignment, rows, api = null)
     const address = pending.pop();
     if (fresh.has(address)) continue;
     require(fresh.size < 256, 'The structural parent path exceeds 256 objects');
-    const node = await objectRead(api, config.workspace, address, {fields: ['revision', 'parent', 'present', 'data']});
+    const node = await objectRead(api, config.workspace, address, {fields});
     fresh.set(address, node); fresh.set(node.address, node);
     if (node.document.parent && !fresh.has(node.document.parent)) pending.push(node.document.parent);
   }

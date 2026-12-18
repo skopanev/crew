@@ -9,7 +9,8 @@ export function contextAdmission(config) {
   const profiles = (config.inputs || [{}]).map(profile => ({...config, ...profile, inputs: undefined}));
   const objects = new Map(), holders = new Map(), incoming = new Map();
   const full = async (address, read) => {
-    if (!objects.has(address)) objects.set(address, read('joppa_objects', {address}));
+    if (!objects.has(address)) objects.set(address, read('joppa_objects',
+      {address, fields: ['revision', 'present', 'parent', 'relations', 'data.assignee']}));
     const item = await objects.get(address);
     if (item?.archived) return item;
     require(item?.address === address && item.historical === false && item.document &&

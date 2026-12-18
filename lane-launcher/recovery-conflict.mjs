@@ -1,6 +1,7 @@
 // A recovery error returns the Task for a fresh implementation. The saved patch remains available.
 import fs from 'node:fs';
 import path from 'node:path';
+import {CONTRACT_FIELDS} from './joppa-detail.mjs';
 import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {api, batchRequest, claimTasks, mutateTasks, sameContract} from './joppa-common.mjs';
@@ -80,7 +81,8 @@ export async function requeueRecoveryConflict(run, stateFile, result, artifacts,
     save(stateFile, run);
   }
   await mutateTasks(run, run.recoveryConflictRequest);
-  const current = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: task.address});
+  const current = await api(run.config, run.joppaWorker, 'joppa_objects',
+    {workspace: run.workspace, address: task.address, fields: CONTRACT_FIELDS});
   const changes = run.recoveryConflictRequest.operations[0].command.data;
   const record = Object.hasOwn(changes, OVERTIME_FIELD) ? changes[OVERTIME_FIELD] : task.document.data[OVERTIME_FIELD];
   need(current.address === task.address && current.historical === false && current.document?.present === true &&

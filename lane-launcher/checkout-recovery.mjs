@@ -1,6 +1,7 @@
 // Prepare an independent copy. This command never issues a cleanup receipt or releases a claim.
 import fs from 'node:fs';
 import path from 'node:path';
+import {HOLDER_FIELDS} from './joppa-detail.mjs';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
@@ -112,7 +113,8 @@ async function inspect(file) {
     targetHead = repo('rev-parse', '--verify', ref + '^{commit}');
     repo('merge-base', '--is-ancestor', head, targetHead);
     for (const address of tasks) {
-      const current = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address});
+      const current = await api(run.config, run.joppaWorker, 'joppa_objects',
+        {workspace: run.workspace, address, fields: HOLDER_FIELDS});
       need(current.address === address && current.archived === true, 'Task archive is unconfirmed');
     }
     kind = 'confirmed-handoff';

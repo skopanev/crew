@@ -8,7 +8,6 @@ import {requireCurrentClaim} from '../../lane-launcher/requirement-current.mjs';
 const require = (condition, message) => {
   if (!condition) throw new Error(message);
 };
-const text = value => typeof value === 'string' && Boolean(value.trim());
 
 try {
   const args = process.argv.slice(2);
@@ -20,20 +19,8 @@ try {
     (mcpCommand || process.env.REQUIREMENT_READER_FILE), 'Publication needs the captured Joppa claim and a live reader');
   input.config.joppa.excludeTags = claim.excluded_tags ?? [];
 
-  const objectCache = new Map();
-  const read = (tool, toolArgs) => {
-    if (tool === 'joppa_objects' && text(toolArgs?.address) && !toolArgs.parent) {
-      const key = JSON.stringify([toolArgs.workspace || input.workspace, toolArgs.address]);
-      if (!objectCache.has(key)) {
-        objectCache.set(key, readJoppa(input.config.joppa.url,
-          process.env.REQUIREMENT_READER_FILE, tool, {workspace: input.workspace, ...toolArgs}, {mcpCommand}));
-      }
-      return objectCache.get(key);
-    }
-    return readJoppa(input.config.joppa.url,
-      process.env.REQUIREMENT_READER_FILE, tool, {workspace: input.workspace, ...toolArgs}, {mcpCommand});
-  };
-
+  const read = (tool, args) => readJoppa(input.config.joppa.url, process.env.REQUIREMENT_READER_FILE,
+    tool, {workspace: input.workspace, ...args}, {mcpCommand});
   await requireCurrentClaim(claim, read);
 
   console.log('Task contracts and dependencies are current.');

@@ -44,7 +44,8 @@ export const laneAssignee = runId => {
   return `crew-lane:${os.hostname()}:${runId}`;
 };
 const kindOf = object => object.address.slice(0, object.address.indexOf(':'));
-const read = (run, address) => api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address, fields: PARENT_DETAIL_FIELDS});
+const read = (run, address, fields = PARENT_DETAIL_FIELDS) =>
+  api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address, fields});
 
 export async function claimTask(run, persist, runId, options = {}) {
   if (run.dependencyFailureRequest) {
@@ -61,12 +62,17 @@ export async function claimTask(run, persist, runId, options = {}) {
   let request = run.claimRequest, preparedRepository;
   try {
     validateTaskFilter(run.config);
-    const types = (await api(run.config, run.joppaWorker, 'joppa_tree', {workspace: run.workspace}))?.schema?.types;
+    const tree = await api(run.config, run.joppaWorker, 'joppa_tree', {workspace: run.workspace});
+    const types = tree?.schema?.types;
     validateFailedTaskStage(run.config, types);
     if (!request) {
-      const selected = [];
+      const selected = [], checked = new Map();
+      const preflight = address => {
+        if (!checked.has(address)) checked.set(address, read(run, address));
+        return checked.get(address);
+      };
       for (const task of tasks) {
-        const object = await read(run, task.address);
+        const object = await preflight(task.address);
         require(object?.address === task.address && current(object) &&
           (task.revision === undefined || object.current_revision === task.revision), 'Task changed after selection; no Tasks claimed');
         requireCurrentParent(object);
@@ -76,10 +82,14 @@ export async function claimTask(run, persist, runId, options = {}) {
         require(!nodeStageDone(object), `TASK_COMPLETED: ${task.address} is done; no Tasks claimed`);
         require([run.config.joppa.filter.data.stage].flat().includes(nodeStage(object)),
           `TASK_STAGE_CHANGED: ${task.address} no longer waits for implementation; no Tasks claimed`);
-        await validateRepairTask(run.config, object, (tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}));
+        await validateRepairTask(run.config, object, (_, args) => preflight(args.address));
         selected.push(object);
       }
-      const check = dependencyCheck((tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}));
+      const check = dependencyCheck((tool, args) => {
+        if (tool === 'joppa_tree') return tree;
+        if (checked.has(args.address)) return checked.get(args.address);
+        return api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args});
+      });
       const sourcePreflight = new Map(), testPreflight = new Set();
       for (const object of selected) {
         let parent = object.document.parent;
@@ -87,7 +97,7 @@ export async function claimTask(run, persist, runId, options = {}) {
         while (parent) {
           require(!seen.has(parent), 'Task parent context contains a cycle');
           seen.add(parent);
-          const context = await read(run, parent);
+          const context = await preflight(parent);
           if (context?.address !== parent || !contextLive(context) || excludedNodeTag(context, run.config.joppa.excludeTags)) {
             throw Object.assign(new Error(`Task parent context is unavailable or held: ${parent}`),
               {code: 'CONTEXT_NOT_READY', rejected: true});
@@ -115,9 +125,9 @@ export async function claimTask(run, persist, runId, options = {}) {
       // A covering Task also needs each covered criterion live, unheld and ready before any claim.
       for (const object of selected) {
         const covered = taskCovers(coversSpec(run.config, types, kindOf(object)), object);
-        const requirement = covered.length ? (await read(run, object.document.parent))?.document?.parent : undefined;
+        const requirement = covered.length ? (await preflight(object.document.parent))?.document?.parent : undefined;
         for (const address of covered) {
-          const criterion = await read(run, address);
+          const criterion = await preflight(address);
           requireCurrentParent(criterion);
           await criterionSources(run, types, criterion, sourcePreflight);
           const problem = coveredProblem(criterion, address, await check(address), requirement, excluded);
@@ -146,7 +156,7 @@ export async function claimTask(run, persist, runId, options = {}) {
   await sendClaim(run, persist, {...options, request});
   const objects = [];
   for (const task of tasks) {
-    const object = await read(run, task.address);
+    const object = await read(run, task.address, [...PARENT_DETAIL_FIELDS, 'comments']);
     require(object.address === task.address, 'Joppa returned a different Task after claim');
     const saved = run.claimRequest.operations.find(({command}) => `${command.kind}:${command.id}` === task.address);
     require(heldBy({claim: {assignee}}, object) && object.current_revision === saved?.command.revision + 1,
@@ -198,11 +208,15 @@ export async function claimTask(run, persist, runId, options = {}) {
       address = parent.document.parent;
     }
     const covered = taskCovers(coversSpec(run.config, schema.schema.types, kindOf(object)), object);
-    const coveredContexts = [], fresh = covered.length && dependencyCheck((tool, args) =>
-      api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}));
+    const coveredContexts = [], fresh = covered.length && dependencyCheck((tool, args) => {
+      if (tool === 'joppa_tree') return schema;
+      if (parents.has(args.address)) return parents.get(args.address);
+      return api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args});
+    });
     for (const address of covered) {
       // Read again after the claim. A change since the pre-claim check releases this run's Tasks.
-      const criterion = await read(run, address);
+      if (!parents.has(address)) parents.set(address, await read(run, address));
+      const criterion = parents.get(address);
       const problem = coveredProblem(criterion, address, await fresh(address), parents.get(object.document.parent)?.document?.parent, excluded);
       if (problem) {
         await releaseTaskClaims(run, persist, `Covered criterion is not ready: ${problem}. Lane did not start.`);

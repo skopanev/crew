@@ -63,7 +63,8 @@ export async function failureRequest(run, objects, reason, {parent: defectParent
     }
     const address = object.document.parent;
     if (!parents.has(address)) {
-      const parent = defectParent ?? await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address});
+      const parent = defectParent ?? await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address,
+        fields: ['revision', 'present', 'data.lane_no_commit']});
       if (parent?.address !== address || parent.kind !== 'ac') throw new Error('Failed Task needs its parent AC');
       parents.set(address, parent);
     }

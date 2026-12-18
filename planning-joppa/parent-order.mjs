@@ -30,7 +30,7 @@ export async function* parentOrderedPages(read, query, {limit, paginate, selecti
   for (let i = 0; i < parents.length; i += 25) {
     const ids = parents.slice(i, i + 25);
     const response = await read('joppa_objects', {address: ids.join(','),
-      fields: ['dependents', 'present', 'revision', 'data']});
+      fields: ['dependents', 'present', 'revision', 'data.assignee']});
     const rows = ids.length === 1 ? [{...response, address: ids[0]}] : response.items;
     for (const id of ids) {
       const row = rows?.find(row => row.address === id && !row.archived &&

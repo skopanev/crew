@@ -53,7 +53,8 @@ export async function selectedMatches(api, config, selected, assignee = null) {
     if ([selection.parent].flat().includes(parent)) return true;
     require(!seen.has(parent), 'selected parent chain contains a cycle');
     seen.add(parent);
-    parent = (await objectRead(api, config.workspace, parent)).document.parent;
+    parent = (await objectRead(api, config.workspace, parent,
+      {fields: ['revision', 'present', 'parent', 'data.assignee']})).document.parent;
     depth++;
   }
   return (selection.parent ?? '*') === '*';

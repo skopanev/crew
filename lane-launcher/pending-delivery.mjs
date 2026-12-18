@@ -49,7 +49,8 @@ export async function recordPendingDelivery({run, objects, sha, branch, runId, p
   await writeOutcome(run, 'pendingDeliveryRequest', persist, refresh, nodes => commandsFor(nodes).map(command => ({command})));
   const tasks = [];
   for (const node of objects) {
-    const current = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: node.address});
+    const current = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: node.address,
+      fields: ['revision', 'present', 'data']});
     const data = current.document?.data;
     require(current.address === node.address && current.historical === false && current.document.present === true &&
       !data.assignee && data.commit === sha && data.repository === run.repository.id &&

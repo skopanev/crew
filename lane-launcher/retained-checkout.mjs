@@ -2,6 +2,7 @@
 // The failed launch state records the checkout; a later claim of that Task reuses it only on an exact match.
 import fs from 'node:fs';
 import path from 'node:path';
+import {CONTRACT_FIELDS} from './joppa-detail.mjs';
 import {execFileSync} from 'node:child_process';
 import {command, readRun, runDirectories} from './runtime.mjs';
 import {api, claimTasks, sameContract} from './joppa-common.mjs';
@@ -204,7 +205,8 @@ export async function retainedCheckout(run, dir) {
       claimTasks(run).length === 1, 'reuse needs a single Task with target or branch delivery');
     const prior = owner(run, dir, checkout), {retained} = prior;
     preserve = Boolean(retained.landing);
-    const object = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: run.task});
+    const object = await api(run.config, run.joppaWorker, 'joppa_objects',
+      {workspace: run.workspace, address: run.task, fields: CONTRACT_FIELDS});
     const save = prior.run.blockRequest?.operations?.map(({command}) => command)
       .find(command => command.op === 'save_object' && `${command.kind}:${command.id}` === run.task);
     // The live Task is current, held by this run's claim and unchanged since that claim.

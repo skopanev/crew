@@ -1,5 +1,6 @@
 // Preserve the pending branch. Return the parent for a defect or an exhausted deadline.
 import fs from 'node:fs';
+import {CONTRACT_FIELDS} from './joppa-detail.mjs';
 import {repairGate, gateSummary} from './repair-gate.mjs';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
@@ -46,7 +47,7 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
       : saveNode(task, {...overtimeTerminalFields(run, task), assignee: undefined, ...(terminal ? {} : failedRepairChanges(run.config, task)),
         ...(defect || terminal ? {stage: policy.defectTaskStage} : {})}, 'Release this repair claim and preserve the original pending branch.')];
     if (defect || terminal) {
-      const parent = await read('joppa_objects', {address: task.document.parent});
+      const parent = await read('joppa_objects', {address: task.document.parent, fields: [...CONTRACT_FIELDS, 'computed']});
       const schema = (await read('joppa_tree', {})).schema, field = schema.types?.[parent.kind]?.fields?.stage;
       need(schema.types[task.kind]?.fields?.stage?.values?.includes(policy.defectTaskStage) &&
         (schema.types[task.kind]?.fields?.stage?.from ?? 'own') === 'own' && parent.address === task.document.parent && parent.historical === false && parent.document?.present === true &&
@@ -64,7 +65,7 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
     save(stateFile, run);
   }
   await mutateTasks(run, run.repairFailureRequest);
-  const confirmed = await read('joppa_objects', {address: task.address});
+  const confirmed = await read('joppa_objects', {address: task.address, fields: ['revision', 'present', 'data', 'computed']});
   const savedChanges = run.repairFailureRequest.operations.find(({command}) =>
     command.op === 'save_object' && command.kind + ':' + command.id === task.address).command.data;
   need(confirmed?.address === task.address && confirmed.historical === false && confirmed.document?.present === true &&
@@ -79,7 +80,8 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
   const parentSave = run.repairFailureRequest.operations.map(row => row.command).find(command =>
     command.op === 'save_object' && command.kind + ':' + command.id !== task.address);
   if (parentSave) {
-    const parent = await read('joppa_objects', {address: parentSave.kind + ':' + parentSave.id});
+    const parent = await read('joppa_objects', {address: parentSave.kind + ':' + parentSave.id,
+      fields: ['revision', 'present', 'data.stage']});
     need(parent.document?.data?.stage === policy.returnStage && confirmed.document.data.stage === policy.defectTaskStage,
       'the acceptance and Task return were not confirmed');
   }

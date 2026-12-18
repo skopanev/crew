@@ -74,7 +74,8 @@ export async function failTask(run, stateFile, result, artifacts, {claims, objec
       (command.target ?? `${command.kind}:${command.id}`) === claim.address)?.command;
     const savedChanges = requested('save_object')?.data, expectedStage = savedChanges?.stage;
     const archived = Boolean(requested('archive_object')) || !requested('save_object');
-    const confirmed = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: claim.address});
+    const confirmed = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: claim.address,
+      fields: ['revision', 'present', 'computed', 'data.stage', 'data.assignee', 'data.tags', 'data.infra_failures']});
     if (archived) {
       require(confirmed.address === claim.address && (confirmed.archived || confirmed.document?.present === false),
         'Joppa did not confirm the failed Task archive');

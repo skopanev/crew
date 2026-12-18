@@ -7,7 +7,8 @@ import {api, batchRequest, claimTasks, sameContract, sameContext, verifyRemoteDe
 import {parsePublication} from './requirement-state.mjs';
 import {failTask} from './joppa-failure.mjs';
 import {heldBy, released, contextLive} from './joppa-claims.mjs';
-import {dependencyCheck} from './dependencies.mjs';
+import {HOLDER_FIELDS} from './joppa-detail.mjs';
+import {claimReads} from './dependencies.mjs';
 import {saveNode, doneTaskStage} from './joppa-nodes.mjs';
 import {frozenBindings, packageBudget, coveredBy} from './test-bindings.mjs';
 import {missingTestNodes} from './test-nodes.mjs';
@@ -34,12 +35,12 @@ export async function finishTask(run, stateFile, result, artifacts) {
   if (run.sourceGapRequest) return finishSourceGap(run, result, artifacts, [], persist);
   if (result.code !== 0 && run.blockRequest)
     return failTask(run, stateFile, result, artifacts, {claims, objects: [], owned, persist});
+  const read = (tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args});
   const currentTasks = async (validate = false, allowReleased = false) => {
     const objects = [];
-    const dependencies = validate && dependencyCheck((tool, args) =>
-      api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}));
+    const {object: currentNode, dependencies} = claimReads(read, claims);
     for (const claim of claims) {
-      const object = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: claim.address});
+      const object = await currentNode(claim.address);
       require(object.address === claim.address, 'Joppa returned a different Task for completion');
       require(owned(object) || allowReleased && !run.completionRequest && !run.blockRequest &&
         (object.archived || unclaimed(object) || object.document?.present === false),
@@ -56,11 +57,10 @@ export async function finishTask(run, stateFile, result, artifacts) {
   };
   const verifySavedContexts = async () => {
     const resets = [];
-    const dependencies = dependencyCheck((tool, args) =>
-      api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}));
-    for (const context of new Map(claims.filter(claim => claim.parent).map(claim => [claim.parent.address, claim.parent])).values()) {
-      const parent = await api(run.config, run.joppaWorker, 'joppa_objects',
-        {workspace: run.workspace, address: context.address});
+    const parents = new Map(claims.filter(claim => claim.parent).map(claim => [claim.parent.address, claim.parent]));
+    const {object, dependencies} = claimReads(read, [...parents.values(), ...(run.claim.contexts ?? [])]);
+    for (const context of parents.values()) {
+      const parent = await object(context.address);
       verifyRemoteDependencies(parent);
       require(parent.address === context.address && contextLive(parent) && (await dependencies(context.address)).ready,
         'Task parent context needs review; completion refused');
@@ -69,7 +69,7 @@ export async function finishTask(run, stateFile, result, artifacts) {
         resets.push(saveNode(parent, {lane_no_commit: 0}, 'The lane published a checked commit for this criterion.'));
     }
     for (const context of run.claim.contexts || []) {
-      const parent = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: context.address});
+      const parent = await object(context.address);
       verifyRemoteDependencies(parent);
       require(parent.address === context.address && contextLive(parent) &&
         (await dependencies(context.address)).ready &&
@@ -112,7 +112,6 @@ export async function finishTask(run, stateFile, result, artifacts) {
       return;
     }
     // Recompute the frozen test bindings and the missing (AC, test) nodes, also for a saved request.
-    const read = (tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args});
     const schema = (await read('joppa_tree', {})).schema;
     const stages = current.map(object => doneTaskStage(run.config, schema, object));
     require(!run.completionRequest?.operations.some(({command}) => command.op === 'save_object' &&
@@ -162,7 +161,7 @@ export async function finishTask(run, stateFile, result, artifacts) {
     // An archived node keeps the commit and the stage sent in its saved request.
     result.tasks = [];
     for (const [index, claim] of claims.entries()) {
-      const confirmed = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: claim.address});
+      const confirmed = await read('joppa_objects', {address: claim.address, fields: HOLDER_FIELDS});
       require(confirmed?.address === claim.address && (confirmed.archived || confirmed.document?.present === false),
         'Joppa did not confirm every Task completion at the checked SHA');
       result.tasks.push({address: claim.address, status: 'done', revision: confirmed.current_revision});

@@ -37,23 +37,27 @@ export async function* pages(api, workspace, query) {
   for await (const page of objectPages(api, workspace, query)) yield* page.items;
 }
 
-export async function children(api, config, selected, filter, {excluding = false} = {}) {
+export async function children(api, config, selected, filter, {excluding = false, identityOnly = excluding} = {}) {
   if (Array.isArray(filter)) {
     const found = new Map();
-    for (const one of filter) for (const item of await children(api, config, selected, one, {excluding})) found.set(item.address, item);
+    for (const one of filter) {
+      for (const item of await children(api, config, selected, one, {excluding, identityOnly})) found.set(item.address, item);
+    }
     return [...found.values()].sort((a, b) => a.address < b.address ? -1 : Number(a.address > b.address));
   }
   const query = {status: ['red', 'yellow', 'orange', 'blue', 'green'], ...filter};
   const unless = excluding ? query.unless : undefined;
   if (excluding) delete query.unless;
-  if (unless && (await children(api, config, selected, unless)).length) return [];
+  if (unless && (await children(api, config, selected, unless, {identityOnly: true})).length) return [];
   const exceptTag = excluding ? query.except_pending_tag : undefined;
   if (excluding) delete query.except_pending_tag;
   const result = [];
+  const fields = identityOnly ? ['revision', 'parent', 'present', 'data.assignee',
+    ...(exceptTag ? ['data.tags', 'data.delivery'] : [])] : undefined;
   for await (const row of pages(api, config.workspace, {...query, parent: selected.address, depth: 1,
-    fields: ['parent', 'revision', ...(exceptTag ? ['data.tags', 'data.delivery'] : [])]})) {
+    fields: ['parent', 'revision']})) {
     if (row.parent !== selected.address) continue;
-    const item = await objectRead(api, config.workspace, row.address, {optional: true});
+    const item = await objectRead(api, config.workspace, row.address, {optional: true, fields});
     if (!item) continue;
     require(item.document.parent === selected.address, 'child moved during its read');
     require(item.current_revision === row.revision, 'child changed during selection');
@@ -64,13 +68,15 @@ export async function children(api, config, selected, filter, {excluding = false
   return result.sort((a, b) => a.address < b.address ? -1 : Number(a.address > b.address));
 }
 
-export async function relatedContext(api, config, selected, schema) {
+export async function relatedContext(api, config, selected, schema, {identityOnly = false} = {}) {
   const spec = config.related, cached = new Map();
+  const fields = identityOnly ? [...new Set(['revision', 'parent', 'present', 'relations', 'data.assignee',
+    'data.tags', ...(spec.parent.references ?? []).map(name => 'data.' + name)])] : undefined;
   const full = async address => {
     require(typeof address === 'string' && address.includes(':'), 'related object needs a full address');
     if (!cached.has(address)) {
       require(cached.size < spec.limit, 'related context exceeds its limit');
-      cached.set(address, await objectRead(api, config.workspace, address));
+      cached.set(address, await objectRead(api, config.workspace, address, {fields}));
     }
     return cached.get(address);
   };
@@ -80,7 +86,7 @@ export async function relatedContext(api, config, selected, schema) {
   require(!parent.document.data.assignee && !(parent.document.data.tags ?? []).some(tag => guard.exclude_tags?.includes(tag)),
     'related parent is held or excluded');
   const context = {parent, children: [], references: {}, incoming: []};
-  if (guard.children) context.children = await children(api, config, parent, guard.children);
+  if (guard.children) context.children = await children(api, config, parent, guard.children, {identityOnly});
   for (const name of guard.references ?? []) {
     const target = schema.types[parent.kind].references[name].target, value = parent.document.data[name];
     const values = Array.isArray(value) ? value : value ? [value] : [];

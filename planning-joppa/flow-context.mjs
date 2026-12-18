@@ -1,3 +1,4 @@
+import {HOLDER_FIELDS} from '../lane-launcher/joppa-detail.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
@@ -75,11 +76,13 @@ export function schemaLosses(config, assignment, schema) {
 }
 
 export async function verify(api, config, assignment, claim) {
-  await owned(api, config.workspace, claim);
+  const checked = new Map();
+  await owned(api, config.workspace, claim, checked);
   const expected = claimedRevisions(claim);
   for (const [address, before] of Object.entries(objects(assignment))) {
-    const current = await objectRead(api, config.workspace, address);
-    require(current.current_revision === (expected[address] ?? before.current_revision), 'flow input changed: ' + address);
+    const revision = checked.get(address) ??
+      (await objectRead(api, config.workspace, address, {fields: HOLDER_FIELDS})).current_revision;
+    require(revision === (expected[address] ?? before.current_revision), 'flow input changed: ' + address);
   }
   const schema = (await api.call('joppa_tree', {workspace: config.workspace})).schema;
   const changed = !isDeepStrictEqual(schema, assignment.schema), lost = changed ? schemaLosses(config, assignment, schema) : [];
@@ -90,12 +93,12 @@ export async function verify(api, config, assignment, claim) {
       'excluded children appeared during the flow');
   }
   if (config.children) {
-    const current = await children(api, config, assignment.selected, config.children);
+    const current = await children(api, config, assignment.selected, config.children, {identityOnly: true});
     const identities = rows => rows.map(item => [item.address, item.current_revision]);
     require(isDeepStrictEqual(identities(current), identities(assignment.children)), 'configured children changed during the flow');
   }
   if (config.related) {
-    const current = await relatedContext(api, config, assignment.selected, schema);
+    const current = await relatedContext(api, config, assignment.selected, schema, {identityOnly: true});
     require(isDeepStrictEqual(new Set(Object.keys(objects({...assignment, context: current}))), new Set(Object.keys(objects(assignment)))),
       'related membership changed');
     require(isDeepStrictEqual(new Set(current.incoming.map(item => item.address)),

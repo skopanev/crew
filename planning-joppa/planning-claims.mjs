@@ -1,3 +1,4 @@
+import {HOLDER_FIELDS} from '../lane-launcher/joppa-detail.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -75,14 +76,15 @@ export function claimedRevisions(receipt) {
   }));
 }
 
-export async function owned(api, workspace, receipt) {
+export async function owned(api, workspace, receipt, checked = new Map()) {
   const revisions = {...claimedRevisions(receipt), ...receipt.revisions}, result = {};
   for (const [address, [assignee]] of Object.entries(claimed(receipt))) {
-    const value = await objectRead(api, workspace, address);
+    const value = await objectRead(api, workspace, address, {fields: HOLDER_FIELDS});
     require(assigneeOf(value) === assignee, `this run does not hold the planning claim ${address}`);
     const revision = value.current_revision ?? value.revision;
     require(revision === revisions[address],
       `criterion ${address} changed after this run claimed it: revision ${revision}, expected ${revisions[address]}`);
+    checked.set(address, revision);
     result[address] = assignee;
   }
   return result;
@@ -131,8 +133,10 @@ export function requireFenced(operations) {
 export async function currentAssignees(api, workspace, addresses) {
   const result = {};
   for (const address of addresses) {
-    try { const value = await objectRead(api, workspace, address, {optional: true}); result[address] = value ? assigneeOf(value) : null; }
-    catch (error) { result[address] = 'unreadable: ' + error.message; }
+    try {
+      const value = await objectRead(api, workspace, address, {optional: true, fields: HOLDER_FIELDS});
+      result[address] = value ? assigneeOf(value) : null;
+    } catch (error) { result[address] = 'unreadable: ' + error.message; }
   }
   return result;
 }

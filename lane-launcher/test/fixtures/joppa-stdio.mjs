@@ -63,7 +63,7 @@ for await(const line of createInterface({input:process.stdin})) {
     // fields selects only the named keys: status is the tone, an absent key is null.
     const args=r.params.arguments;
     if(args.fields) value=Object.fromEntries(args.fields.map(f=>[f,f==='status'?value.status?.tone??null:
-      f==='status.label'?value.status?.label??null:value[f]??null]));
+      f==='status.label'?value.status?.label??null:value[f]??f.split('.').reduce((item,key)=>item?.[key],value)??null]));
     else if(args.comments_cursor) value={comments:value.comments};
     else for(const key of ['comments','files','references','child_counts']) delete value[key];
    }

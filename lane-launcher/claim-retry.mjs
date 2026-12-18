@@ -1,3 +1,4 @@
+import {HOLDER_FIELDS} from './joppa-detail.mjs';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {api, mutateTasks} from './joppa-common.mjs';
 import {nodeAssignee} from './joppa-nodes.mjs';
@@ -11,7 +12,8 @@ async function checkExclusions(run, request, exclusions, signal) {
   for (const {command} of request.operations) {
     const address = `${command.kind}:${command.id}`;
     let node;
-    try { node = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address}, {signal}); }
+    try { node = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address,
+      fields: ['revision', 'present', 'data']}, {signal}); }
     catch (cause) {
       signal?.throwIfAborted();
       throw Object.assign(new Error('DISPATCH_GATE_EXCLUSIONS_UNAVAILABLE: current Task read failed', {cause}),
@@ -42,7 +44,7 @@ async function noOwnedTasks(run, options) {
     for (const {command} of run.claimRequest.operations) {
       const address = `${command.kind}:${command.id}`;
       const object = await api(run.config, run.joppaWorker, 'joppa_objects',
-        {workspace: run.claimRequest.workspace, address}, options);
+        {workspace: run.claimRequest.workspace, address, fields: HOLDER_FIELDS}, options);
       if (object?.archived) continue;
       if (object?.address !== address || object.historical !== false || !object.document ||
           !Number.isSafeInteger(object.current_revision) || object.current_revision <= command.revision ||

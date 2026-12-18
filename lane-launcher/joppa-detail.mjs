@@ -1,3 +1,9 @@
+// Digest checks need all authored fields. Only Source digests also include files.
+export const CONTRACT_FIELDS = Object.freeze(['revision', 'present', 'parent', 'data', 'relations',
+  'remote_links', 'remote_links_revision']);
+export const SOURCE_FIELDS = Object.freeze([...CONTRACT_FIELDS, 'files']);
+export const HOLDER_FIELDS = Object.freeze(['revision', 'present', 'data.assignee']);
+
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 // Only system relations control dependencies. Flow relations remain available for display.
 const SYSTEM_RELATIONS = new Set(['depends_on', 'related']);

@@ -1,6 +1,7 @@
 // Preserve a stopped pre-publication checkout and release only its original Task.
 import fs from 'node:fs';
 import path from 'node:path';
+import {CONTRACT_FIELDS} from './joppa-detail.mjs';
 import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {readRun} from './runtime.mjs';
@@ -59,7 +60,8 @@ export async function inspectInterruptedLane(filename) {
   const stop = stopped(run, [sourcePath, run.runFolder]);
   await api(run.config, run.joppaWorker, 'joppa_tree', {workspace: run.workspace});
   await api(run.config, run.joppaWorker, 'joppa_help', {workspace: run.workspace});
-  const task = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: run.task});
+  const task = await api(run.config, run.joppaWorker, 'joppa_objects',
+    {workspace: run.workspace, address: run.task, fields: CONTRACT_FIELDS});
   need(task.address === run.task && sameContract(task, tasks[0], run.claim) &&
     (heldBy(run, task) || run.interruptedRecovery?.request && !nodeAssignee(task) ||
       run.interruptedRecovery?.state === 'released'), 'current Task holder or contract differs');
@@ -107,7 +109,8 @@ export async function recoverInterruptedLane(filename, apply = null) {
     need(JSON.stringify(sourceState(run, state.sourcePath)) === JSON.stringify(source), 'source changed before release');
     stopped(run, [state.sourcePath, run.runFolder]);
     if (record.state !== 'released' && nodeAssignee(task)) await mutateTasks(run, record.request);
-    const current = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: run.task});
+    const current = await api(run.config, run.joppaWorker, 'joppa_objects',
+      {workspace: run.workspace, address: run.task, fields: CONTRACT_FIELDS});
     need((record.state === 'released' || !nodeAssignee(current)) && sameContract(current, claimTasks(run)[0], run.claim),
       'release is not confirmed');
     // Archive the original directory. Do not delete it or rewrite its old device identity.

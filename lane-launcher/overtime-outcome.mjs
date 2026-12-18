@@ -1,6 +1,7 @@
 // A workflow deadline can return one Task without returning its acceptance parent.
 import fs from 'node:fs';
 import path from 'node:path';
+import {CONTRACT_FIELDS} from './joppa-detail.mjs';
 import {isDeepStrictEqual} from 'node:util';
 import {api, batchRequest, claimTasks, mutateTasks, sameContract} from './joppa-common.mjs';
 import {saveNode, nodeAssignee} from './joppa-nodes.mjs';
@@ -46,7 +47,8 @@ export async function requeueOvertime(run, stateFile, result, artifacts, objects
     save(stateFile, run);
   }
   await mutateTasks(run, run.overtimeRequest);
-  const current = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: task.address});
+  const current = await api(run.config, run.joppaWorker, 'joppa_objects',
+    {workspace: run.workspace, address: task.address, fields: CONTRACT_FIELDS});
   need(current.address === task.address && current.historical === false && current.document?.present === true &&
     !nodeAssignee(current) && current.document.data.stage === policy.stage &&
     isDeepStrictEqual(current.document.data[OVERTIME_FIELD], record) &&

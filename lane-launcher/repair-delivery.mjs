@@ -118,7 +118,8 @@ export async function validateRepairTask(config, object, read, expected) {
   // Dispatch preflight and the worker both check before the claim. Never interrupt a held repair.
   if (!expected && repair.reason === 'MERGE_CONFLICT')
     await deferConflictingRepair(config, taskRepositoryChoice(config, data(object), {required: true}), repair);
-  const parent = await read('joppa_objects', {address: object.document.parent});
+  const parent = await read('joppa_objects', {address: object.document.parent,
+    fields: ['revision', 'present', 'computed', 'data.assignee', 'data.stage']});
   need(parent?.address === object.document.parent && parent.historical === false &&
     parent.document?.present === true && !nodeAssignee(parent) && repairParentReady(config, parent),
   'the acceptance parent is not in its configured implementation stage or is held');

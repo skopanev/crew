@@ -32,10 +32,13 @@ const document = object => ({address: object.address, revision: object.current_r
   document: object.document, annotations: object.annotations || {}, files: object.files || [], references: object.references || [],
   ...(object.remote_links?.length ? {remote_links: object.remote_links.map(({status, ...link}) => link)} : {}),
   ...(object.remote_links_revision > 0 ? {remote_links_revision: object.remote_links_revision} : {})});
+const documentFields = ['revision', 'present', 'parent', 'data', 'relations', 'comments', 'files',
+  'references', 'remote_links', 'remote_links_revision'];
 async function currentDocuments(config, addresses) {
   const documents = [];
   for (let offset = 0; offset < addresses.length; offset += 4) {
-    const objects = await Promise.all(addresses.slice(offset, offset + 4).map(address => api(config, 'joppa_objects', {address})));
+    const objects = await Promise.all(addresses.slice(offset, offset + 4).map(address => api(config, 'joppa_objects',
+      {address, fields: documentFields})));
     for (const object of objects) {
       require(object.document?.present === true && object.historical === false, 'Current specification object required');
       documents.push(document(object));
@@ -132,7 +135,7 @@ export async function publish(config, findings, input, artifacts) {
     keys.add(key);
     const address = `${config.inbox.kind}:${id}`;
     if (existing.has(address)) {
-      const current = await api(config, 'joppa_objects', {address});
+      const current = await api(config, 'joppa_objects', {address, fields: ['revision', 'present', 'data.audit_key']});
       require(current.document?.data.audit_key === key, 'Audit inbox ID collision');
       require(current.document.present === true, 'Matching audit inbox entry is archived; inspect it before retry');
       reused.push(address); continue;

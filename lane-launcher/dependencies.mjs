@@ -1,4 +1,5 @@
 // Read live dependency state for one queue check. Store no persistent state.
+import {CONTRACT_FIELDS} from './joppa-detail.mjs';
 import {nodeStageDone} from './joppa-nodes.mjs';
 const invalid = message => Object.assign(new Error(message), {code: 'DEPENDENCY_INVALID'});
 
@@ -41,11 +42,32 @@ export function remoteDependencyBlocker(object, ownWorkspace = object?.workspace
   return null;
 }
 
+export const DEPENDENCY_FIELDS = Object.freeze(['revision', 'present', 'parent', 'relations', 'remote_links',
+  'computed', 'status', 'data.stage', 'data.assignee']);
+
+// One verification pass can visit the same parent as a contract and as a dependency.
+// Choose the complete projection before the first visit, regardless of traversal order.
+export function claimReads(read, nodes, extra = []) {
+  const contracts = new Set(nodes.map(node => node?.address));
+  const sources = new Set(nodes.filter(node => node?.source).map(node => node.address));
+  const fields = [...CONTRACT_FIELDS, 'computed', 'status', ...extra];
+  const cache = new Map();
+  const object = address => {
+    if (!cache.has(address)) {
+      const selected = sources.has(address) ? [...fields, 'files'] : contracts.has(address) ? fields : DEPENDENCY_FIELDS;
+      cache.set(address, read('joppa_objects', {address, fields: selected}));
+    }
+    return cache.get(address);
+  };
+  const dependencies = dependencyCheck((tool, args) => tool === 'joppa_objects' ? object(args.address) : read(tool, args));
+  return {object, dependencies};
+}
+
 export function dependencyCheck(read) {
   const objects = new Map();
   let workspaceKey, schema;
   const object = async address => {
-    if (!objects.has(address)) objects.set(address, read('joppa_objects', {address}));
+    if (!objects.has(address)) objects.set(address, read('joppa_objects', {address, fields: DEPENDENCY_FIELDS}));
     const value = await objects.get(address);
     if (value?.archived) return value;
     if (value?.address !== address || !value.document || value.historical !== false ||

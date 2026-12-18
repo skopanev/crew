@@ -1,7 +1,9 @@
 // Read only the Source references declared on this criterion. Do not follow their references.
 import {api, contextDigest, sourceFiles} from './joppa-common.mjs';
 import {readDetails} from './joppa-api.mjs';
-import {PARENT_DETAIL_FIELDS, requireCurrentParent} from './parent-state.mjs';
+import {SOURCE_FIELDS} from './joppa-detail.mjs';
+import {requireCurrentParent} from './parent-state.mjs';
+const fields = [...SOURCE_FIELDS, 'parent_changed'];
 const require = (condition, message) => { if (!condition) throw new Error(`SOURCE_CONTEXT_INVALID: ${message}`); };
 
 export async function criterionSources(run, types, criterion, cache, {checkParent = true} = {}) {
@@ -27,11 +29,11 @@ export async function criterionSources(run, types, criterion, cache, {checkParen
   for (let index = 0; index < missing.length; index += 25) {
     const batch = missing.slice(index, index + 25);
     const found = await readDetails(run.config.joppa.url, run.joppaWorker.tokenFile,
-      {workspace: run.workspace}, batch, {mcpCommand: run.config.joppa.mcpCommand, fields: PARENT_DETAIL_FIELDS});
+      {workspace: run.workspace}, batch, {mcpCommand: run.config.joppa.mcpCommand, fields});
     for (const address of batch) {
       let object;
       try { object = found.get(address) || await api(run.config, run.joppaWorker, 'joppa_objects',
-        {workspace: run.workspace, address, fields: PARENT_DETAIL_FIELDS}); }
+        {workspace: run.workspace, address, fields}); }
       catch (error) { throw new Error(`SOURCE_CONTEXT_INVALID: ${address}: ${error.message}`); }
       require(object?.address === address && object.kind === address.split(':')[0] &&
         object.historical === false && object.document?.present === true &&

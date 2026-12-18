@@ -3,7 +3,7 @@
 import {nodePages} from './joppa-nodes.mjs';
 import {nameProblem} from './test-results.mjs';
 import {contextLive} from './claim-guard.mjs';
-import {PARENT_DETAIL_FIELDS, requireCurrentParent} from './parent-state.mjs';
+import {requireCurrentParent} from './parent-state.mjs';
 const fail = (code, message) => { throw Object.assign(new Error(`${code}: ${message}`), {code}); };
 
 export function testType(types) {
@@ -47,7 +47,8 @@ export async function criterionTests(read, types, ac) {
 export async function currentCriterionTests(read, types, ac, cache) {
   if (cache.has(ac)) return;
   for (const test of await criterionTests(read, types, ac)) {
-    const node = await read('joppa_objects', {address: test.address, fields: PARENT_DETAIL_FIELDS});
+    const node = await read('joppa_objects', {address: test.address,
+      fields: ['revision', 'parent', 'present', 'parent_changed', 'data.assignee']});
     if (node?.address !== test.address || !contextLive(node) || node.document.parent !== ac ||
         node.current_revision !== test.revision) throw Object.assign(new Error(
       `Acceptance Test is unavailable, held or changed: ${test.address}; no Tasks claimed`),
@@ -57,9 +58,9 @@ export async function currentCriterionTests(read, types, ac, cache) {
   cache.add(ac);
 }
 
-// Read one bound node in full. Return its recorded result or null.
+// Check the bound node identity. Return its recorded result or null.
 export async function nodeResult(read, address, ac, title) {
-  const detail = await read('joppa_objects', {address});
+  const detail = await read('joppa_objects', {address, fields: ['revision', 'present', 'parent', 'data.title', 'result']});
   const parent = detail?.document?.parent ?? detail?.parent, name = detail?.document?.data?.title ?? detail?.data?.title;
   if (parent !== ac || name !== title) fail('BINDING_NODE_MISSING', `${address} is not the ${title} node of ${ac}`);
   const result = detail.result;
@@ -78,7 +79,7 @@ export async function missingTestNodes(read, schema, rows) {
       fail('BINDING_INVALID', `${ac} supports at most ${rules.max_tests} tests`);
     }
     if (!missing.length) continue;
-    const criterion = await read('joppa_objects', {address: ac});
+    const criterion = await read('joppa_objects', {address: ac, fields: ['revision', 'present', 'data.owner']});
     const owner = criterion?.document?.data?.owner;
     if (!owner && Object.hasOwn(definition.required_fields || {}, 'owner')) {
       fail('BINDING_INVALID', `${ac} needs an owner for new test nodes`);

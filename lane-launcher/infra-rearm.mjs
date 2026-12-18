@@ -5,9 +5,9 @@ import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {api, sameContract, sameContext, claimTasks, batchRequest, mutateTasks} from './joppa-common.mjs';
-import {DETAIL_FIELDS, closeJoppaClients} from './joppa-api.mjs';
+import {closeJoppaClients} from './joppa-api.mjs';
 import {nodeAssignee, nodeStage, excludedNodeTag, saveNode} from './joppa-nodes.mjs';
-import {dependencyCheck} from './dependencies.mjs';
+import {claimReads} from './dependencies.mjs';
 import {readRun, command} from './runtime.mjs';
 import {checkoutPath, writerGone} from './retained-checkout.mjs';
 import {INFRA_HOLD_TAG} from './failure-exit.mjs';
@@ -21,7 +21,6 @@ const json = file => {
   return JSON.parse(fs.readFileSync(file, 'utf8'));
 };
 const live = node => node?.historical === false && node.document?.present === true;
-const fields = [...DETAIL_FIELDS, 'parent_changed', 'blocked'];
 
 export async function inspectInfraRearm(file, configFile, fixCommit) {
   file = path.resolve(file); configFile = path.resolve(configFile);
@@ -72,8 +71,11 @@ export async function inspectInfraRearm(file, configFile, fixCommit) {
   try { command('git', ['-C', config.engine, 'merge-base', '--is-ancestor', fixCommit, engineCommit]); }
   catch { engineHasFix = false; }
   const read = (tool, args) => api(config, run.joppaWorker, tool, {workspace: run.workspace, ...args});
-  await read('joppa_tree', {}); await read('joppa_help', {});
-  const task = await read('joppa_objects', {address: claims[0].address, fields});
+  const tree = await read('joppa_tree', {});
+  await read('joppa_help', {});
+  const {object, dependencies} = claimReads((tool, args) => tool === 'joppa_tree' ? tree : read(tool, args),
+    [...claims, ...(run.claim.contexts ?? [])], ['parent_changed', 'blocked']);
+  const task = await object(claims[0].address);
   const changes = run.blockRequest?.operations?.find(({command: c}) =>
     c.op === 'save_object' && c.kind + ':' + c.id === task.address)?.command.data;
   const confirmed = result.tasks?.find(row => row.address === task.address);
@@ -86,19 +88,19 @@ export async function inspectInfraRearm(file, configFile, fixCommit) {
     isDeepStrictEqual(data.tags, changes.tags) && data.tags.includes(tag) &&
     !excludedNodeTag(task, config.joppa.excludeTags.filter(value => value !== tag)) &&
     !data.commit && !data.delivery && !data.tester, 'The confirmed hold provenance changed or contains source delivery');
-  const parent = await read('joppa_objects', {address: task.document.parent, fields});
+  const parent = await object(task.document.parent);
   need(live(parent) && !nodeAssignee(parent) && parent.blocked !== true &&
     !excludedNodeTag(parent, config.joppa.excludeTags), 'Acceptance parent is unavailable or held');
   const contexts = [];
   for (const context of run.claim.contexts ?? []) {
-    const node = context.address === parent.address ? parent : await read('joppa_objects', {address: context.address, fields});
+    const node = await object(context.address);
     need(live(node) && !nodeAssignee(node) && node.blocked !== true &&
       !excludedNodeTag(node, config.joppa.excludeTags) && sameContext(node, context, run.claim),
     'Frozen acceptance context changed, is excluded or is blocked');
     contexts.push({address: node.address, revision: node.current_revision});
   }
   need(contexts.some(row => row.address === parent.address), 'Original claim lacks its acceptance context');
-  need((await dependencyCheck(read)(task.address)).ready, 'A dependency is not ready');
+  need((await dependencies(task.address)).ready, 'A dependency is not ready');
   need(hash(fs.readFileSync(file)) === runHash && hash(fs.readFileSync(configFile)) === configHash &&
     writerGone(run, checkoutPath(run)), 'Run, dispatcher config or writers changed during inspection');
   const plan = {schema: 1, run: path.basename(dir), runHash, configHash, task: task.address,
@@ -124,7 +126,8 @@ export async function rearmInfrastructure(file, configFile, fixCommit, {expected
     need(current.engineHasFix && current.planDigest === expectedDigest, 'Reviewed state changed before rearm');
     await mutateTasks({...current.run, config: current.config}, request);
     const saved = await api(current.config, current.run.joppaWorker, 'joppa_objects',
-      {workspace: current.run.workspace, address: current.task.address, fields});
+      {workspace: current.run.workspace, address: current.task.address,
+        fields: ['revision', 'present', 'computed', 'data.assignee', 'data.stage', 'data.infra_failures', 'data.tags']});
     need(live(saved) && !nodeAssignee(saved) && nodeStage(saved) === current.plan.stage &&
       saved.document.data.infra_failures === current.plan.infra_failures &&
       isDeepStrictEqual(saved.document.data.tags, current.plan.nextTags),

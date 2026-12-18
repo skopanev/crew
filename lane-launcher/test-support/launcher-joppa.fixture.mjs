@@ -273,7 +273,8 @@ function served(object) {
     (relations[link.relation] ||= {edges: []}).edges.push({to: link.target, ...(link.revision != null ? {revision: link.revision} : {})});
   }
   return {address: object.address, kind: object.kind, revision: object.current_revision, current_revision: object.current_revision,
-    historical: object.historical, parent: object.document.parent, present: object.document.present,
+    historical: object.historical, parent_changed: object.parent_changed ?? false,
+    parent: object.document.parent, present: object.document.present,
     data: structuredClone(object.document.data), relations, status: object.status,
     // Live detail reads give comments as one page {items, total, next_cursor}, not annotations.
     comments: comments(object), ...(object.remote_links ? {remote_links: object.remote_links} : {}),

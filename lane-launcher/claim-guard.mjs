@@ -1,12 +1,13 @@
 import {api, batchRequest, mutateTasks, claimTasks, sameContract, sameContext, verifyRemoteDependencies} from './joppa-common.mjs';
 import {excludedNodeTag, nodeAssignee, saveNode} from './joppa-nodes.mjs';
-import {dependencyCheck} from './dependencies.mjs';
+import {claimReads} from './dependencies.mjs';
 import {validateRepairTask} from './repair-delivery.mjs';
 import {sourceGapTags} from './source-gap.mjs';
-import {PARENT_DETAIL_FIELDS, parentStateIssue, requireCurrentParent} from './parent-state.mjs';
+import {HOLDER_FIELDS, CONTRACT_FIELDS} from './joppa-detail.mjs';
+import {parentStateIssue, requireCurrentParent} from './parent-state.mjs';
 
 const require = (condition, message) => { if (!condition) throw Object.assign(new Error(message), {claimValidation:true}); };
-const read = (run, address) => api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address, fields: PARENT_DETAIL_FIELDS});
+const read = (run, address, fields) => api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address, fields});
 
 async function guardParent(run, persist, object) {
   const issue = parentStateIssue(object);
@@ -39,7 +40,7 @@ export async function releaseTasks(run, persist, objects, reason, code) {
   }
   run.releaseResults = [];
   for (const claim of claimTasks(run)) {
-    const object = await read(run, claim.address);
+    const object = await read(run, claim.address, HOLDER_FIELDS);
     require(object?.address === claim.address && released(object),
       `${code}: Joppa did not confirm every Task as current and unassigned`);
     run.releaseResults.push({address: claim.address, revision: object.current_revision, status: 'open'});
@@ -61,22 +62,23 @@ export async function guardTaskClaims(run, persist) {
   require(run.releaseConfirmed !== true, 'PACKAGE_CLAIMS_RELEASED: This run no longer holds its Tasks');
   require(!run.releaseRequest, 'PACKAGE_RELEASE_UNCONFIRMED: Inspect the saved release request before retrying');
   const claims = claimTasks(run);
-  const dependencies = dependencyCheck((tool, args) =>
-    api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}));
+  const {object: currentNode, dependencies} = claimReads((tool, args) =>
+    api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}),
+    [...claims, ...(run.claim.contexts ?? [])], ['parent_changed']);
   for (const claim of claims) {
-    const object = await read(run, claim.address);
+    const object = await currentNode(claim.address);
     await checkClaimTag(run, persist, object, claim.address);
     require(object?.address === claim.address && heldBy(run, object),
       'Task holder changed before lane startup; claims remain held for inspection');
     await guardParent(run, persist, object);
-    if (run.repairDelivery) await validateRepairTask(run.config, object, (tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}), run.repairDelivery);
+    if (run.repairDelivery) await validateRepairTask(run.config, object, (_, args) => currentNode(args.address), run.repairDelivery);
     verifyRemoteDependencies(object);
     const dependency = await dependencies(claim.address);
     require(dependency.ready, `DEPENDENCY_NOT_READY: ${dependency.blocker}`);
     require(sameContract(object, claim, run.claim), 'Task contract changed before lane startup');
   }
   for (const context of run.claim.contexts || []) {
-    const object = await read(run, context.address);
+    const object = await currentNode(context.address);
     await checkClaimTag(run, persist, object, context.address);
     require(object?.address === context.address && contextLive(object), `Acceptance context is unavailable: ${context.address}`);
     await guardParent(run, persist, object);
@@ -92,7 +94,7 @@ export async function guardTaskClaims(run, persist) {
 export async function releaseTaskClaims(run, persist, reason) {
   const objects = [];
   for (const claim of claimTasks(run)) {
-    const object = await read(run, claim.address);
+    const object = await read(run, claim.address, CONTRACT_FIELDS);
     require(object.address === claim.address && heldBy(run, object) && sameContract(object, claim, run.claim),
       'PACKAGE_RELEASE_UNCONFIRMED: Task holder or contract changed');
     objects.push(object);

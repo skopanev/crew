@@ -1,6 +1,7 @@
 // Retry a failed terminal outcome through the existing claim and outcome guards.
 import fs from 'node:fs';
 import path from 'node:path';
+import {CONTRACT_FIELDS} from './joppa-detail.mjs';
 import {fileURLToPath} from 'node:url';
 import {alive, readRun, save} from './runtime.mjs';
 import {api, claimTasks, sameContract, hasRecoveryCheckpoint} from './joppa-common.mjs';
@@ -63,7 +64,8 @@ export async function inspectOutcomeRecovery(file) {
   // Read the current service contract before writing any node outcome.
   await api(run.config, run.joppaWorker, 'joppa_tree', {workspace: run.workspace});
   await api(run.config, run.joppaWorker, 'joppa_help', {workspace: run.workspace});
-  const task = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: claims[0].address});
+  const task = await api(run.config, run.joppaWorker, 'joppa_objects',
+    {workspace: run.workspace, address: claims[0].address, fields: CONTRACT_FIELDS});
   need(task.address === claims[0].address && matchingHolder(run, task) && sameContract(task, claims[0], run.claim),
     'current Task holder or contract differs from this run');
   const checkout = checkoutPath(run), stat = fs.lstatSync(checkout, {throwIfNoEntry: false});
@@ -111,7 +113,8 @@ export async function recoverOutcome(file, {apply = false, announce = console.lo
     const {run, task, artifacts, checkout, outcome} = inspected;
     need(fs.readFileSync(inspected.file).equals(inspected.stateBytes), 'run state changed before recovery');
     need(!alive(run.worker?.pid) && writerGone(run, checkout), 'writers restarted before recovery');
-    const current = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: task.address});
+    const current = await api(run.config, run.joppaWorker, 'joppa_objects',
+      {workspace: run.workspace, address: task.address, fields: CONTRACT_FIELDS});
     need(matchingHolder(run, current) && sameContract(current, claimTasks(run)[0], run.claim), 'Task holder changed before recovery');
     let backup = run.outcomeRecovery?.backup;
     if (inspected.checkoutPresent) backup = preserveOutcomeWork(run, inspected.file, checkout, artifacts);

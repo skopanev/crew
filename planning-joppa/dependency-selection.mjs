@@ -1,5 +1,5 @@
 // Read each prerequisite again on the next selection pass. Create no run for waiting work.
-import {dependencyCheck} from '../lane-launcher/dependencies.mjs';
+import {dependencyCheck, DEPENDENCY_FIELDS} from '../lane-launcher/dependencies.mjs';
 import {nodeAssignee} from '../lane-launcher/joppa-nodes.mjs';
 
 export function dependencySelection(read) {
@@ -10,7 +10,7 @@ export function dependencySelection(read) {
     return reads.get(key);
   };
   return async address => {
-    const selected = await current('joppa_objects', {address});
+    const selected = await current('joppa_objects', {address, fields: DEPENDENCY_FIELDS});
     if (selected?.archived) return false;
     if (selected?.address !== address || selected.historical !== false ||
         !Number.isSafeInteger(selected.current_revision) || !selected.document) {
