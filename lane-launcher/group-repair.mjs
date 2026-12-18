@@ -16,13 +16,13 @@ export const plain = file => {
   return fs.readFileSync(file);
 };
 
-export function groupFolder(config, receipt) {
+export function groupFolder(config, receipt, admission) {
   need(/^[a-f0-9]{64}$/.test(receipt), 'Invalid group receipt');
   const policy = config.repairDelivery;
   const root = path.resolve(policy.historyFolder || policy.runsFolder + '-history');
   need(root.startsWith(fs.realpathSync(config.sourceRoot) + path.sep) && fs.realpathSync(root) === root,
     'History must be a private directory under the source root');
-  return path.join(root, 'group-returns', receipt);
+  return path.join(root, admission ? 'admission-returns' : 'group-returns', receipt);
 }
 
 export async function verifyPins(config, repo, group) {
@@ -38,7 +38,8 @@ export async function verifyPins(config, repo, group) {
 
 // Only a confirmed infrastructure release can advance the exact pair of allowed revisions.
 export function recordGroupRelease(run, claim, node, reply) {
-  const marker = node.document.data.delivery.group_return;
+  const {group_return, admission_return} = node.document.data.delivery;
+  const marker = admission_return ?? group_return;
   const request = run.repairFailureRequest;
   const command = request.operations[0].command;
   const saved = reply.results[0].object, revision = node.current_revision;
@@ -46,7 +47,7 @@ export function recordGroupRelease(run, claim, node, reply) {
     claim.address === node.address && claim.revision === command.revision && revision === claim.revision + 1 &&
     saved.address === claim.address && saved.revision === revision && command.data.assignee === null &&
     claim.digest === contractDigest(node) && !nodeAssignee(node), 'Unconfirmed infrastructure release');
-  const folder = groupFolder(run.config, marker.receipt);
+  const folder = groupFolder(run.config, marker.receipt, admission_return);
   need(fs.realpathSync(folder) === folder && hash(plain(path.join(folder, 'plan.json'))) === marker.digest,
     'The approved plan is unavailable');
   const file = path.join(folder, 'infra-' + revision + '.json');
@@ -80,19 +81,24 @@ function confirmedRevision(config, node, folder, plan, marker) {
 }
 
 export function groupEvidence(config, node, contract) {
-  const {group_return: marker, ...delivery} = node.document.data.delivery;
-  const folder = groupFolder(config, marker?.receipt);
+  const {group_return, admission_return, ...delivery} = node.document.data.delivery;
+  need(!Object.hasOwn(node.document.data.delivery, 'group_return') ||
+    !Object.hasOwn(node.document.data.delivery, 'admission_return'), 'Ambiguous return evidence');
+  const marker = admission_return ?? group_return;
+  const folder = groupFolder(config, marker?.receipt, admission_return);
   const bytes = plain(path.join(folder, 'plan.json'));
   need(hash(bytes) === marker.digest, 'Reviewed plan changed');
   const plan = JSON.parse(bytes);
-  need(plan.workspace === config.workspace && plan.server === config.joppa.url &&
+  const admission = plan.admission;
+  need(Boolean(admission) === Boolean(admission_return) && plan.workspace === config.workspace && plan.server === config.joppa.url &&
     plan.task === node.address && plan.repairContract === contract && plan.revision > 0 &&
     confirmedRevision(config, node, folder, plan, marker) && isDeepStrictEqual(delivery, plan.delivery) &&
     plan.proof.receiptHash === marker.receipt && hash(plain(path.join(folder, 'receipt.json'))) === marker.receipt &&
-    hash(plain(path.join(folder, 'gate.log'))) === plan.proof.logHash,
+    hash(plain(path.join(folder, admission ? 'decision.json' : 'gate.log'))) === plan.proof.logHash,
   'The group return expired or no longer matches this Task');
-  return {branch: delivery.branch, head: delivery.head, target: delivery.target, reason: 'GROUP_PREPUSH_FAILED',
+  return {branch: delivery.branch, head: delivery.head, target: delivery.target, reason: admission ? admission.code : 'GROUP_PREPUSH_FAILED',
     run: plan.run, evidence: config.laneRuntime === 'host' ? folder :
       path.join('/workspace', path.basename(config.sourceRoot), path.relative(config.sourceRoot, folder)),
-    group: {base: plan.base, target: plan.target, pins: plan.pins, digest: marker.digest}};
+    group: {base: plan.base, target: plan.target, pins: plan.pins, digest: marker.digest,
+      ...(admission ? {admission, receipt: marker.receipt} : {})}};
 }

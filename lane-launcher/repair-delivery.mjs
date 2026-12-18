@@ -83,7 +83,7 @@ export function repairEvidence(config, node) {
     /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(delivery.head), 'the saved branch head, commit and target must match');
   const source = fs.realpathSync(config.sourceRoot), matches = [];
   const expected = repairContract(node, policy);
-  if (Object.hasOwn(delivery, 'group_return')) return groupEvidence(config, node, expected);
+  if (Object.hasOwn(delivery, 'group_return') || Object.hasOwn(delivery, 'admission_return')) return groupEvidence(config, node, expected);
   let contractChanged = false;
   // Medulla removes old run folders. The Lander keeps the evidence of a red pending Task in the evidence folders.
   const history = path.join(policy.historyFolder || policy.runsFolder + '-history', 'evidence');
@@ -146,6 +146,10 @@ export async function validateRepairTask(config, object, read, expected) {
   const repair = repairEvidence(config, object);
   if (expected?.group || repair.group) {
     if (expected) need(expected.group?.digest === repair.group?.digest, 'the group return changed during the claim');
+    if (repair.group.admission) {
+      const {confirmAdmission} = await import('./admission-repair.mjs');
+      await confirmAdmission(config, object, repair.group, read);
+    }
     await verifyPins(config, taskRepositoryChoice(config, data(object), {required: true}), repair.group);
   }
   // Dispatch preflight and the worker both check before the claim. Never interrupt a held repair.

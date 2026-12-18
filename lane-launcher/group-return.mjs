@@ -54,7 +54,7 @@ function groupProof(lander, run, task) {
   return {state, input, result, publication, pins, selected, repo, proof, receipt, log};
 }
 
-export async function inspectGroup(file, run, task) {
+export function returnSettings(file) {
   const landerBytes = plain(path.resolve(file)), lander = JSON.parse(landerBytes);
   const configBytes = plain(lander.repair_budget);
   const config = configFrom(lander.repair_budget, process.env, {dryRun: true, bytes: configBytes});
@@ -66,6 +66,12 @@ export async function inspectGroup(file, run, task) {
     Object.entries(policy.redData).every(([key, value]) => equal(failed[key], value)) &&
     Object.keys(failed).every(key => ['tags', 'stage', 'priority', ...Object.keys(policy.redData)].includes(key)),
   'The dispatcher and Lander must share the same repair policy');
+  return {config, worker, policy, failed, lander, configHash: hash(configBytes), landerHash: hash(landerBytes)};
+}
+
+export async function inspectGroup(file, run, task) {
+  const settings = returnSettings(file);
+  const {config, worker, lander} = settings;
   const {state, input, result, publication, pins, repo, proof, receipt, log} = groupProof(lander, run, task);
   const read = address => api(config, worker, 'joppa_objects', {workspace: config.workspace, address, fields: PARENT_DETAIL_FIELDS});
   const members = [];
@@ -81,33 +87,45 @@ export async function inspectGroup(file, run, task) {
       node.current_revision === saved.revision && original.document.parent === node.document.parent &&
       contractDigest(original) === contractDigest(node) && equal(original.document.data.delivery, data.delivery) &&
       nodeStage(node) === config.pendingDeliveryData.stage && data.delivery?.state === 'pending' &&
-      !Object.hasOwn(data.delivery, 'group_return') && data.delivery.branch === pin.branch && data.delivery.target === state.target &&
+      !Object.hasOwn(data.delivery, 'group_return') && !Object.hasOwn(data.delivery, 'admission_return') && data.delivery.branch === pin.branch && data.delivery.target === state.target &&
       data.delivery.head === pin.head && data.commit === pin.head && original.document.data.commit === pin.head &&
       taskRepositoryChoice(config, data, {required: true})?.path === repo.path &&
       (data.tester == null || data.tester.state === 'passed' && terminalTester(data.tester)),
     'The release, contract, delivery or holder changed for ' + pin.address);
     members.push(node);
   }
+  return prepareReturn(settings, {members, task, run, repo, proof, receipt, log, pins, base: state.base, target: state.target});
+}
+
+export async function prepareReturn(settings, evidence) {
+  const {config, worker, policy, failed, configHash, landerHash} = settings;
+  const {members, task, run, repo, proof, receipt, log, pins, base, target, admission} = evidence;
   const node = members.find(item => item.address === task), data = node.document.data;
   requireCurrentParent(node);
-  const parent = await read(node.document.parent);
+  const parent = await api(config, worker, 'joppa_objects', {workspace: config.workspace,
+    address: node.document.parent, fields: PARENT_DETAIL_FIELDS});
   need(parent.address === node.document.parent && parent.historical === false && parent.document.present &&
     !nodeAssignee(parent) && repairParentReady(config, parent) && !excludedNodeTag(parent, config.joppa.excludeTags) &&
     !excludedNodeTag(node, config.joppa.excludeTags) && !data.tags?.includes(policy.redTag) &&
     repairAttempts(config, node) < policy.maxAttempts, 'The selected Task or parent is held or the repair budget is exhausted');
   const changes = {...failed, tags: [...new Set([...(data.tags ?? []), ...failed.tags])]};
+  if (admission) delete changes.priority;
   const plan = {schema: 1, workspace: config.workspace, server: config.joppa.url, run, task, revision: node.current_revision,
-    delivery: data.delivery, repairContract: repairContract(node, policy), target: state.target, base: state.base, pins, proof,
+    delivery: data.delivery, repairContract: repairContract(node, policy), target, base, pins, proof,
     guards: [...members, parent].map(item => [item.address, item.current_revision]), changes,
-    configHash: hash(configBytes), landerHash: hash(landerBytes)};
-  const bytes = JSON.stringify(plan), digest = hash(bytes), folder = groupFolder(config, proof.receiptHash);
+    configHash, landerHash, ...(admission ? {admission} : {})};
+  const bytes = JSON.stringify(plan), digest = hash(bytes), folder = groupFolder(config, proof.receiptHash, admission);
   await verifyPins(config, repo, plan);
   return {config, worker, repo, plan, digest, folder, receipt, log, bytes, node, members, parent};
 }
 
 export async function returnGroup(file, run, task, expected) {
-  const info = await inspectGroup(file, run, task);
+  return applyReturn(await inspectGroup(file, run, task), expected);
+}
+
+export async function applyReturn(info, expected) {
   const {config, worker, repo, plan, digest, folder, node, members, parent} = info;
+  const {task, run, admission} = plan;
   const engine = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
   const pinned = path.isAbsolute(config.engine || '') && fs.realpathSync(config.engine) === engine;
   if (!expected) return {dryRun: true, digest, pinned, plan};
@@ -119,24 +137,27 @@ export async function returnGroup(file, run, task, expected) {
   catch (error) { if (error.code !== 'EEXIST') throw error; }
   need(fs.realpathSync(folder) === folder, 'Invalid proof directory');
   // One receipt permits a single selection. A replay may only finish the same immutable plan.
-  for (const [name, content] of [['plan.json', info.bytes], ['gate.log', info.log], ['receipt.json', info.receipt]]) {
+  for (const [name, content] of [['plan.json', info.bytes], [admission ? 'decision.json' : 'gate.log', info.log], ['receipt.json', info.receipt]]) {
     const file = path.join(folder, name);
     try { fs.writeFileSync(file, content, {mode: 0o600, flag: 'wx'}); }
     catch (error) { if (error.code !== 'EEXIST') throw error; }
     need(plain(file).equals(Buffer.from(content)), 'The stored selection or evidence differs');
   }
-  const changes = {...plan.changes, delivery: {...plan.delivery, group_return: {receipt: plan.proof.receiptHash, digest}}};
+  const key = admission ? 'admission_return' : 'group_return';
+  const changes = {...plan.changes, delivery: {...plan.delivery, [key]: {receipt: plan.proof.receiptHash, digest}}};
   const next = structuredClone(node);
   Object.assign(next.document.data, changes);
   next.current_revision++;
   repairEvidence(config, next);
-  const reason = 'Return one group member for compatibility review after prepush refusal ' + run + '. Plan ' + digest;
+  const reason = admission ? 'Return one delivery for review after admission refusal ' + admission.code + '. Plan ' + digest :
+    'Return one group member for compatibility review after prepush refusal ' + run + '. Plan ' + digest;
   const commands = [...members.filter(item => item.address !== task), parent].map(item => ({
     op: 'save_object', kind: item.kind, id: item.address.slice(item.address.indexOf(':') + 1),
     revision: item.current_revision, reason: 'Check the unchanged group revision for ' + run}));
   commands.push(saveNode(node, changes, reason));
   const request = batchRequest(config, commands);
-  request.request_id = 'group-return-' + digest;
+  request.request_id = (admission ? 'admission-return-' : 'group-return-') + digest;
+  if (admission) await info.recheck();
   await verifyPins(config, repo, plan);
   const reply = await mutateTasks({config, joppaWorker: worker}, request);
   const revision = reply.results.at(-1).object.revision;
