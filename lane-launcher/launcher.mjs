@@ -4,15 +4,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
-import {save, read, alive, command, runDirectories} from './runtime.mjs';
-import {runScope} from './scope.mjs';
+import {save, command, activeCount} from './runtime.mjs';
+import {dockerLanes} from './scope.mjs';
 import {createDashboard} from './dashboard.mjs';
 import {nextTask, executionId, claimTask} from './joppa.mjs';
 import {runDispatchGate} from './dispatch-gate.mjs';
 import {formatDependencyIssue} from './dependencies.mjs';
 import {configFrom, dolberIdentity, preflight} from './launcher-config.mjs';
 import {configReloader} from './config-reload.mjs';
-import {reportSelectionIssues} from './selection-notify.mjs';
+import {closeJoppaClients} from './joppa-api.mjs';
+import {closeSelectionClients, reportSelectionIssues} from './selection-notify.mjs';
 import {selectionProgress} from './selection-progress.mjs';
 import {publicationReader} from './publication-guard.mjs';
 import {api} from './joppa-common.mjs';
@@ -22,7 +23,7 @@ import {refreshAvailability} from './availability.mjs';
 import {monitorDashboard} from './monitor.mjs';
 import {dolberPace} from './dolber-pace.mjs';
 import {dashboardHeader, reasonCounts} from './dashboard-header.mjs';
-export {configFrom} from './launcher-config.mjs';
+export {activeCount, configFrom, dockerLanes};
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const useColor = process.env.NO_COLOR === undefined && process.env.FORCE_COLOR !== '0' &&
@@ -31,29 +32,6 @@ const tones = {red: 31, blue: '1;34', yellow: '1;33', orange: '38;5;208', gray: 
 const paint = (tone, value) => useColor ? `\x1b[${tones[tone]}m${value}\x1b[0m` : String(value);
 const divider = () => console.log(paint('line', '─'.repeat(Math.min(process.stdout.columns || 64, 64))));
 export const usage = 'dolber-joppa.sh [config.json | --config <file>] [--once | --dry-run | --monitor]';
-export function dockerLanes(output, config) {
-  return output.split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(row =>
-    row.workflow === 'lane' && runScope(row.runFolder) === config.id);
-}
-
-export function activeCount(config, containers) {
-  let count = containers.length;
-  for (const dir of runDirectories(config.stateDir)) {
-    const stateFile = path.join(dir, 'launch.json');
-    if (!fs.existsSync(stateFile)) continue;
-    let run;
-    try { run = read(stateFile); }
-    catch (error) { if (error instanceof SyntaxError || error.code === 'ENOENT') continue; throw error; }
-    const worker = run.worker;
-    const containerRunning = containers.some(container => container.runFolder === run.runFolder);
-    if (containerRunning) continue; // Already counted by Docker.
-    if (alive(worker?.pid)) {
-      try { if (command('ps', ['-p', String(worker.pid), '-o', 'command=']).includes(stateFile)) count++; }
-      catch (error) { if (error.status !== 1) throw error; }
-    }
-  }
-  return count;
-}
 
 function snapshots(config) {
   if (!config.launchLanes || config.laneRuntime === 'host') return [];
@@ -232,7 +210,10 @@ export async function main(argv) {
         if (dashboard) dashboard.state.fail(error.message);
         else console.error(paint('red', error.message));
       }
-      if (dashboard) { dashboard.refresh(); draw(); }
+      if (dashboard) {
+        try { dashboard.refresh(); } catch (error) { dashboard.state.fail(error.message); }
+        draw();
+      }
       if (mode !== 'loop' || stopped) break;
       if (!process.stdout.isTTY) console.log(`pause ${config.intervalSeconds}s · Ctrl+C to stop\n`);
       await new Promise(resolve => {
@@ -248,16 +229,20 @@ export async function main(argv) {
     } while (!stopped);
   } finally {
     clearInterval(ticker);
-    await maintenance?.stop();
-    try { dashboard?.close(); }
+    try { await maintenance?.stop(); }
     finally {
-      process.off('SIGINT', stop); process.off('SIGTERM', stop);
-      unlock?.();
+      try { dashboard?.close(); }
+      finally {
+        process.off('SIGINT', stop); process.off('SIGTERM', stop);
+        unlock?.();
+      }
     }
     if (stopped && !dashboard) console.log('stopped');
   }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
-  main(process.argv.slice(2)).catch(error => { console.error(paint('red', error.message)); process.exitCode = 1; });
+  try { await main(process.argv.slice(2)); }
+  catch (error) { console.error(paint('red', 'Stopped: ' + error.message)); process.exitCode = 1; }
+  finally { closeJoppaClients(); closeSelectionClients(); }
 }

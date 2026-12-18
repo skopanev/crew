@@ -97,12 +97,33 @@ export function validateWritableDirs(config, ticket) {
     if (names.has(path.basename(dir))) throw new Error(`Writable mount name is already in use: ${path.basename(dir)}`);
   }
 }
-export function runDirectories(stateDir) {
+export function runDirectories(stateDir, {allowRemoved = false} = {}) {
   const root = path.join(stateDir, 'runs');
   let names;
   try { names = fs.readdirSync(root); }
   catch (error) { if (error.code === 'ENOENT') return []; throw error; }
   // Hidden entries belong to services, not runs. They can disappear before stat.
   return names.filter(name => !name.startsWith('.')).map(name => path.join(root, name))
-    .filter(dir => fs.statSync(dir).isDirectory());
+    .filter(dir => fs.statSync(dir, {throwIfNoEntry: !allowRemoved})?.isDirectory());
+}
+
+// Retention can remove completed runs between a directory listing and a reader's next call.
+export const liveRunDirectories = stateDir => runDirectories(stateDir, {allowRemoved: true});
+
+export function activeCount(config, containers) {
+  let count = containers.length;
+  for (const dir of liveRunDirectories(config.stateDir)) {
+    const stateFile = path.join(dir, 'launch.json');
+    let run;
+    try { run = read(stateFile); }
+    catch (error) { if (error instanceof SyntaxError || error.code === 'ENOENT') continue; throw error; }
+    const worker = run.worker;
+    const containerRunning = containers.some(container => container.runFolder === run.runFolder);
+    if (containerRunning) continue; // Already counted by Docker.
+    if (alive(worker?.pid)) {
+      try { if (command('ps', ['-p', String(worker.pid), '-o', 'command=']).includes(stateFile)) count++; }
+      catch (error) { if (error.status !== 1) throw error; }
+    }
+  }
+  return count;
 }

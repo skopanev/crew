@@ -11,6 +11,11 @@ export function validateId(id) {
 export function scopeDirectory(root, id) {
   return path.join(root, 'crew-dispatchers', validateId(id));
 }
+export function dockerLanes(output, config) {
+  return output.split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(row =>
+    row.workflow === 'lane' && runScope(row.runFolder) === config.id);
+}
+
 export function runScope(folder = '') {
   return folder.match(/(?:^|\/)crew-dispatchers\/([a-zA-Z0-9][a-zA-Z0-9_.-]{0,63})(?:\/|$)/)?.[1]?.toLowerCase();
 }

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {contractDigest, executionId} from './joppa-common.mjs';
-import {runDirectories} from './runtime.mjs';
+import {liveRunDirectories} from './runtime.mjs';
 import {taskContract, taskBody, taskRepositoryChoice} from './task-contract.mjs';
 import {overtimeRecoveryInput} from './overtime-recovery.mjs';
 import {interruptedRecoveryInput} from './interrupted-work.mjs';
@@ -50,10 +50,12 @@ export function latestRecovery(config, object, digest = contractDigest(object), 
   if (!config?.stateDir || object.document?.parent && (!Array.isArray(contexts) || !contexts.length)) return null;
   const expectedContexts = Array.isArray(contexts) ? formatContexts(contexts) : '';
   const candidates = [];
-  for (const dir of runDirectories(config.stateDir)) {
+  for (const dir of liveRunDirectories(config.stateDir)) {
     const file = path.join(dir, 'recovery-checkpoint.json');
-    if (!fs.existsSync(file) || !fs.lstatSync(file).isFile()) continue;
-    const fields = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!fs.lstatSync(file, {throwIfNoEntry: false})?.isFile()) continue;
+    let fields;
+    try { fields = JSON.parse(fs.readFileSync(file, 'utf8')); }
+    catch (error) { if (error.code === 'ENOENT') continue; throw error; }
     if (fields.task !== object.address || fields.digest !== digest || (fields.node ?? 'implement_code') !== 'implement_code') continue;
     if (!/^refs\/heads\/recovery\/[A-Za-z0-9._-]+$/.test(fields.ref || '') ||
         fields.ref.includes('..') || fields.ref.endsWith('.lock') || fields.ref.endsWith('/')) continue;

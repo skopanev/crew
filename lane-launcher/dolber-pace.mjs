@@ -1,6 +1,5 @@
-import fs from 'node:fs';
 import path from 'node:path';
-import {readRun, runDirectories} from './runtime.mjs';
+import {readRun, liveRunDirectories} from './runtime.mjs';
 import {branchOutcome} from './branch-outcome.mjs';
 import {avgPace} from './avg-pace.mjs';
 
@@ -10,8 +9,9 @@ export const dolberPaceRows = runs => runs.map(run => ({runId: run.dir || run.ru
     (run.result.status === 'exited' || branchOutcome(run)) ? 1 : 0}));
 
 export function dolberPace(config) {
-  return avgPace(dolberPaceRows(runDirectories(config.stateDir).flatMap(dir => {
+  return avgPace(dolberPaceRows(liveRunDirectories(config.stateDir).flatMap(dir => {
     const file = path.join(dir, 'launch.json');
-    return fs.existsSync(file) ? [{dir, ...readRun(file)}] : [];
+    try { return [{dir, ...readRun(file)}]; }
+    catch (error) { if (error.code === 'ENOENT') return []; throw error; }
   })));
 }

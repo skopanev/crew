@@ -1,10 +1,10 @@
 import path from 'node:path';
 import {api} from './joppa-common.mjs';
-import {readRun, runDirectories} from './runtime.mjs';
+import {readRun, liveRunDirectories} from './runtime.mjs';
 
 export function doneRuns(config, now = Date.now()) {
   let hour = 0, day = 0;
-  for (const dir of runDirectories(config.stateDir)) {
+  for (const dir of liveRunDirectories(config.stateDir)) {
     let run;
     try { run = readRun(path.join(dir, 'launch.json')); }
     catch (error) { if (error.code === 'ENOENT') continue; throw error; }

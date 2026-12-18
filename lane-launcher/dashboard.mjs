@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import {retentionHistory} from './retention-history.mjs';
 import {formatDependencyIssue} from './dependencies.mjs';
 import path from 'node:path';
-import {readRun, alive, runDirectories} from './runtime.mjs';
+import {readRun, alive, liveRunDirectories} from './runtime.mjs';
 import {completionEvent, reasonCode} from '../notify.mjs';
 import {testResultsInspection} from './test-results-publish.mjs';
 import {formatSelectionIssue} from './selection-notify.mjs';
@@ -175,7 +175,7 @@ export function createDashboard(config, paint) {
   const state = {containers: [], counts: null, message: 'Checking tickets', error: null};
   let runs = [];
   function refresh() {
-    runs = runDirectories(config.stateDir).flatMap(dir => {
+    runs = liveRunDirectories(config.stateDir).flatMap(dir => {
       const run = optional(path.join(dir, 'launch.json'));
       return run ? [{dir, ...run}] : [];
     });

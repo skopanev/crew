@@ -57,4 +57,8 @@ export async function reportSelectionIssues(config, issues, {terminal = false} =
     }
   }
 }
-process.once('beforeExit', () => { for (const client of clients.values()) client.close(); });
+export function closeSelectionClients() {
+  for (const client of clients.values()) client.close();
+  clients.clear();
+}
+process.once('beforeExit', closeSelectionClients);
