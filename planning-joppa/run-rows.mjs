@@ -5,7 +5,7 @@ import path from 'node:path';
 import {tail} from './run-files.mjs';
 import {landingPace} from '../lane-launcher/avg-pace.mjs';
 import {historyRows} from '../lander/history-rows.mjs';
-import {plannerHistoryRows} from '../lane-launcher/retention-history.mjs';
+import {plannerHistoryRows, readHistory} from '../lane-launcher/retention-history.mjs';
 
 const json = file => {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
@@ -24,14 +24,28 @@ const modified = file => {
   catch (error) { if (error.code === 'ENOENT') return undefined; throw error; }
 };
 
-export function plannerRows(root, current = null, limit = 30, scope = null) {
-  const readJson = file => json(file);
-  const tracked = new Map((Array.isArray(current) ? current : [current]).filter(Boolean).map(run => [run.folder, run]));
+function readFolders(root) {
   let folders;
   try { folders = fs.readdirSync(root, {withFileTypes: true}); }
-  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
   const launches = new Map(folders.filter(entry => entry.isDirectory())
-    .map(entry => [entry.name, readJson(path.join(root, entry.name, 'launch.json'))]));
+    .map(entry => [entry.name, json(path.join(root, entry.name, 'launch.json'))]));
+  return {folders, launches};
+}
+
+// A snapshot belongs to one synchronous read. Admission still checks live workers.
+export function plannerSnapshot(root, pool, scope) {
+  const files = readFolders(root);
+  if (!files) return {size: pool.size, rows: []};
+  const {current, size} = pool.snapshot ? pool.snapshot(files.launches) : pool;
+  return {size, rows: plannerRows(root, current, Infinity, scope, files)};
+}
+
+export function plannerRows(root, current = null, limit = 30, scope = null, files = readFolders(root)) {
+  if (!files) return [];
+  const {folders, launches} = files;
+  const readJson = file => json(file);
+  const tracked = new Map((Array.isArray(current) ? current : [current]).filter(Boolean).map(run => [run.folder, run]));
   const nested = new Set([...launches.values()].map(run => run?.medullaRun).filter(Boolean).map(folder => path.resolve(folder)));
   const rows = folders.filter(entry => entry.isDirectory() && /^\d{4}-\d{2}-\d{2}_/.test(entry.name))
     .filter(entry => !nested.has(path.resolve(root, entry.name)))
@@ -133,9 +147,10 @@ export function plannerRows(root, current = null, limit = 30, scope = null) {
         ...(partial ? {status: 'PARTIAL', outcomeTone: 'ready'} : outcomeTone ? {outcomeTone} : {})}];
     });
   const present = new Set(folders.map(entry => entry.name));
-  const archived = plannerHistoryRows(root, present, scope);
+  const history = readHistory(scope?.history_folder || root + '-history', true);
+  const archived = plannerHistoryRows(history.retained, present, scope);
   for (const row of archived) present.add(path.basename(row.runFolder));
-  return [...rows, ...archived, ...historyRows(root, present, scope)]
+  return [...rows, ...archived, ...historyRows(root, present, scope, history.lander)]
     .sort((a, b) => Number(b.active) - Number(a.active) || Date.parse(b.start) - Date.parse(a.start)).slice(0, limit);
 }
 

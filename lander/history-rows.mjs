@@ -1,15 +1,9 @@
 // Display retained summaries after Medulla removes the detailed run folders.
-import fs from 'node:fs';
 import path from 'node:path';
 import {landingPace} from '../lane-launcher/avg-pace.mjs';
 
-export function historyRows(root, present, scope) {
-  const folder = scope?.history_folder || root + '-history';
-  if (!fs.existsSync(folder)) return [];
-  return fs.readdirSync(folder).filter(name => name.endsWith('.json')).flatMap(name => {
-    let row;
-    try { row = JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8')); }
-    catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return []; throw error; }
+export function historyRows(root, present, scope, lander) {
+  return lander.flatMap(row => {
     if (row.source !== 'lander' || !row.ended_at || present.has(row.run_id) ||
         scope?.workspace && row.workspace !== scope.workspace || scope?.url && row.server !== scope.url) return [];
     const pace = landingPace(null, null, null, row), count = pace?.paceCount || 0;

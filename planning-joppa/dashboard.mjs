@@ -5,7 +5,7 @@ import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {createScreen, renderRunTable} from '../lane-launcher/dashboard.mjs';
 import {lock as dispatcherLock} from './run-files.mjs';
-import {plannerRows, titleCell} from './run-rows.mjs';
+import {plannerSnapshot, titleCell} from './run-rows.mjs';
 import {HANDOFF_CHANGED, plannerConfig, plannerIdentity, dashboardArgs} from './planner-config.mjs';
 import {configReloader} from '../lane-launcher/config-reload.mjs';
 import {PlannerRuns} from './planner-runs.mjs';
@@ -21,7 +21,6 @@ import {api} from '../lane-launcher/joppa.mjs';
 import {closeJoppaClients} from '../lane-launcher/joppa-api.mjs';
 export {plannerRows, titleCell} from './run-rows.mjs';
 export {nextConfiguredItem} from './queue.mjs';
-
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tones = {blue: '1;34', yellow: '1;33', orange: '38;5;208', gray: '90', red: '1;31', ready: '1;38;2;70;230;90', finished: '37'};
 const paint = (tone, value) => process.stdout.isTTY && !process.env.NO_COLOR ?
@@ -52,8 +51,7 @@ export async function main(argv) {
   }
   const state = {message: fixed ? `Planning ${fixed}` :
     monitor ? 'Monitoring existing runs' : config.workflow ? 'Checking configured items' : 'Checking ready Requirements', error: null};
-  let screen, stopped = false, changed = false, wake, termination, selection, nextCheck;
-  let resolveStop;
+  let screen, stopped = false, changed = false, wake, termination, selection, resolveStop;
   const dashboardStopped = new Promise(resolve => { resolveStop = resolve; });
   const attempted = new Set(), cooldowns = new Map();
   const Runs = detached ? DetachedPlannerRuns : PlannerRuns;
@@ -69,10 +67,10 @@ export async function main(argv) {
   const pool = detached ? new Runs(root, owner, finished, config) : new Runs(root, finished);
   const render = (_left, closed = false) => {
     const width = Math.max(30, process.stdout.columns || 80);
-    const rows = plannerRows(root, pool.current, Infinity, {...config, dispatcherId: owner});
+    const {rows, size} = plannerSnapshot(root, pool, {...config, dispatcherId: owner});
     const name = typeof config.display_name === 'string' && config.display_name.trim();
     const header = dashboardHeader({step: name || (config.workflow ? path.basename(path.dirname(config.workflow)).toUpperCase() : 'PLANNING JOPPA'),
-      running: Math.max(pool.size, rows.filter(row => row.active).length), limit: concurrency, pace: avgPace(rows),
+      running: Math.max(size, rows.filter(row => row.active).length), limit: concurrency, pace: avgPace(rows),
       availability: state.nativeAvailability || {text: state.available}, idle: state.idle, paint, width, labels: config.idle_reason_labels});
     const table = renderRunTable(rows.map(row => ({...row, status: row.displayStatus, title: titleCell(row, 60),
       ticket: row.batchLabel || (row.slot ? `[${row.slot}] ${row.ac}` : row.ac)})),
@@ -103,9 +101,8 @@ export async function main(argv) {
   let ticker, lock, reload;
   const pause = () => new Promise(resolve => {
     if (changed) { changed = false; resolve(); return; }
-    nextCheck = performance.now() + interval * 1000;
     draw();
-    const finish = () => { nextCheck = null; wake = null; changed = false; resolve(); };
+    const finish = () => { wake = null; changed = false; resolve(); };
     const timer = setTimeout(finish, interval * 1000);
     wake = () => { clearTimeout(timer); finish(); };
     if (stopped) wake();
@@ -135,16 +132,16 @@ export async function main(argv) {
         }
         if (config.workflow && loaded.reloaded) { state.available = undefined; state.queueCounts = undefined; }
         try {
-          const rows = plannerRows(root, pool.current, Infinity, {...config, dispatcherId: owner});
+          const {rows, size} = plannerSnapshot(root, pool, {...config, dispatcherId: owner});
           let availability;
           if (config.workflow) {
             selection = new AbortController();
-            state.idle = pool.size < concurrency ? {CHECKING: concurrency - pool.size} : {};
+            state.idle = size < concurrency ? {CHECKING: concurrency - size} : {};
             const read = args => api({joppa: {url: config.url, mcpCommand: config.mcp_command}}, {tokenFile},
               'joppa_objects', {...args, workspace: config.workspace}, {signal: selection.signal});
             const [counts, diagnostics] = await Promise.all([
               availableCounts(config, tokenFile, selection.signal, true, read),
-              pool.size < concurrency ? queueDiagnostics((config.inputs || [{}]).map(profile =>
+              size < concurrency ? queueDiagnostics((config.inputs || [{}]).map(profile =>
                 ({...config, ...profile, inputs: undefined})), read) : null]);
             availability = counts;
             state.available = availability.text;
@@ -198,6 +195,7 @@ export async function main(argv) {
           draw();
           return;
         }
+        if (automatic && pool.size >= concurrency) return;
         const onPinned = key => { if (automatic) attempted.add(key); };
         const runArgs = fixed ? args : [...args, scope, selected];
         const env = {...handoff(), ...(inputIndex === undefined ? {} : {PLANNING_JOPPA_INPUT: String(inputIndex)})};

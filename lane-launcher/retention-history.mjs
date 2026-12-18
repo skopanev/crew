@@ -1,16 +1,29 @@
 // Compact summaries survive deletion of detailed run folders.
 import fs from 'node:fs';
 import path from 'node:path';
-export function retentionHistory(root, history = root + '-history') {
-  try {
-    return fs.readdirSync(history).filter(name => name.endsWith('.retention.json')).flatMap(name => {
-      try { return [JSON.parse(fs.readFileSync(path.join(history, name), 'utf8'))]; }
-      catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return []; throw error; }
-    });
-  } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+export function readHistory(folder, includeLander = false) {
+  const retained = [], lander = [];
+  let names;
+  try { names = fs.readdirSync(folder); }
+  catch (error) { if (error.code === 'ENOENT') return {retained, lander}; throw error; }
+  for (const name of names) {
+    const summary = name.endsWith('.retention.json');
+    if (!summary && !(includeLander && name.endsWith('.json'))) continue;
+    try {
+      const row = JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8'));
+      if (summary) retained.push(row);
+      if (includeLander && row?.source === 'lander') lander.push(row);
+    } catch (error) { if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error; }
+  }
+  return {retained, lander};
 }
-export function plannerHistoryRows(root, present, config) {
-  return retentionHistory(root, config?.history_folder).filter(row => row.source === 'planner' &&
+
+export function retentionHistory(root, history = root + '-history') {
+  return readHistory(history).retained;
+}
+
+export function plannerHistoryRows(retained, present, config) {
+  return retained.filter(row => row.source === 'planner' &&
     !present.has(row.run_id) && (!config?.workspace || row.workspace === config.workspace) &&
     (!config?.url || row.server === config.url)).map(row => {
     const result = row.result || {}, selected = row.assignment?.selected;

@@ -10,32 +10,44 @@ import {selectionClaim, pinPlannerConfig} from './planner-runs.mjs';
 export const dispatcherId = ({workspace, url, root}) =>
   createHash('sha256').update(JSON.stringify({workspace, url, root})).digest('hex');
 
+export function detachedRun(folder, owner, launch) {
+  const file = path.join(folder, 'launch.json');
+  if (launch === undefined) {
+    try { launch = read(file); }
+    catch (error) { if (error instanceof SyntaxError || error.code === 'ENOENT') return null; throw error; }
+  }
+  if (!launch || launch.dispatcherId !== owner) return null;
+  const pidFile = path.join(folder, '.worker.pid');
+  const pid = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8')) : launch.worker?.pid;
+  let active = false;
+  if (alive(pid)) {
+    try { active = execFileSync('ps', ['-p', String(pid), '-o', 'command='], {encoding: 'utf8'}).includes(file); }
+    catch (error) { if (error.status !== 1) throw error; }
+  }
+  return {...launch, folder, file, pid, active};
+}
+
 export function detachedRuns(root, owner) {
   if (!fs.existsSync(root)) return [];
-  return fs.readdirSync(root, {withFileTypes: true}).filter(entry => entry.isDirectory()).flatMap(entry => {
-    const folder = path.join(root, entry.name), file = path.join(folder, 'launch.json');
-    if (!fs.existsSync(file)) return [];
-    let run;
-    try { run = read(file); }
-    catch (error) { if (error instanceof SyntaxError || error.code === 'ENOENT') return []; throw error; }
-    if (run.dispatcherId !== owner) return [];
-    const pidFile = path.join(folder, '.worker.pid');
-    const pid = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8')) : run.worker?.pid;
-    let active = false;
-    if (alive(pid)) {
-      try { active = execFileSync('ps', ['-p', String(pid), '-o', 'command='], {encoding: 'utf8'}).includes(file); }
-      catch (error) { if (error.status !== 1) throw error; }
-    }
-    return [{...run, folder, file, pid, active}];
-  });
+  return fs.readdirSync(root, {withFileTypes: true}).filter(entry => entry.isDirectory())
+    .map(entry => detachedRun(path.join(root, entry.name), owner)).filter(Boolean);
 }
 
 export class DetachedPlannerRuns {
   constructor(root, owner, finished, scope) { Object.assign(this, {root, owner, finished, scope}); }
   get runs() { return detachedRuns(this.root, this.owner); }
   get size() { return this.runs.filter(run => run.active).length; }
-  get current() { return this.runs.map(run => ({folder: run.folder, pid: run.pid, ended: !run.active,
-    finishedAt: run.result?.finishedAt})); }
+  snapshot(launches) {
+    const current = [];
+    let size = 0;
+    for (const [name, launch] of launches) {
+      const run = detachedRun(path.join(this.root, name), this.owner, launch);
+      if (!run) continue;
+      if (run.active) size++;
+      current.push({folder: run.folder, pid: run.pid, ended: !run.active, finishedAt: run.result?.finishedAt});
+    }
+    return {current, size};
+  }
   async start(address, args, env, attemptKey, configured, metadata = {}) {
     const input = Number(env.PLANNING_JOPPA_INPUT ?? 0);
     if (!Number.isSafeInteger(input) || input < 0) throw new Error('Invalid worker input index');
@@ -71,7 +83,7 @@ export class DetachedPlannerRuns {
     } finally { fs.closeSync(log); }
     fs.writeFileSync(path.join(folder, '.worker.pid'), String(pid), {mode: 0o600});
     const completion = (async () => {
-      while (this.runs.find(run => run.file === file)?.active) {
+      while (detachedRun(folder, this.owner)?.active) {
         await new Promise(resolve => { const timer = setTimeout(resolve, 1000); timer.unref(); });
       }
       const saved = read(file);
