@@ -9,6 +9,7 @@ import {Joppa, Maintenance} from './mcp.mjs';
 import {fail} from './flow-failure.mjs';
 import {observeRelease} from './flow-recovery.mjs';
 import {recordHistory} from './run-history.mjs';
+import {notifyRepeat} from './repeat-notify.mjs';
 import {scheduleRetention} from '../lane-launcher/run-retention.mjs';
 
 export function timeoutDiagnosis(folder) {
@@ -123,8 +124,11 @@ export async function execute(command, env, cwd, config) {
         const resultFile = path.join(folder, 'artifacts/result.json');
         write(resultFile, {...(fs.existsSync(resultFile) ? read(resultFile) : {}), ...diagnosis});
       }
-      try { recordHistory(config, folder, {finished: true}); }
+      let summary;
+      try { summary = recordHistory(config, folder, {finished: true}); }
       catch (error) { console.error('Workflow history could not be saved: ' + error.message); }
+      try { await notifyRepeat(config, summary); }
+      catch (error) { console.error('Lander repeat notification failed: ' + error.message); }
       scheduleRetention(config);
     }
   }
