@@ -1,5 +1,6 @@
 // Preserve the pending branch. Return the parent for a defect or an exhausted deadline.
 import fs from 'node:fs';
+import {repairGate, gateSummary} from './repair-gate.mjs';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {api, batchRequest, mutateTasks, claimTasks, sameContract} from './joppa-common.mjs';
@@ -22,16 +23,21 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
   const task = objects[0], source = run.repairDelivery;
   need(repairCandidate(run.config, task) && task.document.data.delivery.head === source.head &&
     task.document.data.delivery.branch === source.branch, 'the saved branch identity changed during repair');
-  const origin = failureOrigin(result, artifacts);
+  const origin = run.repairFailureRequest ? {} : failureOrigin(result, artifacts);
+  const gate = run.repairFailureRequest ? run.repairGate : repairGate(run, result, artifacts, origin);
+  if (gate) {
+    run.repairGate = result.gateFailure = gate;
+    result.error = gateSummary(gate);
+  }
   // Only an explicit finding can consume a repair attempt.
   const terminal = run.overtimeRecord?.requeued === false;
   const findingSignal = ['AC_DEFECT', 'GATE_FAIL', 'GATE_REPAIR_LIMIT', 'REVIEW_LOOP', 'SCOPE_MISMATCH',
     'REQUIREMENT_GATE_FAIL', 'VERIFICATION_FAILED', 'NOTHING_DONE'].includes(origin.signal);
   const infrastructure = run.repairFailureRequest ? run.repairFailureInfrastructure === true :
-    !terminal && !findingSignal;
+    !terminal && (!findingSignal || ['OOM', 'MISSING_TOOL', 'INFRA', 'STARTUP'].includes(gate?.cause));
   const defect = !infrastructure && origin.signal === 'AC_DEFECT';
   const file = artifacts && path.join(artifacts, 'failure.txt');
-  const finding = (file && fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : origin.message || result.error || 'Repair did not finish').slice(0, 2500);
+  const finding = gate ? gateSummary(gate) : run.repairFailureRequest ? '' : (file && fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : origin.message || result.error || 'Repair did not finish').slice(0, 2500);
   if (!run.repairFailureRequest) {
     need(heldBy(run, task), 'only this run can release its repair claim');
     run.repairFailureInfrastructure = infrastructure;
@@ -52,6 +58,9 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
         {parent, changes: commands[0].data});
     }
     run.repairFailureRequest ||= batchRequest(run, commands);
+    if (gate) run.repairFailureRequest.operations.push({command: {
+      op: 'note', target: task.address, id: 'repair-gate-' + task.current_revision, text: finding,
+    }});
     save(stateFile, run);
   }
   await mutateTasks(run, run.repairFailureRequest);

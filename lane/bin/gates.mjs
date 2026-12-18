@@ -68,6 +68,12 @@ async function run(root, prior = null) {
       platform: [os.type(), os.release(), os.machine()].join('-'),
       git: git('--version'), bash: execFileSync('bash', ['--version'], {encoding: 'utf8'}).split('\n')[0]},
     checks: [], passed: false};
+  // A run can contain more than one visit to the same gate.
+  try {
+    const journal = fs.readFileSync(path.join(who.run, 'journal.jsonl'), 'utf8').trim();
+    const previous = journal ? JSON.parse(journal.split('\n').at(-1)).step : 0;
+    if (Number.isSafeInteger(previous) && previous >= 0) receipt.workflow_step = previous + 1;
+  } catch { /* No step binding for a standalone gate. */ }
   if (prior) receipt.recheck_of = prior.pointer;
   const source = prior ? null : resume.restore(receipt, folder), state = resume.reportState(folder, source);
   const fileFirst = env.GATE_RETRY_FILE_FIRST === '1';
@@ -92,7 +98,13 @@ async function run(root, prior = null) {
       const argv = structured ? command.argv : ['bash', '-euo', 'pipefail', '-c', command];
       const resourceFile = env.GATE_RESOURCE_INDEX === String(i) ?
         path.join(state.directory, 'resource-' + uuid() + '.json') : undefined;
-      const result = await execute(argv, log, limits[i], {structured, signal: controller.signal, resourceFile});
+      const result = await execute(argv, log, limits[i], {structured, signal: controller.signal, resourceFile})
+        .catch(error => {
+          const spawnError = error.syscall === 'spawn' || error.syscall?.startsWith('spawn ');
+          error.gateStart = Boolean((error.gateStart || spawnError) &&
+            (error.code !== 'ENOENT' || !argv[0].includes('/')));
+          throw error;
+        });
       receipt.checks.push({command, cwd: who.cwd, ...result, timeout_seconds: limits[i],
         started_at: started, finished_at: Date.now() / 1000, log, sha256: digest(log)});
       receipt.unchanged = stable();
@@ -146,7 +158,13 @@ async function run(root, prior = null) {
     bindings.bind(root, filename);
     atomic(current, {receipt: filename, sha256: digest(filename)});
   } catch (error) {
-    if (!controller.signal.aborted) throw error;
+    if (!controller.signal.aborted) {
+      if (['ENOENT', 'EAGAIN', 'ENOMEM', 'EMFILE', 'ENFILE'].includes(error.code) && error.gateStart) {
+        receipt.start_error = error.code === 'ENOENT' ? 'MISSING_TOOL' : 'STARTUP';
+        persist();
+      }
+      throw error;
+    }
     const reason = controller.signal.reason;
     receipt.termination_confirmed = reason.confirmed ?? true;
     receipt.interrupted = true;

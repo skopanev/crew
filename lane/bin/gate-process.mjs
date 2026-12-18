@@ -43,6 +43,15 @@ function resourceMarker(file, start, now, prior) {
     {started_at_ms: tests, prepare_ms: tests - grant, execution_ms: now - tests})};
 }
 
+function oomKills() {
+  try {
+    if (process.env.LANE_RUNTIME === 'host') return NaN;
+    if (fs.readFileSync('/proc/self/cgroup', 'utf8').trim() !== '0::/') return NaN;
+    const counters = fs.readFileSync('/sys/fs/cgroup/memory.events', 'utf8');
+    return Number(/^oom_kill (\d+)$/m.exec(counters)?.[1]);
+  } catch { return NaN; }
+}
+
 export async function execute(argv, log, seconds, {structured = false, sample = false, signal, resourceFile} = {}) {
   signal?.throwIfAborted();
   argv = candidateCommand(argv);
@@ -62,6 +71,7 @@ export async function execute(argv, log, seconds, {structured = false, sample = 
       const end = Math.min(cap, Date.now() + seconds * 1000);
       env.GATE_COMMAND_DEADLINE_MS = seconds > 0 && Number.isFinite(end) ? String(Math.floor(end)) : '';
     }
+    const before = oomKills();
     const child = spawn(argv[0], argv.slice(1), {detached: !host, stdio: ['inherit', fd, errorFd ?? fd],
       env});
     const pid = child.pid;
@@ -97,6 +107,7 @@ export async function execute(argv, log, seconds, {structured = false, sample = 
     };
     schedule();
     const status = await exited;
+    const killed = status === -9 && oomKills() > before;
     clearTimeout(timer);
     if (Number.isFinite(cap) && !invalid && remainingTime() <= 0) timedOut = true;
     if (Number.isFinite(cap) && (host ? !childExited : send(pid, 0))) invalid = true;
@@ -119,6 +130,7 @@ export async function execute(argv, log, seconds, {structured = false, sample = 
     }
     return {exit_code: code, timed_out: timedOut, ...(resource ? {resource} : {}),
       ...(early && stopped ? {exit_before_resource: status} : {}),
+      ...(killed && code === -9 ? {oom_kill: true} : {}),
       termination_confirmed: resourceFile && timedOut ? false : stopped && ![125, -9].includes(status),
       stdout_matches: stdoutMatches};
   } finally {

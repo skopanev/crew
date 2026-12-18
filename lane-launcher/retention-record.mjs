@@ -119,7 +119,10 @@ export function terminalRecord(folder, config, locked = retentionLocks()) {
     landed_tasks: landed,
     status: dolber ? launch.result.requeued ? 'REQUEUED' : branchOutcome(launch) || (success ? 'READY' : launch.result.blocked ? 'BLOCKED' : 'FAILED') :
       state ? landed.length ? success ? 'READY' : 'PARTIAL' : 'BLOCKED' : success ? 'READY' : result.status === 'blocked' ? 'BLOCKED' : 'FAILED',
-    result: dolber ? launch.result : result, outcome,
+    result: dolber ? launch.result : result,
+    outcome: dolber && launch.result.gateFailure && outcome ? {
+      exit_code: Number.isInteger(outcome.exit_code) ? outcome.exit_code : null, outcome: outcome.outcome === 'failed' ? 'failed' : 'unknown',
+    } : outcome,
     selected: selected?.address || launch?.address || launch?.task || launch?.ticket,
     title: selected?.document?.data?.title || selected?.data?.title || selected?.title || launch?.ticket || item,
     started_at: launch?.worker?.startedAt || launch?.createdAt ||

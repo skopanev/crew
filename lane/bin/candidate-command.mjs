@@ -22,7 +22,7 @@ export function candidateCommand(argv, env = process.env) {
     try { fs.accessSync(file, fs.constants.X_OK); return fs.statSync(file).isFile(); }
     catch { return false; }
   });
-  need(executable, 'candidate executable is unavailable');
+  if (!executable) throw Object.assign(new Error('HOST_CANDIDATE: candidate executable is unavailable'), {code: 'ENOENT', gateStart: true});
   return [...prefix, fs.realpathSync(executable), ...argv.slice(1)];
 }
 
