@@ -80,10 +80,15 @@ Keep the original checkout and its run. This command never issues a cleanup rece
 
 1. Run `bun run checkout:recover /absolute/path/to/launch.json --dry-run`.
 2. Check the original Task, checkout, base and HEAD in the plan.
-3. Run `bun run checkout:recover /absolute/path/to/launch.json --prepare DIGEST` with the preview digest.
+3. Stop if the plan shows `kind: initial-clone`. This preview cannot prepare a bundle or authorize removal.
+4. For a backup plan, run `bun run checkout:recover /absolute/path/to/launch.json --prepare DIGEST` with the preview digest.
 
 The command verifies the recorded claim, clone proof, directory identities, Git origin and stopped writers.
-It refuses local changes. It handles two cases.
+An initial clone preview requires one confirmed infrastructure release and the original target at the recorded base.
+Only the private Git directory can remain. The clone must have no index, setup marker or extra local branch.
+Keep the checkout and the dispatch exclusion until the operator verifies the next action.
+
+Two other cases permit a backup.
 
 - A confirmed handoff lacks a cleanup receipt. Each Task must be archived in Joppa.
   The local remote-tracking target must contain the checkout HEAD. The command does not fetch.

@@ -8,6 +8,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {api, claimTasks, executionId} from './joppa-common.mjs';
 import {closeJoppaClients} from './joppa-api.mjs';
 import {checkoutPath, laneGit} from './retained-checkout.mjs';
+import {verifyHostCheckout} from './host-checkout.mjs';
 import {hostWriterGone} from './host-cleanup.mjs';
 import {processStarts} from './retention-record.mjs';
 import {alive} from './runtime.mjs';
@@ -79,6 +80,36 @@ function verifyOwner(run, dir) {
   return {checkout, git, repo};
 }
 
+// A stopped clone with no index has no materialized worktree. Git status would report deletions.
+function checkInitialClone(run, checkout, git) {
+  const result = run.result, proof = run.hostCheckout, dot = path.join(checkout, '.git');
+  const tasks = claimTasks(run), saved = result.tasks;
+  need(result.status === 'failed' && result.released === true && result.infrastructureFailure === true &&
+    !result.infrastructureHeld && !result.blocked && Number.isInteger(result.code) && result.code > 0 &&
+    result.code !== 73 && !run.deferredOutcome && tasks.length === 1 && tasks[0].address === run.task &&
+    Number.isSafeInteger(tasks[0].revision) && tasks[0].revision > 0 &&
+    Array.isArray(saved) && saved.length === 1 && saved[0].address === run.task && saved[0].revision === tasks[0].revision + 1 &&
+    saved[0].status === (run.repairDelivery ? 'pending' : 'requeued'),
+  'expected one confirmed infrastructure release');
+  need(isDeepStrictEqual(fs.readdirSync(checkout), ['.git']) && !stat(path.join(dot, 'index')) &&
+    !stat(path.join(dot, 'lane-base')), 'expected only the original unpopulated clone');
+  need(!((owned(checkout, true).mode | owned(dot, true).mode) & 0o022), 'shared clone directory');
+  const allowed = new Set(['HEAD', 'config', 'description', 'hooks', 'info', 'logs', 'objects', 'packed-refs', 'refs']);
+  for (const name of fs.readdirSync(dot)) need(allowed.has(name), 'unexpected clone metadata');
+  for (const name of fs.readdirSync(dot, {recursive: true})) {
+    const file = path.join(dot, name);
+    need(!name.endsWith('.lock') && !(owned(file, stat(file)?.isDirectory()).mode & 0o022),
+      'unsafe or locked clone metadata');
+  }
+  verifyHostCheckout(proof.file, checkout, run.executionId);
+  const target = run.repository.targetBranch;
+  need(git('symbolic-ref', '-q', 'HEAD') === 'refs/heads/' + target &&
+    git('for-each-ref', '--format=%(refname)', 'refs/heads') === 'refs/heads/' + target &&
+    git('rev-parse', '--verify', 'refs/remotes/origin/' + target + '^{commit}') === run.recoveryBase &&
+    !git('for-each-ref', '--format=%(refname)', 'refs/stash', 'refs/replace'),
+  'the initial branch or base changed');
+}
+
 async function inspect(file) {
   const dir = path.dirname(file);
   need(path.basename(file) === 'launch.json' && !(owned(dir, true).mode & 0o077), 'select a private launch');
@@ -91,7 +122,19 @@ async function inspect(file) {
   const head = git('rev-parse', '--verify', 'HEAD^{commit}'), base = run.recoveryBase;
   const branch = git('symbolic-ref', '-q', 'HEAD'), marker = path.join(checkout, '.git/lane-base');
   const target = run.repository.targetBranch;
-  need(sha.test(head) && head !== base && !git('status', '--porcelain', '--untracked-files=all'),
+  if (head === base) {
+    need(branch === 'refs/heads/' + target && repo('rev-parse', '--verify', base + '^{commit}') === base,
+      'unexpected branch or source base');
+    checkInitialClone(run, checkout, git);
+    const plan = {schema: 1, kind: 'initial-clone', previewOnly: true, run: path.basename(dir),
+      tasks: [run.task], launch: hash(bytes), proof: run.hostCheckout.sha256, checkout,
+      dev: run.discardCheckout.dev, ino: run.discardCheckout.ino, branch, head, base};
+    const verified = verifyOwner(run, dir);
+    checkInitialClone(run, verified.checkout, verified.git);
+    need(privateFile(file).equals(bytes), 'launch changed during inspection');
+    return {plan, digest: hash(JSON.stringify(plan))};
+  }
+  need(sha.test(head) && !git('status', '--porcelain', '--untracked-files=all'),
     'expected a clean checkout with a commit above its base');
   git('merge-base', '--is-ancestor', base, head);
   repo('rev-parse', '--verify', base + '^{commit}');
@@ -140,6 +183,7 @@ function syncDirectory(dir) {
 async function recover(file, digest) {
   const {plan, digest: expected, state, source} = await inspect(file);
   if (!digest) return {plan, digest: expected};
+  need(!plan.previewOnly, 'an initial clone permits only a dry run');
   need(expected === digest, 'preview changed');
   const root = path.join(state, 'checkout-recovery');
   owned(state, true);
