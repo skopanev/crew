@@ -1,6 +1,7 @@
 // Preserve the pending branch. Return the parent for a defect or an exhausted deadline.
 import fs from 'node:fs';
 import {CONTRACT_FIELDS} from './joppa-detail.mjs';
+import {recordGroupRelease} from './group-repair.mjs';
 import {repairGate, gateSummary} from './repair-gate.mjs';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
@@ -64,8 +65,9 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
     }});
     save(stateFile, run);
   }
-  await mutateTasks(run, run.repairFailureRequest);
-  const confirmed = await read('joppa_objects', {address: task.address, fields: ['revision', 'present', 'data', 'computed']});
+  const reply = await mutateTasks(run, run.repairFailureRequest);
+  const fields = infrastructure && source.group ? [...CONTRACT_FIELDS, 'computed'] : ['revision', 'present', 'data', 'computed'];
+  const confirmed = await read('joppa_objects', {address: task.address, fields});
   const savedChanges = run.repairFailureRequest.operations.find(({command}) =>
     command.op === 'save_object' && command.kind + ':' + command.id === task.address).command.data;
   need(confirmed?.address === task.address && confirmed.historical === false && confirmed.document?.present === true &&
@@ -85,6 +87,7 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
     need(parent.document?.data?.stage === policy.returnStage && confirmed.document.data.stage === policy.defectTaskStage,
       'the acceptance and Task return were not confirmed');
   }
+  if (infrastructure && source.group && !savedChanges.tags) recordGroupRelease(run, claims[0], confirmed, reply);
   run.releaseConfirmed = true;
   result.released = true; result.repairPending = true; result.held = false; result.blocked = false;
   if (infrastructure) {

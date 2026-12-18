@@ -34,3 +34,11 @@ An expired selection cannot authorize a new claim.
 
 If the response is lost, inspect the selected Task and the request with ID `group-return-DIGEST` before any retry.
 Preserve the proof folder. Never reset a repair count or change a prior verdict to repeat a return.
+
+## Retry after an infrastructure failure
+
+An infrastructure release keeps the selected branch and its repair budget.
+The worker checks the release receipt and the current Task before it saves a private record beside the plan.
+Each record covers one exact claim and release. A retry requires the complete sequence of records.
+An infrastructure hold stops retries. Missing evidence or an unrelated edit also stops the claim.
+Keep the original plan. Check any external correction against the new claim revision before retrying.

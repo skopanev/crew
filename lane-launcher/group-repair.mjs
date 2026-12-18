@@ -4,6 +4,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {repositoryGit} from './publication-guard.mjs';
+import {contractDigest} from './joppa-common.mjs';
 import {nodeAssignee} from './joppa-nodes.mjs';
 
 export const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -35,16 +36,58 @@ export async function verifyPins(config, repo, group) {
     'Target or participating branch changed');
 }
 
+// Only a confirmed infrastructure release can advance the exact pair of allowed revisions.
+export function recordGroupRelease(run, claim, node, reply) {
+  const marker = node.document.data.delivery.group_return;
+  const request = run.repairFailureRequest;
+  const command = request.operations[0].command;
+  const saved = reply.results[0].object, revision = node.current_revision;
+  need(run.repairFailureInfrastructure === true && marker?.digest === run.repairDelivery.group.digest &&
+    claim.address === node.address && claim.revision === command.revision && revision === claim.revision + 1 &&
+    saved.address === claim.address && saved.revision === revision && command.data.assignee === null &&
+    claim.digest === contractDigest(node) && !nodeAssignee(node), 'Unconfirmed infrastructure release');
+  const folder = groupFolder(run.config, marker.receipt);
+  need(fs.realpathSync(folder) === folder && hash(plain(path.join(folder, 'plan.json'))) === marker.digest,
+    'The approved plan is unavailable');
+  const file = path.join(folder, 'infra-' + revision + '.json');
+  const bytes = JSON.stringify({task: claim.address, digest: marker.digest, request: request.request_id,
+    claim: claim.revision, released: revision, contract: claim.digest,
+    count: command.data.infra_failures, attempt: node.document.data[run.config.repairDelivery.attemptField]});
+  try { fs.writeFileSync(file, bytes, {mode: 0o600, flag: 'wx'}); }
+  catch (error) { if (error.code !== 'EEXIST') throw error; }
+  need(plain(file).toString() === bytes, 'Different infrastructure release already recorded');
+}
+
+function confirmedRevision(config, node, folder, plan, marker) {
+  const first = plan.revision + 1, open = node.current_revision - (nodeAssignee(node) ? 1 : 0);
+  if (!Number.isSafeInteger(node.current_revision) || !Number.isSafeInteger(first)) return false;
+  if (open === first) return true;
+  const data = node.document.data, contract = contractDigest(node);
+  let count = data.infra_failures;
+  if (!Number.isSafeInteger(count) || count < 1 || open < first || (open - first) % 2 !== 0 ||
+      data.stage !== plan.changes.stage || !isDeepStrictEqual(data.tags, plan.changes.tags)) return false;
+  for (let revision = open; revision > first; revision -= 2) {
+    const file = path.join(folder, 'infra-' + revision + '.json');
+    if (!fs.existsSync(file)) return false;
+    const saved = JSON.parse(plain(file));
+    if (saved.task !== node.address || saved.digest !== marker.digest || !saved.request ||
+        saved.claim !== revision - 1 || saved.released !== revision || saved.contract !== contract ||
+        count < 1 || saved.count !== count ||
+        !isDeepStrictEqual(saved.attempt, data[config.repairDelivery.attemptField])) return false;
+    count--;
+  }
+  return true;
+}
+
 export function groupEvidence(config, node, contract) {
   const {group_return: marker, ...delivery} = node.document.data.delivery;
   const folder = groupFolder(config, marker?.receipt);
   const bytes = plain(path.join(folder, 'plan.json'));
   need(hash(bytes) === marker.digest, 'Reviewed plan changed');
   const plan = JSON.parse(bytes);
-  const expected = plan.revision + (nodeAssignee(node) ? 2 : 1);
   need(plan.workspace === config.workspace && plan.server === config.joppa.url &&
     plan.task === node.address && plan.repairContract === contract && plan.revision > 0 &&
-    node.current_revision === expected && isDeepStrictEqual(delivery, plan.delivery) &&
+    confirmedRevision(config, node, folder, plan, marker) && isDeepStrictEqual(delivery, plan.delivery) &&
     plan.proof.receiptHash === marker.receipt && hash(plain(path.join(folder, 'receipt.json'))) === marker.receipt &&
     hash(plain(path.join(folder, 'gate.log'))) === plan.proof.logHash,
   'The group return expired or no longer matches this Task');
