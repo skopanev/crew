@@ -15,7 +15,7 @@ export const digest = name => hash(fs.readFileSync(name));
 export const uuid = () => randomUUID().replaceAll('-', '');
 export const sortText = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 const hostGit = process.env.LANE_RUNTIME === 'host'
-  ? (await import('../../lane-launcher/retained-checkout.mjs')).laneGit : null;
+  ? (await import('../../lane-launcher/checkout-git.mjs')).laneGit : null;
 export const git = (...args) => hostGit
   ? hostGit(fs.realpathSync('.'), {allowAlternates: true, maxBuffer: 64 * 1024 * 1024})(...args)
   : execFileSync('git', args, {encoding: 'utf8', maxBuffer: 64 * 1024 * 1024}).trim();
