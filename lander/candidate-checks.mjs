@@ -115,7 +115,7 @@ function diagnoseFiles(heads, failed, full, failures, introduced) {
     merge(state, [], repo);
   }
   if (!excluded) return resolveBatchFailure(state, repo, heads, failed, root, failures,
-    {...helpers, sample: group => checkBranch(state, repo, root, state.base, group.map(item => item.address), failures)});
+    {...helpers, sample: (group, sampleDeadline) => checkBranch({...state, sampleDeadline}, repo, root, state.base, group.map(item => item.address), failures)});
   const result = checkedCandidate(state, repo, remaining, root, {afterSamples: true, requiredCases: cases});
   return {...result, failed: {...failed, ...result.failed}};
 }
@@ -124,8 +124,7 @@ function checkedCandidate(state, repo, heads, root, options = {}) {
   const customSample = Boolean(repo.failureSampleCommand);
   merge(state, [], repo);
   const interrupted = result => ({accepted: [], failed, pending: result.infrastructure, checked: result});
-  const orderedUnits = branchUnits(heads);
-  let samples;
+  const orderedUnits = branchUnits(heads); let samples;
   if (branchGates && repo.branchCheckCapacityCommand && orderedUnits.length) {
     try { samples = parallelBranchChecks(state, repo, orderedUnits, root, null); }
     catch (error) { return interrupted({infrastructure: error.infrastructure || 'GATE_INTERRUPTED', error: error.message}); }
@@ -166,6 +165,7 @@ function checkedCandidate(state, repo, heads, root, options = {}) {
   if (repo.failureReviewFolder) return evidenceGate(state, repo, accepted, failed, root, helpers,
     confirmation ? null : remaining => checkedCandidate(state, repo, remaining, root, {confirmation: true}));
   const checked = check(state, repo, accepted, root, true);
+  if (checked.interactionRefusal) return {accepted: [], failed, checked, pending: checked.interactionRefusal};
   if (checked.prepushFailure) return {accepted: [], failed, checked, pending: 'PREPUSH_FAILED'};
   if (checked.compilerFailure) {
     checked.compilerFailure = compilerOwners(state, accepted, checked.compilerFailure, git);

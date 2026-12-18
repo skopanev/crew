@@ -160,9 +160,16 @@ Only a merge conflict or a failed isolated branch check supplies a Task failure.
 After the target and every isolated branch pass, Lander samples the failed files once on the combined candidate.
 A green combined sample permits one new full gate, subject to the remaining budget.
 It does not permit publication by itself.
-If the combined sample remains red, Lander records `BATCH_INTERACTION` and samples the branch groups by halves.
-The diagnosis preserves the results without assigning an unproved failure to a Task.
-The optional red candidate cache skips the same interaction until its inputs change.
+If the combined sample fails tests again, Lander tries at most two reduced samples.
+It omits only the last branch unit first. If necessary, it restores that unit and omits only the preceding unit.
+It preserves the merge order and reserves the full gate and push budgets.
+A passing sample with a receipt permits one full gate on the reduced candidate.
+The full report must confirm a pass for each original failure on that same commit.
+Only then does Lander defer the omitted branch with `BATCH_INTERACTION`. Its Tasks keep their stages and delivery data.
+If no sample qualifies, the interaction stays pending. A failed full gate stops the search.
+The optional red candidate cache blocks the original failed group after an unresolved split or incomplete report.
+It uses the target, actual merged heads and repository settings. It excludes unrelated merge conflicts.
+A changed input allows a new check. Timeouts and infrastructure interruptions remain retryable.
 
 Lander integrates checked Task branches through the existing configured dispatcher and Medulla.
 It uses no model, separate queue, or claim store.
@@ -391,7 +398,7 @@ Lander runs the existing setup and full gate after the final branch. That gate r
 Tasks that share `delivery.branch` form one branch unit.
 Lander merges the descendant heads first and keeps every Task in that unit together.
 A merge conflict excludes the whole unit. An unresolved interaction blocks the batch.
-When some units land and every excluded Task has a failure reason, the publication reports `PARTIAL_LANDING`.
+When some units land and each remaining Task has a failure or a deferral reason, the publication reports `PARTIAL_LANDING`.
 After claim release confirms publication, that result routes to normal cleanup.
 An uncertain target, unresolved publication, or missing failure reason still fails the run.
 The hourly report counts `PARTIAL_LANDING` separately.

@@ -72,7 +72,24 @@ export function retentionLocks() {
   };
 }
 
-export function terminalRecord(folder, config, locked = retentionLocks()) {
+// A run can have several attempts and a separate prelaunch backup. Inspect every
+// directory that removal would unlink. Never follow links outside the run.
+function hasRecoveryPatch(folder) {
+  const pending = [folder];
+  while (pending.length) {
+    const dir = pending.pop();
+    if (!directory(dir) || fs.realpathSync(dir) !== dir) return true;
+    for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+      if (entry.name === 'recovery.patch') {
+        const stat = fs.lstatSync(path.join(dir, entry.name));
+        if (!stat.isFile() || stat.size !== 0) return true;
+      } else if (entry.isDirectory()) pending.push(path.join(dir, entry.name));
+    }
+  }
+  return false;
+}
+
+export function terminalRecord(folder, config, locked = retentionLocks(), {beforeArchive = false} = {}) {
   const launch = readJson(path.join(folder, 'launch.json'));
   if (fs.lstatSync(path.join(folder, 'worker.lock'), {throwIfNoEntry: false}) ||
       launch?.interruptedRecovery ||
@@ -80,9 +97,10 @@ export function terminalRecord(folder, config, locked = retentionLocks()) {
   const owner = readJson(path.join(folder, '.retention-owner.json'));
   if ([launch?.worker?.pid, launch?.launchPgid, owner?.pid].some(alive) || locked(folder)) return null;
   const dolber = Boolean(launch?.config?.id);
-  const native = dolber && launch.runFolder?.startsWith(folder + path.sep) && directory(launch.runFolder) ?
+  const attempts = dolber && launch.runFolder?.startsWith(folder + path.sep) && directory(launch.runFolder) ?
     fs.readdirSync(launch.runFolder).sort().reverse().map(name => path.join(launch.runFolder, name))
-      .find(file => directory(file) && fs.existsSync(path.join(file, 'outcome.json'))) : null;
+      .filter(file => directory(file)) : [];
+  const native = attempts.find(file => fs.existsSync(path.join(file, 'outcome.json')));
   const recordFolder = native || launch?.medullaRun || folder;
   if (recordFolder !== folder && (!(dolber ? recordFolder.startsWith(folder + path.sep) :
       path.dirname(recordFolder) === path.dirname(folder)) || !directory(recordFolder))) return null;
@@ -98,6 +116,14 @@ export function terminalRecord(folder, config, locked = retentionLocks()) {
   if (!finished || launch && !launch.result?.finishedAt) return null;
   if (dolber && (launch.result.held || !(launch.result.completed || branchOutcome(launch) || launch.result.pendingDelivery ||
       launch.result.released || launch.result.blockConfirmed))) return null;
+  // Check known artifact locations even for attempts without an outcome.
+  // Reserve the full walk for removal candidates.
+  for (const attempt of new Set([recordFolder, ...attempts])) {
+    const patch = fs.lstatSync(path.join(attempt, 'artifacts', 'recovery.patch'), {throwIfNoEntry: false});
+    if (patch && (!patch.isFile() || patch.size !== 0)) return null;
+  }
+  if (beforeArchive && (hasRecoveryPatch(folder) ||
+      recordFolder !== folder && !recordFolder.startsWith(folder + path.sep) && hasRecoveryPatch(recordFolder))) return null;
   const state = readJson(path.join(artifacts, 'lander.json'));
   const input = readLanderInput(artifacts)?.assignment || readJson(path.join(artifacts, 'run-subject.json'));
   let item;

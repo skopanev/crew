@@ -34,7 +34,7 @@ function output(state, landed = []) {
   const compiler = state.checked?.compilerFailure;
   const compilerNote = compiler ? ' Compiler: ' + compiler.diagnostics[0].message +
     '. Diagnostic file owners: ' + ((compiler.owners || []).map(owner => owner.branch).join(', ') || 'unresolved') : '';
-  const deferred = new Set((state.deferred || []).filter(item => item.reason === 'MIGRATION_BATCH_LIMIT').map(item => item.address));
+  const deferred = new Set((state.deferred || []).filter(item => ['MIGRATION_BATCH_LIMIT', 'BATCH_INTERACTION'].includes(item.reason)).map(item => item.address));
   for (const item of items) {
     const address = item.address, reason = state.failed[address] || state.pending || 'NOT_LANDED';
     if (deferred.has(address) || reason === 'PREPUSH_FAILED' || state.review && state.checked?.repeatedTree && !state.failed[address]) continue;
@@ -70,7 +70,7 @@ function output(state, landed = []) {
   const partial = done.size > 0 && !complete && !state.pending &&
     items.every(item => done.has(item.address) || state.failed[item.address] || deferred.has(item.address));
   const reason = complete ? 'All claimed heads are in the checked target ancestry.' :
-    String(done.size) + ' of ' + items.length + ' heads landed. ' + (state.pending || (Object.keys(state.failed).length ? 'Excluded branches require review.' : 'Other migration branches remain pending.'));
+    String(done.size) + ' of ' + items.length + ' heads landed. ' + (state.pending || (Object.keys(state.failed).length ? 'Excluded branches require review.' : 'Deferred branches remain pending.'));
   write(path.join(root, value.publication.file), {operations, outcome: {status: complete ? 'published' : 'blocked',
     reason_code: complete ? 'LANDED' : partial ? 'PARTIAL_LANDING' : state.pending || 'NOT_LANDED',
     reason: (reason + compilerNote).slice(0, 2000)}});

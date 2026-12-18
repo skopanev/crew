@@ -97,12 +97,13 @@ export function retainRuns(config, {dryRun = false, now = Date.now()} = {}) {
     const checkLocks = retentionLocks();
     for (const record of victims) {
       try {
-        const before = directory(record.folder), current = terminalRecord(record.folder, config, checkLocks);
+        const before = directory(record.folder);
         const launch = readJson(path.join(record.folder, 'launch.json'));
         const stopped = launch?.config?.laneRuntime === 'host' ? hostWriterGone(launch) :
           noRunWriters(record.folder) && (record.record_folder === record.folder || noRunWriters(record.record_folder));
-        if (!before || !current || current.ended_at !== record.ended_at ||
-            current.record_folder !== record.record_folder || !stopped) { report.protected++; continue; }
+        const current = before && stopped && terminalRecord(record.folder, config, checkLocks, {beforeArchive: true});
+        if (!current || current.ended_at !== record.ended_at ||
+            current.record_folder !== record.record_folder) { report.protected++; continue; }
         if (!dryRun) {
           archive(record, history);
           removeTerminalCheckout(record, config);

@@ -3,6 +3,7 @@ import {deferConflictingRepair} from './repair-conflict.mjs';
 import {readLanderInput} from '../planning-joppa/lander-input.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import {isDeepStrictEqual} from 'node:util';
 import {contractDigest} from './joppa-common.mjs';
 import {nodeStage, nodeAssignee} from './joppa-nodes.mjs';
 import {taskRepositoryChoice} from './task-contract.mjs';
@@ -10,12 +11,30 @@ const need = (ok, message) => { if (!ok) throw Object.assign(new Error('DELIVERY
 const text = value => typeof value === 'string' && value.trim() === value && value.length > 0;
 const data = node => node.document?.data ?? node.data ?? node;
 const value = (node, key) => node.document?.data?.[key] ?? node.data?.[key] ?? node['data.' + key];
-const digest = (node, policy) => {
+const digest = (node, policy, omitTester = false) => {
   const authored = {...node.document.data};
-  // Tester updates its run state after it saves the failed branch evidence.
-  for (const key of ['delivery', 'priority', 'tester', policy.attemptField, ...Object.keys(policy.redData)]) delete authored[key];
+  for (const key of ['delivery', 'priority', policy.attemptField, ...Object.keys(policy.redData)]) delete authored[key];
+  if (omitTester) delete authored.tester;
   return contractDigest({...node, document: {...node.document, data: authored}});
 };
+
+// A later stopped job can reuse the same failed delivery. Claims still hash the complete Tester record.
+const stoppedTester = tester => tester?.state === 'stuck' && tester.lease === null &&
+  text(tester.key) && /^[a-f0-9]{64}$/.test(tester.key) && text(tester.stopped_token);
+
+function sameRepairContract(original, node, policy, expected, {input, state, name}) {
+  if (digest(original, policy) === expected) return true;
+  const saved = original.document.data, {tester, delivery} = node.document.data;
+  if (input.source !== 'tester' || state.source !== 'tester' || delivery.source !== 'tester' ||
+      delivery.state !== 'repair' || delivery.run !== name || saved.commit !== delivery.head ||
+      !isDeepStrictEqual(saved.delivery, delivery)) return false;
+  if (!stoppedTester(saved.tester) || !stoppedTester(tester) || name !== 'tester-' + saved.tester.stopped_token ||
+      saved.tester.key === tester.key || saved.tester.stopped_token === tester.stopped_token) return false;
+  if (original.kind !== node.kind || original.document.present !== true || node.document.present !== true ||
+      node.historical !== false || !Number.isSafeInteger(original.current_revision) || original.current_revision < 1 ||
+      !Number.isSafeInteger(node.current_revision) || node.current_revision <= original.current_revision) return false;
+  return digest(original, policy, true) === digest(node, policy, true);
+}
 
 export function repairSettings(config) {
   const policy = config.repairDelivery;
@@ -50,6 +69,9 @@ export function repairEvidence(config, node) {
   const policy = repairSettings(config);
   need(repairCandidate(config, node), 'the Task no longer has its configured red pending marker');
   const delivery = data(node).delivery, repo = taskRepositoryChoice(config, data(node), {required: true});
+  const tester = data(node).tester;
+  if (tester != null) need(stoppedTester(tester) || tester.lease == null && ['passed', 'failed'].includes(tester.state),
+    'the Tester job is active or has no confirmed terminal state');
   need(repairAttempts(config, node) < policy.maxAttempts, 'the repair attempt limit is reached for this Task');
   need(repo && delivery.target === repo.targetBranch && delivery.head === data(node).commit &&
     /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(delivery.head), 'the saved branch head, commit and target must match');
@@ -76,7 +98,7 @@ export function repairEvidence(config, node) {
       if (!original || original.document?.data?.delivery?.branch !== delivery.branch ||
           original.document.data.delivery.head !== delivery.head || state.repository !== repo.id || state.target !== delivery.target ||
           !state.failed?.[node.address] || !state.pins?.some(pin => pin.address === node.address && pin.head === delivery.head && pin.branch === delivery.branch)) return null;
-      if (digest(original, policy) !== expected) {
+      if (!sameRepairContract(original, node, policy, expected, {input, state, name})) {
         contractChanged = true;
         return null;
       }

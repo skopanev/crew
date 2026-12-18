@@ -16,6 +16,10 @@ Planner, Dolber and Lander use the same optional configuration:
 These values are the defaults. Set `retention: false` to disable removal.
 The folder limit can remove older terminal runs before their time limit expires.
 Active runs and unresolved claims or publications remain protected. They can exceed the folder limit.
+Retention also keeps a run if any attempt or backup in its folders contains a nonempty `recovery.patch`.
+The first scan checks the artifacts of each attempt. Only removal candidates need a full directory scan.
+This scan runs after the writer checks and before archival. An empty regular patch does not block removal.
+Retention keeps ambiguous patch entries and skips runs it cannot inspect. It does not infer a backup from a history record.
 
 A background process checks each dispatcher at most once per minute.
 A completed worker also starts a check. An older dispatcher needs a restart for idle checks.

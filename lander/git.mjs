@@ -87,7 +87,7 @@ export function check(state, repo, heads, root, premerged = false) {
   if (merged.infrastructure) return {passed:false, ...merged};
   const [commit, tree] = git(state.checkout, 'rev-parse', 'HEAD', 'HEAD^{tree}').split('\n');
   const refusal = premerged && reducedRefusal(state, repo, heads, tree);
-  if (refusal) return {passed: false, commit, tree, prepushFailure: refusal, skipped: 'same reduced candidate failed prepush'};
+  if (refusal) return {passed: false, commit, tree, ...refusal};
   if (state.redFullChecks?.[tree]) return {...state.redFullChecks[tree], commit, repeatedTree: true};
   const required = gateBudget(repo, repo.gateCommands, state.resumeReceipt) + (repo.prepushTimeoutSeconds || 0) * 1000 + 60000;
   const enoughTime = () => !state.checkDeadline || !state.fullCheckCount && !repo.prepushTimeoutSeconds ||
@@ -200,12 +200,12 @@ export function candidate(state, repo, heads, root) {
       const checked = check(state, repo, selected, root, true);
       delete state.resumeReceipt;
       if (checked.prepushFailure) return {accepted: [], failed: {}, checked, deferred: [], pending: 'PREPUSH_FAILED'};
-      if (checked.incomplete || checked.compilerFailure) return {...evaluateCandidate(state, repo, selected, root,
-        {git, merge, read, write, prepare, runGate, check, branchUnits, tolerates, tooling}), deferred: []};
+      if (checked.incomplete || checked.compilerFailure) return {deferred: [], ...evaluateCandidate(state, repo, selected, root,
+        {git, merge, read, write, prepare, runGate, check, branchUnits, tolerates, tooling})};
       return {accepted: checked.passed ? selected : [], failed: {}, checked, deferred: [],
-        ...(checked.passed ? {} : {pending: checked.infrastructure || 'GATE_FAILED'})};
+        ...(checked.passed ? {} : {pending: checked.interactionRefusal || checked.infrastructure || 'GATE_FAILED'})};
     }
-    return {...evaluateCandidate(state, repo, selected, root, {git, merge, read, write, prepare, runGate, check, branchUnits, tolerates, tooling}), deferred: []};
+    return {deferred: [], ...evaluateCandidate(state, repo, selected, root, {git, merge, read, write, prepare, runGate, check, branchUnits, tolerates, tooling})};
   }, git);
 }
 
