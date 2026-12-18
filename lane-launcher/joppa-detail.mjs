@@ -14,6 +14,15 @@ export function normalizeDetail(args, value) {
     if (result[key] === null) delete result[key];
   }
   if (!object(result.document)) {
+    // A selected path is a flat key. An absent value must arrive as an explicit null.
+    for (const name of ['data', 'result']) {
+      const prefix = name + '.';
+      const paths = args.fields?.filter(field => field.startsWith(prefix)) ?? [];
+      if (object(result[name]) || !paths.length) continue;
+      if (!paths.every(field => Object.hasOwn(result, field))) throw new Error('Joppa selected path is missing');
+      const pairs = paths.map(field => [field.slice(prefix.length), result[field]]);
+      if (name === 'data' || pairs.some(([, value]) => value != null)) result[name] = Object.fromEntries(pairs);
+    }
     if (!object(result.data) || !Number.isSafeInteger(result.revision) || result.revision < 1) {
       throw new Error('Joppa object detail is incomplete');
     }
