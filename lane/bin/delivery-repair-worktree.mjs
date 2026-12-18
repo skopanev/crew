@@ -45,6 +45,7 @@ export function prepareDeliveryRepair(env = process.env) {
   const head = git('rev-parse', '--verify', `refs/remotes/origin/${repair.branch}^{commit}`);
   need(head === repair.head, 'The repair branch changed after the host claim');
   const target = git('rev-parse', '--verify', `refs/remotes/origin/${repair.target}^{commit}`);
+  if (repair.group) need(target === repair.group.base, 'The compatibility target changed after the group return');
   git('merge-base', head, target);
   git('checkout', '-B', 'ticket-' + env.ticket_id, head);
   need(!git('status', '--porcelain'), 'The repair checkout is not clean');

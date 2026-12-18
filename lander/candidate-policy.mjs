@@ -17,6 +17,11 @@ const prepushRefusal = (saved, repo, heads, base) => {
     saved.buildKey === buildKey(repo, heads);
 };
 
+export function cachedPrepush(repo, base, heads) {
+  const saved = JSON.parse(fs.readFileSync(repo.redCandidateCache, 'utf8'))[candidateKey(base, repo, heads)];
+  return prepushRefusal(saved, repo, heads, base) ? saved.prepushFailure : null;
+}
+
 // Check the target only for a known unresolved set. A changed head bypasses the refusal immediately.
 export function priorBuildRefusal(repo, signal) {
   const folder = reviewRoot(repo);
@@ -144,7 +149,9 @@ export function candidatePolicy(state, repo, heads, check, git) {
       'BUILD_FAILED', 'PREPUSH_FAILED'].includes(result.pending)) {
     const group = selected.filter(item => interaction.tasks.includes(item.address)).map(item => item.head);
     const code = result.pending === 'GATE_INCOMPLETE' ? result.pending : 'BATCH_INTERACTION';
-    red[candidateKey(state.base, repo, group)] = {code, at: new Date().toISOString(),
+    const groupKey = candidateKey(state.base, repo, group);
+    if (prepushRefusal(red[groupKey], repo, group, state.base)) red[groupKey].batchInteraction = interaction;
+    else red[groupKey] = {code, at: new Date().toISOString(),
       buildKey: buildKey(repo, group), batchInteraction: interaction};
     changed = true;
   }

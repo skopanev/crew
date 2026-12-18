@@ -1,0 +1,36 @@
+# Return one branch for compatibility review
+
+Use this procedure after a confirmed group prepush refusal. A group refusal does not establish an individual failure.
+The operator selects one Task after reviewing the combined change and the proposed correction.
+Keep the original run, refusal cache, receipt, log and branch heads.
+
+## Prepare the return
+
+1. Use a Lander configuration with `repair_budget` pointing to the matching dispatcher configuration.
+2. Select a released run with original gate evidence. Use the full run folder name and one Task address.
+3. Run `bun run repair:group LANDER.json RUN TASK --dry-run` from the proposed engine.
+4. Check the target, participants, selected delivery, revisions, remaining repair budget and plan digest.
+5. Prepare the separate correction for the selected branch through the configured review process.
+
+The command reads the current tracker state and remote heads. A preview writes no evidence or tracker changes.
+It rejects shared branches, changed inputs, active leases, exhausted repairs, held Tasks and unconfirmed releases.
+The original gate receipt and log must match the cached refusal and the recorded merge order.
+An unrelated merge conflict stays outside the group.
+
+## Apply an approved plan
+
+1. Confirm that the dispatcher uses this engine. Run the preview again after a configuration change.
+2. Check that `pinned` is true. Review the new digest before use.
+3. Run `bun run repair:group LANDER.json RUN TASK --apply DIGEST` only for the approved selection.
+4. Verify the selected Task revision and the unchanged revisions of the other members.
+5. Use the normal claim, review, test and landing process. A return grants no permission to push.
+
+The command stores the plan, gate log and receipt under the private history directory in `group-returns`.
+One receipt binds one selection. The original Lander result and its individual failures stay unchanged.
+The atomic request checks the other members and the parent by revision. Only the selected Task receives data.
+Its delivery keeps the branch and head. The `group_return` field identifies the approved plan.
+The claim checks the current group heads again. The checkout requires the reviewed target.
+An expired selection cannot authorize a new claim.
+
+If the response is lost, inspect the selected Task and the request with ID `group-return-DIGEST` before any retry.
+Preserve the proof folder. Never reset a repair count or change a prior verdict to repeat a return.

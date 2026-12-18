@@ -16,6 +16,16 @@ function earlyMarker(text, early, candidate, base) {
 }
 
 export function prepushProof(state, repo, candidate, attempt, filename, receipt) {
+  try {
+    const cwd = fs.realpathSync(state.checkout);
+    const actual = execFileSync('git', ['rev-parse', 'HEAD', 'HEAD^{tree}'], {cwd, encoding: 'utf8'}).trim().split('\n');
+    if (!equal(actual, [candidate.commit, candidate.tree])) return null;
+    return recordedPrepushProof({...state, checkout: cwd}, repo, candidate, attempt, filename, receipt);
+  } catch { return null; }
+}
+
+// Recheck the recorded refusal after checkout removal. The operator must also match the original cache entry.
+export function recordedPrepushProof(state, repo, candidate, attempt, filename, receipt) {
   const policy = repo.prepushFailure;
   const early = policy?.early && receipt?.early_exit === policy.exitCode;
   if (!receipt || !policy || (!early && receipt.prepush_exit !== policy.exitCode) || receipt.interrupted ||
@@ -25,7 +35,7 @@ export function prepushProof(state, repo, candidate, attempt, filename, receipt)
       receipt.repository !== repo.path || !equal(receipt.commands, repo.gateCommands) ||
       receipt.checks?.length !== (early ? 1 : repo.gateCommands.length)) return null;
   try {
-    const root = fs.realpathSync(path.dirname(filename)), cwd = fs.realpathSync(state.checkout);
+    const root = fs.realpathSync(path.dirname(filename)), cwd = state.checkout;
     const {checks, commands, test_report: report} = receipt, last = checks.at(-1);
     if (receipt.run !== fs.realpathSync(attempt) || !within(path.join(receipt.run, 'artifacts/gates'), root) ||
         receipt.cwd !== cwd || checks.some((row, i) => row.cwd !== cwd || row.timed_out !== false ||
@@ -33,8 +43,6 @@ export function prepushProof(state, repo, candidate, attempt, filename, receipt)
           row.termination_confirmed === false || row.stdout_matches !== true) ||
         last.command !== commands[checks.length - 1] ||
         !Object.keys(repo.testReport).every(key => report[key] === repo.testReport[key])) return null;
-    const actual = execFileSync('git', ['rev-parse', 'HEAD', 'HEAD^{tree}'], {cwd, encoding: 'utf8'}).trim().split('\n');
-    if (!equal(actual, [candidate.commit, candidate.tree])) return null;
     const bytes = fs.readFileSync(last.log);
     if (hash(bytes) !== last.sha256) return null;
     const text = stripVTControlCharacters(bytes.toString('utf8')).trimEnd();

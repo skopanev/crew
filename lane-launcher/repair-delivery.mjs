@@ -1,4 +1,5 @@
 // A configured red pending branch keeps its Task and its reviewed scope during integration repair.
+import {groupEvidence, verifyPins} from './group-repair.mjs';
 import {deferConflictingRepair} from './repair-conflict.mjs';
 import {readLanderInput} from '../planning-joppa/lander-input.mjs';
 import fs from 'node:fs';
@@ -11,7 +12,7 @@ const need = (ok, message) => { if (!ok) throw Object.assign(new Error('DELIVERY
 const text = value => typeof value === 'string' && value.trim() === value && value.length > 0;
 const data = node => node.document?.data ?? node.data ?? node;
 const value = (node, key) => node.document?.data?.[key] ?? node.data?.[key] ?? node['data.' + key];
-const digest = (node, policy, omitTester = false) => {
+export const repairContract = (node, policy, omitTester = false) => {
   const authored = {...node.document.data};
   for (const key of ['delivery', 'priority', policy.attemptField, ...Object.keys(policy.redData)]) delete authored[key];
   if (omitTester) delete authored.tester;
@@ -22,8 +23,13 @@ const digest = (node, policy, omitTester = false) => {
 const stoppedTester = tester => tester?.state === 'stuck' && tester.lease === null &&
   text(tester.key) && /^[a-f0-9]{64}$/.test(tester.key) && text(tester.stopped_token);
 
+// A terminal result can keep an expired lease as part of its original receipt.
+export const terminalTester = tester => ['passed', 'failed'].includes(tester?.state) &&
+  (tester.lease == null || typeof tester.lease.expires_at === 'string' &&
+    Date.parse(tester.lease.expires_at) <= Date.now() && /^[a-f0-9]{64}$/.test(tester.result_sha256));
+
 function sameRepairContract(original, node, policy, expected, {input, state, name}) {
-  if (digest(original, policy) === expected) return true;
+  if (repairContract(original, policy) === expected) return true;
   const saved = original.document.data, {tester, delivery} = node.document.data;
   if (input.source !== 'tester' || state.source !== 'tester' || delivery.source !== 'tester' ||
       delivery.state !== 'repair' || delivery.run !== name || saved.commit !== delivery.head ||
@@ -33,7 +39,7 @@ function sameRepairContract(original, node, policy, expected, {input, state, nam
   if (original.kind !== node.kind || original.document.present !== true || node.document.present !== true ||
       node.historical !== false || !Number.isSafeInteger(original.current_revision) || original.current_revision < 1 ||
       !Number.isSafeInteger(node.current_revision) || node.current_revision <= original.current_revision) return false;
-  return digest(original, policy, true) === digest(node, policy, true);
+  return repairContract(original, policy, true) === repairContract(node, policy, true);
 }
 
 export function repairSettings(config) {
@@ -70,13 +76,14 @@ export function repairEvidence(config, node) {
   need(repairCandidate(config, node), 'the Task no longer has its configured red pending marker');
   const delivery = data(node).delivery, repo = taskRepositoryChoice(config, data(node), {required: true});
   const tester = data(node).tester;
-  if (tester != null) need(stoppedTester(tester) || tester.lease == null && ['passed', 'failed'].includes(tester.state),
+  if (tester != null) need(stoppedTester(tester) || terminalTester(tester),
     'the Tester job is active or has no confirmed terminal state');
   need(repairAttempts(config, node) < policy.maxAttempts, 'the repair attempt limit is reached for this Task');
   need(repo && delivery.target === repo.targetBranch && delivery.head === data(node).commit &&
     /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(delivery.head), 'the saved branch head, commit and target must match');
   const source = fs.realpathSync(config.sourceRoot), matches = [];
-  const expected = digest(node, policy);
+  const expected = repairContract(node, policy);
+  if (Object.hasOwn(delivery, 'group_return')) return groupEvidence(config, node, expected);
   let contractChanged = false;
   // Medulla removes old run folders. The Lander keeps the evidence of a red pending Task in the evidence folders.
   const history = path.join(policy.historyFolder || policy.runsFolder + '-history', 'evidence');
@@ -137,6 +144,10 @@ export async function validateRepairTask(config, object, read, expected) {
     object.document.data.delivery.head === expected.head, 'the frozen repair marker or branch changed');
   if (!repairCandidate(config, object)) return;
   const repair = repairEvidence(config, object);
+  if (expected?.group || repair.group) {
+    if (expected) need(expected.group?.digest === repair.group?.digest, 'the group return changed during the claim');
+    await verifyPins(config, taskRepositoryChoice(config, data(object), {required: true}), repair.group);
+  }
   // Dispatch preflight and the worker both check before the claim. Never interrupt a held repair.
   if (!expected && repair.reason === 'MERGE_CONFLICT')
     await deferConflictingRepair(config, taskRepositoryChoice(config, data(object), {required: true}), repair);
