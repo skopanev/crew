@@ -38,14 +38,16 @@ export function settings(root) {
   require(repo.resumeGates === undefined || typeof repo.resumeGates === 'boolean', 'resumeGates must be boolean');
   if (repo.prepushFailure !== undefined) {
     const policy = repo.prepushFailure;
+    const controlled = repo.retryFailedFileFirst || repo.gateResourceIndex !== undefined;
     require(policy && typeof policy.version === 'string' && policy.version.trim() &&
       Number.isInteger(policy.exitCode) && policy.exitCode > 1 && policy.exitCode < 124 &&
-      typeof policy.pattern === 'string' && policy.pattern.trim() && !new RegExp(policy.pattern).test('') &&
+      ((!controlled && policy.pattern === undefined) ||
+        typeof policy.pattern === 'string' && policy.pattern.trim() && !new RegExp(policy.pattern).test('')) &&
       (policy.early === undefined || typeof policy.early?.marker === 'string' && /^[A-Z][A-Z_0-9]+$/.test(policy.early.marker) &&
         typeof policy.early.phase === 'string' && /^[a-z][a-z0-9-]*$/.test(policy.early.phase)) &&
       repo.gateCommands.length > 1 && repo.testReport && repo.redCandidateCache && !repo.failureReviewFolder &&
-      (repo.retryFailedFileFirst || repo.gateResourceIndex !== undefined),
-    'prepushFailure needs a version, exitCode 2..123, diagnostic pattern, controlled gates, testReport and redCandidateCache');
+      (controlled || policy.early),
+    'prepushFailure needs a version, exitCode 2..123, testReport, redCandidateCache and either early or controlled gates with a pattern');
   }
   require(repo.gateTimeouts === undefined || Array.isArray(repo.gateTimeouts) && repo.gateTimeouts.length === repo.gateCommands.length &&
     new Set(repo.gateCommands).size === repo.gateCommands.length && repo.gateTimeouts.every(value => Number.isSafeInteger(value) && value > 0),

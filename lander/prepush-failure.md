@@ -14,9 +14,10 @@ Set these options on a single Lander repository. Use a persistent cache outside 
 ~~~
 
 Use at least two gate commands. Run the tests before the last command.
-Configure a JUnit `testReport` and either `retryFailedFileFirst` or `gateResourceIndex`.
+Configure a JUnit `testReport`.
 Keep the review folder option off for this policy.
 Select the normal refusal exit code from 2 through 123.
+For a refusal in the last command, configure either `retryFailedFileFirst` or `gateResourceIndex`.
 Match a specific diagnostic and the final failure marker with a JavaScript regular expression.
 The matcher strips terminal colors and trailing whitespace.
 
@@ -25,7 +26,9 @@ All earlier commands must pass. The original test report must have a pass and no
 Lander verifies the logs and report against their digests.
 An interruption or incomplete evidence cannot create a prepush cache entry.
 
-For an optional first command check, add an `early` object to the policy.
+For a first command check, add an `early` object to the policy.
+Plain gates support only this first command check. They require `early` and can omit `pattern`.
+The policy does not change command timeouts, retries or the handling of exit 125.
 Set its `marker` to `SOURCE_LIMIT` and its `phase` to `size-check` for this example.
 The first command must exit with the configured code before it requests resources or writes a report.
 The log must contain one marker. Its last two lines must match this format.

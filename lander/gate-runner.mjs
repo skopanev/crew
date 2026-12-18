@@ -32,6 +32,7 @@ export function runGate(state, repo, attempt, log, commands, extraEnv = {}, cand
   fs.mkdirSync(path.join(attempt, 'artifacts'), {recursive: true});
   const full = commands === repo.gateCommands;
   const controlled = full && (repo.retryFailedFileFirst || repo.gateResourceIndex !== undefined);
+  const prepush = full && candidate && repo.prepushFailure;
   const now = Date.now();
   const budget = controlled ? Math.min(repo.gateTimeoutSeconds * 1000, (state.checkDeadline || Infinity) - now)
     : gateBudget(repo, commands, full ? state.resumeReceipt : null);
@@ -39,7 +40,7 @@ export function runGate(state, repo, attempt, log, commands, extraEnv = {}, cand
   const env = {...environment(state, repo, attempt),
     ...(full ? {} : {test_report: '', NO_NEW_RED: '', NOT_REPRODUCED: '', GATE_RETRY_FILE_FIRST: '', GATE_RESOURCE_INDEX: ''}),
     ...(controlled ? {GATE_DEADLINE_MS: String(now + budget)} : {}),
-    ...extraEnv, GATE_PREPUSH_EXIT: controlled && candidate ? String(repo.prepushFailure?.exitCode ?? '') : '',
+    ...extraEnv, GATE_PREPUSH_EXIT: prepush && (controlled || prepush.early) ? String(prepush.exitCode) : '',
     LANDER_GATE_METADATA: path.join(attempt, 'gate-metadata.json'), gate_commands: JSON.stringify(commands),
     ...(full ? {GATE_CHECKPOINT_DIR: state.checkpoint?.proofFolder || '',
       GATE_RESUME_RECEIPT: state.resumeReceipt || '', gate_timeouts: JSON.stringify(repo.gateTimeouts || [])} : {})};
@@ -54,7 +55,8 @@ export function runGate(state, repo, attempt, log, commands, extraEnv = {}, cand
     if (controlled && files.length === 2 && read(files[0]).file_sample?.result === 'green') files.reverse();
     receipt = files.length ? read(files[0]) : null;
   } catch { receipt = null; }
-  if (controlled && candidate && repo.prepushFailure && process.status === 1 && !process.error && !process.signal) {
+  const early = prepush?.early && receipt?.execution_finished === true && receipt.early_exit === prepush.exitCode;
+  if (prepush && (controlled || early) && process.status === 1 && !process.error && !process.signal) {
     const proof = prepushProof(state, repo, candidate, attempt, files[0], receipt);
     if (proof) return {passed: false, receipt: files[0], prepushFailure: proof, error: 'PREPUSH_FAILED: ' + proof.log};
   }
