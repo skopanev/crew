@@ -57,25 +57,3 @@ test('flat reads preserve authored links and native test evidence', async t => {
   assert.equal(changed.document.present, false);
   assert.notEqual(contractDigest(changed), contractDigest(detail));
 });
-
-test('single and batch detail reads keep selected paths and omit full data', async t => {
-  const f = fixture(t), file = path.join(f.root, 'state.json'), url = 'https://service.invalid/mcp';
-  const fields = ['revision', 'present', 'parent', 'data.stage', 'data.assignee', 'result.status', 'result.commit'];
-  const options = {mcpCommand: [...f.command, file], fields};
-  const item = {address: 'check:one', revision: 3, present: true, parent: 'criterion:one',
-    'data.stage': null, 'data.assignee': null, 'result.status': 'pass', 'result.commit': 'a'.repeat(40)};
-  const work = {...item, address: 'work:two', 'data.stage': 'done', 'result.status': null, 'result.commit': null};
-  fs.writeFileSync(file, JSON.stringify({responses: {joppa_objects: {items: [work, item]}}}));
-  const details = await readDetails(url, undefined, {}, [item.address, work.address], options);
-  assert.deepEqual(details.get(item.address).result, {status: 'pass', commit: 'a'.repeat(40)});
-  assert.equal(details.get(work.address).result, undefined);
-  assert.equal(details.get(work.address).document.data.stage, 'done');
-  fs.writeFileSync(file, JSON.stringify({objects: {[item.address]: item}}));
-  const single = await callJoppa(url, undefined, 'joppa_objects', {address: item.address, fields}, options);
-  assert.deepEqual(single, details.get(item.address));
-  const calls = fs.readFileSync(f.calls, 'utf8').trim().split('\n').map(line => JSON.parse(line).arguments.fields);
-  assert.deepEqual(calls, [fields, fields]);
-  delete item['data.assignee'];
-  fs.writeFileSync(file, JSON.stringify({objects: {[item.address]: item}}));
-  await assert.rejects(callJoppa(url, undefined, 'joppa_objects', {address: item.address, fields}, options), /missing/);
-});

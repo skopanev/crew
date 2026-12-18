@@ -200,6 +200,8 @@ async function rawCall(url, tokenFile, tool, arguments_, {signal, mcpCommand, me
 }
 
 async function completeDetail(args, value, readPage) {
+  // A metadata projection can omit both revision and data. Keep its exact wire shape.
+  if (args.fields?.length && !args.fields.some(field => field === 'data' || field.startsWith('data.'))) return value;
   const result = normalizeDetail(args, value);
   if (!object(result.comments)) return result;
   const comments = {}, seen = new Set(), total = result.comments.total;

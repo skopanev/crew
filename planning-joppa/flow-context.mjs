@@ -1,12 +1,10 @@
-import {HOLDER_FIELDS} from '../lane-launcher/joppa-detail.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {read, require, write} from './common.mjs';
-import {objectRead} from './context-reads.mjs';
 import {objects, children, relatedContext} from './flow-reads.mjs';
 import {members} from './flow-batch-api.mjs';
-import {owned, claimedRevisions} from './planning-claims.mjs';
+import {owned} from './planning-claims.mjs';
 import {schemaLosses as compareSchema} from './schema-change.mjs';
 
 export {objectRead} from './context-reads.mjs';
@@ -76,14 +74,7 @@ export function schemaLosses(config, assignment, schema) {
 }
 
 export async function verify(api, config, assignment, claim) {
-  const checked = new Map();
-  await owned(api, config.workspace, claim, checked);
-  const expected = claimedRevisions(claim);
-  for (const [address, before] of Object.entries(objects(assignment))) {
-    const revision = checked.get(address) ??
-      (await objectRead(api, config.workspace, address, {fields: HOLDER_FIELDS})).current_revision;
-    require(revision === (expected[address] ?? before.current_revision), 'flow input changed: ' + address);
-  }
+  await owned(api, config.workspace, claim, objects(assignment));
   const schema = (await api.call('joppa_tree', {workspace: config.workspace})).schema;
   const changed = !isDeepStrictEqual(schema, assignment.schema), lost = changed ? schemaLosses(config, assignment, schema) : [];
   require(!lost.length, 'workspace schema changed during the flow. Lost or tightened: ' + lost.join(', '));

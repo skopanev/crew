@@ -76,16 +76,46 @@ export function claimedRevisions(receipt) {
   }));
 }
 
-export async function owned(api, workspace, receipt, checked = new Map()) {
-  const revisions = {...claimedRevisions(receipt), ...receipt.revisions}, result = {};
-  for (const [address, [assignee]] of Object.entries(claimed(receipt))) {
-    const value = await objectRead(api, workspace, address, {fields: HOLDER_FIELDS});
-    require(assigneeOf(value) === assignee, `this run does not hold the planning claim ${address}`);
-    const revision = value.current_revision ?? value.revision;
+// The native client supports 25 addresses per request. Other readers can supply a single object.
+async function readRevisions(api, workspace, claims, inputs) {
+  const addresses = [...new Set([...Object.keys(claims), ...Object.keys(inputs)])];
+  const checked = new Map();
+  for (let offset = 0; offset < addresses.length; offset += 25) {
+    const part = addresses.slice(offset, offset + 25);
+    if (part.length > 1 && typeof api.rawCall === 'function') {
+      const fields = part.some(address => Object.hasOwn(claims, address)) ? HOLDER_FIELDS : ['revision', 'present'];
+      const page = await api.rawCall('joppa_objects', {workspace, address: part.join(','), fields});
+      require(Array.isArray(page.items) && !page.next_cursor, 'planning revision batch is incomplete');
+      for (const row of page.items) {
+        require(part.includes(row.address) && !checked.has(row.address), 'unexpected planning revision address');
+        require(row.present === true && !row.historical && Number.isSafeInteger(row.revision) && row.revision > 0,
+          'current object required: ' + row.address);
+        checked.set(row.address, {revision: row.revision, assignee: row['data.assignee']});
+      }
+    }
+    // A missing item can be archived or an alias. Confirm it through the normal single read.
+    for (const address of part) {
+      if (checked.has(address)) continue;
+      const value = await objectRead(api, workspace, address, {fields: HOLDER_FIELDS});
+      checked.set(address, {revision: value.current_revision ?? value.revision, assignee: assigneeOf(value)});
+    }
+  }
+  return checked;
+}
+
+export async function owned(api, workspace, receipt, inputs = {}) {
+  const claims = claimed(receipt), expected = claimedRevisions(receipt);
+  const revisions = {...expected, ...receipt.revisions}, result = {};
+  const checked = await readRevisions(api, workspace, claims, inputs);
+  for (const [address, [assignee]] of Object.entries(claims)) {
+    const {revision, assignee: current} = checked.get(address);
+    require(current === assignee, `this run does not hold the planning claim ${address}`);
     require(revision === revisions[address],
       `criterion ${address} changed after this run claimed it: revision ${revision}, expected ${revisions[address]}`);
-    checked.set(address, revision);
     result[address] = assignee;
+  }
+  for (const [address, before] of Object.entries(inputs)) {
+    require(checked.get(address).revision === (expected[address] ?? before.current_revision), 'flow input changed: ' + address);
   }
   return result;
 }
