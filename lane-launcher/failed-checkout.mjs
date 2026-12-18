@@ -43,6 +43,8 @@ export function removeEmptyDiscardCheckout(run, announce) {
 
 // A private index captures the working tree without changing the lane's real index.
 export function saveRecovery(run, checkout, artifacts, {details = false} = {}) {
+  const marker = path.join(checkout, '.git/lane-base');
+  require(stat(marker)?.isFile(), 'Missing or unsafe lane-base. Keep the checkout and inspect it with checkout:recover');
   const root = fs.realpathSync(run.runFolder);
   artifacts ||= path.join(root, 'artifacts');
   fs.mkdirSync(artifacts, {recursive: true, mode: 0o700});
@@ -54,7 +56,7 @@ export function saveRecovery(run, checkout, artifacts, {details = false} = {}) {
   require(!stat(failure) || stat(failure).isFile() && !stat(failure).isSymbolicLink(), 'Failure report is not a plain file');
   consolidateAlternates(checkout, alternateSources(run));
   const git = laneGit(checkout, {allowInProgress: true});
-  const savedBase = fs.readFileSync(path.join(checkout, '.git/lane-base'), 'utf8').trim();
+  const savedBase = fs.readFileSync(marker, 'utf8').trim();
   const recorded = savedBase || run.recoveryBase;
   require(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(recorded), 'Recovery base is invalid');
   if (!savedBase) git('merge-base', '--is-ancestor', recorded, 'HEAD');
@@ -117,7 +119,12 @@ function removeOwnedCheckout(run, stateFile, record) {
 // The shell records only a clean checkout that it would otherwise remove on success.
 export function cleanupTransferredCheckout(run, stateFile, announce) {
   const file = path.join(path.dirname(stateFile), 'deferred-cleanup.json');
-  if (run.deferredOutcome?.state !== 'confirmed' || !run.releaseConfirmed || !fs.existsSync(file)) return;
+  if (run.deferredOutcome?.state !== 'confirmed' || !run.releaseConfirmed) return;
+  if (!fs.existsSync(file)) {
+    if (run.config.laneRuntime === 'host')
+      announce('[lane] HANDOFF_CLEANUP_UNAVAILABLE: Missing receipt. Keep the checkout and inspect it with checkout:recover');
+    return;
+  }
   try {
     const checkout = checkoutPath(run);
     const {dev, ino, head} = JSON.parse(fs.readFileSync(file, 'utf8'));

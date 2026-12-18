@@ -68,3 +68,27 @@ node lane-launcher/run-retention.mjs /absolute/path/config.json --dry-run
 
 The report lists removable folders, protected counts and errors.
 A dry run does not write history, locks or retention receipts.
+
+## Checkout recovery
+
+Use a trusted private launch record for one stopped native run.
+Keep the original checkout and its run. This command never issues a cleanup receipt or changes a claim.
+
+1. Run `bun run checkout:recover /absolute/path/to/launch.json --dry-run`.
+2. Check the original Task, checkout, base and HEAD in the plan.
+3. Run `bun run checkout:recover /absolute/path/to/launch.json --prepare DIGEST` with the preview digest.
+
+The command verifies the recorded claim, clone proof, directory identities, Git origin and stopped writers.
+It refuses local changes. It handles two cases.
+
+- A confirmed handoff lacks a cleanup receipt. Each Task must be archived in Joppa.
+  The local remote-tracking target must contain the checkout HEAD. The command does not fetch.
+- A released infrastructure failure lacks `.git/lane-base`.
+  Only this backup can use the original host base when the marker is absent.
+  The target branch must have one commit directly above the verified base.
+
+Each preparation creates a private directory under `stateDir/checkout-recovery`.
+The incremental Git bundle needs the recorded base. Keep that commit available.
+Use only a complete `recovery.json` with its matching `source.bundle` and SHA-256.
+The bundle preserves committed history. It excludes ignored files.
+Inspect the changes before any restore. A failed setup commit can remove tracked files.
