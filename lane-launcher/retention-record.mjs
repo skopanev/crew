@@ -26,7 +26,7 @@ function checkoutPresent(launch) {
   if (retained && retained !== owner?.path && retained !== owner?.discardedPath && directory(retained)) return true;
   return false;
 }
-function processStarts() {
+export function processStarts() {
   const starts = new Map();
   const result = spawnSync('ps', ['-ax', '-o', 'pid=,lstart='], {
     encoding: 'utf8', timeout: 5000, maxBuffer: 8 << 20, env: {...process.env, LC_ALL: 'C', TZ: 'UTC'}

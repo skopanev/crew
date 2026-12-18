@@ -8,6 +8,7 @@ import {api, claimTasks, executionId} from './joppa-common.mjs';
 import {closeJoppaClients} from './joppa-api.mjs';
 import {checkoutPath, laneGit} from './retained-checkout.mjs';
 import {hostWriterGone} from './host-cleanup.mjs';
+import {processStarts} from './retention-record.mjs';
 import {alive} from './runtime.mjs';
 
 const need = (ok, message) => { if (!ok) throw new Error('CHECKOUT_RECOVERY: ' + message); };
@@ -36,6 +37,14 @@ function gitFor(dir, options = {}) {
   return laneGit(dir, {env, ...options});
 }
 
+function workerStopped(run) {
+  const pid = run.worker?.pid, end = Date.parse(run.result.finishedAt);
+  if (!Number.isSafeInteger(pid) || pid <= 1 || pid > 0x7fffffff) return false;
+  if (!alive(pid)) return true;
+  const start = processStarts().get(pid);
+  return new Date(end).toISOString() === run.result.finishedAt && start > end && start <= Date.now();
+}
+
 function verifyOwner(run, dir) {
   const checkout = checkoutPath(run), source = run.repository.path, owner = run.discardCheckout;
   const control = run.hostStartup?.control, saved = run.hostCheckout;
@@ -62,8 +71,7 @@ function verifyOwner(run, dir) {
   if (saved.dev !== undefined || saved.ino !== undefined) identity(checkout, saved);
   owned(source, true);
   need(!stat(path.join(dir, 'worker.lock')) && !stat(path.join(dir, 'deferred-cleanup.json')) &&
-    Number.isSafeInteger(run.worker?.pid) && run.worker.pid > 1 && !alive(run.worker.pid) &&
-    hostWriterGone(run), 'worker, receipt or writer state prevents recovery');
+    workerStopped(run) && hostWriterGone(run), 'worker, receipt or writer state prevents recovery');
   const git = gitFor(checkout), repo = gitFor(source);
   need(hash(git('remote', 'get-url', 'origin')) === proof.origin &&
     hash(repo('remote', 'get-url', 'origin')) === proof.origin, 'repository origin differs');
