@@ -180,3 +180,38 @@ Profiles do not enter retained artifacts. A missing stop proof keeps them privat
 
 Native CBM access inside the sandbox and file-based model profiles require separate verification.
 The operator controls live starts, production pins and dispatcher holds.
+
+## Remove one host scratch root after a confirmed transfer
+
+Use this command only for a trusted host launch that started with `retention: false`.
+It never selects runs automatically. It does not start retention or remove run history.
+It preserves checkouts, workflow copies, snapshots and transfer records.
+The receiving service must store the accepted decision, receipt and matching candidate manifest.
+The candidate folder must contain every artifact in the manifest.
+
+1. Prepare a private policy outside the scratch root. List only entries that the operator can rebuild.
+2. Run `bun run host:scratch /absolute/run/launch.json /absolute/policy.json --dry-run`.
+3. Inspect the root, entries and transfer. Confirm that no consumer needs the scratch data.
+4. After authorization, run `bun run host:scratch /absolute/run/launch.json /absolute/policy.json --apply DIGEST`.
+5. Check `scratch-removed.json` in the run folder. If only `scratch-removal.json` exists, inspect the interrupted removal.
+
+Example policy for a synthetic workflow
+
+```json
+{
+  "entries": ["cache", "tmp"],
+  "receiptArtifact": "transfer-receipt.json",
+  "optionalArtifacts": ["reservation.json"]
+}
+```
+
+The policy covers each listed top-level entry and its contents. It does not accept patterns.
+Set `receiptArtifact` to the required receipt in the candidate. The claim is always required.
+List all conditional transfer artifacts in `optionalArtifacts`. A source file makes its copy mandatory.
+The command checks each candidate file against its manifest hash and any same-name source artifact.
+An unknown name at the root, an artifacts folder, recovery evidence or an incomplete transfer blocks removal.
+The command preserves failed runs. It also refuses active workers, retained checkouts and uncertain ownership.
+The preview binds the launch, transfer proof, policy and sorted scratch inventory to the digest.
+The command checks the plan again before removal. It never follows scratch links.
+It stops on an unexpected change. A failure during removal can leave a partial scratch tree.
+An interruption can leave `worker.lock`. Verify the worker state and both receipts before any manual recovery.
