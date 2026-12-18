@@ -3,12 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {candidatePolicy} from './candidate-policy.mjs';
+import {candidatePolicy, reducedRefusal} from './candidate-policy.mjs';
 import {evaluateCandidate} from './candidate-checks.mjs';
 import {checkBranch} from './branch-check.mjs';
 import {parallelBranchSettings} from './parallel-branches.mjs';
 import {environment, runGate, prepare, gateBudget} from './gate-runner.mjs';
-export {environment} from './gate-runner.mjs';
+export {environment};
 import {saveCandidate, restoreCandidate} from './checkpoint.mjs';
 
 export const tooling = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -85,10 +85,10 @@ export function check(state, repo, heads, root, premerged = false) {
   const merged = premerged ? {} : merge(state, heads, repo);
   if (merged.conflict) return {passed: false, ...merged};
   if (merged.infrastructure) return {passed:false, ...merged};
-  const commit = git(state.checkout, 'rev-parse', 'HEAD');
-  const tree = git(state.checkout, 'rev-parse', 'HEAD^{tree}');
-  const prior = state.redFullChecks?.[tree];
-  if (prior) return {...prior, commit, repeatedTree: true};
+  const [commit, tree] = git(state.checkout, 'rev-parse', 'HEAD', 'HEAD^{tree}').split('\n');
+  const refusal = premerged && reducedRefusal(state, repo, heads, tree);
+  if (refusal) return {passed: false, commit, tree, prepushFailure: refusal, skipped: 'same reduced candidate failed prepush'};
+  if (state.redFullChecks?.[tree]) return {...state.redFullChecks[tree], commit, repeatedTree: true};
   const required = gateBudget(repo, repo.gateCommands, state.resumeReceipt) + (repo.prepushTimeoutSeconds || 0) * 1000 + 60000;
   const enoughTime = () => !state.checkDeadline || !state.fullCheckCount && !repo.prepushTimeoutSeconds ||
     state.checkDeadline - Date.now() >= required;

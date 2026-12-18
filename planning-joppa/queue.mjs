@@ -5,6 +5,7 @@ import {urgentBatchSettings, urgentParents, busyUrgentGroups} from './urgent-bat
 import {validateNodeFilter} from '../lane-launcher/task-filter.mjs';
 import {batchSettings, batchField, batchReady, batchProjection, batchItems, batchQueue, batchUrgent, batchMixesUrgent} from './flow-batch.mjs';
 import {priorBuildRefusal} from '../lander/candidate-policy.mjs';
+import {batchHeads, smallerBatch} from './refused-batch.mjs';
 import {retryPolicy} from './retry.mjs';
 import {nativeChildFilter} from './child-filter.mjs';
 import {admissionSettings} from './configured-admission.mjs';
@@ -148,7 +149,7 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
     const parents = mixUrgent && eligible.length ? await urgentParents(read, priorityTag) : undefined;
     const ordered = parents ? [...eligible.filter(row => batchUrgent(row, priorityTag, parents)),
       ...eligible.filter(row => !batchUrgent(row, priorityTag, parents))] : eligible;
-    let busy;
+    let busy, fallback;
     for (const row of ordered) {
       const repository = batch.by && batchField(row, batch.by);
       const group = batch.by ? ordered.filter(item=>batchField(item,batch.by)===repository) : ordered;
@@ -168,15 +169,19 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
         const repo = config.repositories.find(item => item.id === repository);
         if (!refusals.has(repository)) refusals.set(repository, priorBuildRefusal(repo, signal));
         const blocked = refusals.get(repository);
-        const reason = blocked && await blocked(items.map(item => batchField(item, 'data.delivery.head')));
+        const reason = blocked && await blocked(batchHeads(items));
         if (reason) {
           (stats.waiting ??= {})[reason] = items.length;
+          if (!full && !fallback && reason === 'PREPUSH_FAILED' && items.includes(row) &&
+              await smallerBatch(config, items, row, parents, blocked)) fallback = row;
           continue;
         }
+        // A mixed urgent batch can start with a different item. Keep the replacement anchor.
+        if (repo?.prepushFailure && items.includes(row)) return row;
       }
       return items[0];
     }
-    return null;
+    return fallback ?? null;
   };
   for await (const window of windows()) {
     const fresh=[];

@@ -94,8 +94,12 @@ export async function execute(argv, log, seconds, {structured = false, sample = 
     const status = await exited;
     clearTimeout(timer);
     if (Number.isFinite(cap) && !invalid && remainingTime() <= 0) timedOut = true;
-    if (resourceFile && (!resource || resource.reused && status !== 0)) invalid = true;
     if (Number.isFinite(cap) && (host ? !childExited : send(pid, 0))) invalid = true;
+    // Keep the child status as evidence. A missing resource still fails the gate with 125.
+    const early = resourceFile && !invalid && !resource && !timedOut && !sample && Number.isFinite(cap) &&
+      status > 1 && status < 124 && String(status) === env.GATE_PREPUSH_EXIT &&
+      !fs.lstatSync(resourceFile, {throwIfNoEntry: false});
+    if (resourceFile && (!resource || resource.reused && status !== 0)) invalid = true;
     if (sample || invalid || timedOut) abort();
     const stopped = stopping ? await stopping : null;
     if (signal?.aborted) {
@@ -109,6 +113,7 @@ export async function execute(argv, log, seconds, {structured = false, sample = 
       fs.appendFileSync(log, fs.readFileSync(log + '.stderr'));
     }
     return {exit_code: code, timed_out: timedOut, ...(resource ? {resource} : {}),
+      ...(early && stopped ? {exit_before_resource: status} : {}),
       termination_confirmed: resourceFile && timedOut ? false : stopped && ![125, -9].includes(status),
       stdout_matches: stdoutMatches};
   } finally {

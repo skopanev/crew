@@ -8,11 +8,12 @@ import {createHash, randomUUID} from 'node:crypto';
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const buildKey = (repo, heads) => digest(['compiler-isolation-v1', repo, heads.toSorted()]);
 const candidateKey = (base, repo, heads) => digest([base, heads.toSorted(), repo]);
-const prepushRefusal = (saved, repo, heads) => {
+const prepushRefusal = (saved, repo, heads, base) => {
   const proof = saved?.prepushFailure, policy = repo.prepushFailure;
   return saved?.code === 'PREPUSH_FAILED' && policy && proof && proof.version === policy.version &&
     proof.exitCode === policy.exitCode && Array.isArray(proof.heads) && digest(proof.heads) === digest(heads.toSorted()) &&
-    [proof.logHash, proof.reportHash, proof.receiptHash].every(hash => /^[a-f0-9]{64}$/.test(hash)) &&
+    [proof.logHash, proof.receiptHash].every(hash => /^[a-f0-9]{64}$/.test(hash)) &&
+    (proof.early === true ? policy.early && proof.base === base && !proof.reportHash : /^[a-f0-9]{64}$/.test(proof.reportHash)) &&
     saved.buildKey === buildKey(repo, heads);
 };
 
@@ -45,9 +46,18 @@ export function priorBuildRefusal(repo, signal) {
       } catch (error) { if (error.code !== 'ENOENT') throw error; return false; }
     }
     const saved = cache[candidateKey(base, repo, heads)];
-    if (prepushRefusal(saved, repo, heads)) return 'PREPUSH_FAILED';
+    if (prepushRefusal(saved, repo, heads, base)) return 'PREPUSH_FAILED';
     return saved?.code === 'BUILD_FAILED' && saved.buildKey === key && 'BUILD_FAILED';
   };
+}
+
+export function reducedRefusal(state, repo, heads, tree) {
+  if (!repo.prepushFailure || !repo.redCandidateCache) return;
+  const hashes = heads.map(item => item.head);
+  try {
+    const saved = JSON.parse(fs.readFileSync(repo.redCandidateCache, 'utf8'))[candidateKey(state.base, repo, hashes)];
+    if (prepushRefusal(saved, repo, hashes, state.base) && saved.prepushFailure.tree === tree) return saved.prepushFailure;
+  } catch { return; }
 }
 
 export function candidatePolicy(state, repo, heads, check, git) {
@@ -91,7 +101,7 @@ export function candidatePolicy(state, repo, heads, check, git) {
   const key = candidateKey(state.base, repo, hashes);
   if (file) {
     if (red[key] && (red[key].code !== 'BUILD_FAILED' || red[key].buildKey === buildKey(repo, hashes)) &&
-        (red[key].code !== 'PREPUSH_FAILED' || prepushRefusal(red[key], repo, hashes))) {
+        (red[key].code !== 'PREPUSH_FAILED' || prepushRefusal(red[key], repo, hashes, state.base))) {
       const saved = typeof red[key] === 'string' ? {code: 'BASELINE_RED', at: red[key]} : red[key];
       return {accepted: [], failed: excluded, pending: saved.code, deferred: [],
         ...(saved.batchInteraction ? {batchInteraction: saved.batchInteraction} : {}),
@@ -116,7 +126,7 @@ export function candidatePolicy(state, repo, heads, check, git) {
   }
   // A reduced candidate can differ from the original claim. Remember only the heads that ran.
   const proof = result.checked?.prepushFailure;
-  if (file && result.pending === 'PREPUSH_FAILED' && proof?.heads.length) {
+  if (file && result.pending === 'PREPUSH_FAILED' && proof?.heads.length && !result.checked.skipped) {
     red[candidateKey(state.base, repo, proof.heads)] = {code: result.pending, at: new Date().toISOString(),
       buildKey: buildKey(repo, proof.heads), prepushFailure: proof};
     changed = true;

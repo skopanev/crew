@@ -108,6 +108,13 @@ async function run(root, prior = null) {
     receipt.unchanged = stable();
     if (env.GATE_DEADLINE_MS) {
       const last = receipt.checks.at(-1), rows = receipt.test_report?.results;
+      const firstExit = last?.exit_before_resource ?? last?.exit_code;
+      if (!prior && !source && receipt.checks.length === 1 && commands.length > 1 && !rows &&
+          !receipt.test_report?.sha256 && receipt.unchanged && !controller.signal.aborted &&
+          !last.timed_out && firstExit > 1 && String(firstExit) === env.GATE_PREPUSH_EXIT) {
+        receipt.early_exit = firstExit;
+        persist();
+      }
       // Record a normal final command exit separately. The gate still refuses this candidate.
       if (prepushReport && prepushReport === receipt.test_report?.sha256 && receipt.unchanged &&
           !controller.signal.aborted && receipt.checks.length === commands.length &&

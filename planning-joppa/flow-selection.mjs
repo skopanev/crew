@@ -6,6 +6,7 @@ import * as batchApi from './flow-batch-api.mjs';
 import * as claims from './planning-claims.mjs';
 import {busyUrgentGroups} from './urgent-batch.mjs';
 import {childQuery} from './child-query.mjs';
+import {beforeClaim} from './refused-batch.mjs';
 import {selectionUnits as nativeUnits, selectionPages, selectionQuery} from './urgent.mjs';
 
 export async function* selectionRows(api, config, fields) {
@@ -169,6 +170,10 @@ export async function load(api, config, address) {
     const units = new Set(batch.unit_field ? candidates.filter(item => excluded.has(item.address)).map(item => batchApi.field(item, batch.unit_field)) : []);
     if (batch.unit_field && units.has(batchApi.field(selected, batch.unit_field))) return skipped('selected unit has excluded children');
     candidates = candidates.filter(item => !excluded.has(item.address) && (!batch.unit_field || !units.has(batchApi.field(item, batch.unit_field))));
+  }
+  if (!claim) {
+    packed = await beforeClaim(config, packed, row, urgentParents);
+    if (!packed) return skipped('PREPUSH_FAILED: the same batch already failed prepush');
   }
   const items = [];
   for (const candidate of packed) {
