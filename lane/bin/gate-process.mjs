@@ -57,6 +57,11 @@ export async function execute(argv, log, seconds, {structured = false, sample = 
   let errorFd, timer, abort;
   try {
     if (structured) errorFd = fs.openSync(log + '.stderr', 'wx+', 0o600);
+    // Export only to this command. GATE_DEADLINE_MS also selects the controlled gate protocol.
+    if (env.LANDER_GATE_METADATA) {
+      const end = Math.min(cap, Date.now() + seconds * 1000);
+      env.GATE_COMMAND_DEADLINE_MS = seconds > 0 && Number.isFinite(end) ? String(Math.floor(end)) : '';
+    }
     const child = spawn(argv[0], argv.slice(1), {detached: !host, stdio: ['inherit', fd, errorFd ?? fd],
       env});
     const pid = child.pid;

@@ -113,6 +113,10 @@ The full gate must still pass before target publication.
 
 Use separate `gateCommands` for a full suite and prepush checks.
 Set `gateTimeouts` to their separate limits in seconds, for example `[7200, 1800]`.
+Each Lander gate command receives `GATE_COMMAND_DEADLINE_MS` in Unix milliseconds.
+The child gets the earlier of the launch time plus its command limit and the shared deadline.
+Resource waits can make this estimate conservative. The engine keeps its original timers.
+Subtract the current time and the time needed to stop before starting external work.
 Set `prepushTimeoutSeconds` to bound the final Git push hook independently.
 Lander reserves that push budget before the full gate starts and refuses a late push with `PUBLISH_BUDGET_LOW`.
 The configured workflow deadline must cover setup, the remaining gate commands and the push budget.
