@@ -36,6 +36,15 @@ export function settings(root) {
   require(repo.gateTimeoutSeconds == null || Number.isSafeInteger(repo.gateTimeoutSeconds) && repo.gateTimeoutSeconds > 0,
     'Repository gateTimeoutSeconds must be positive');
   require(repo.resumeGates === undefined || typeof repo.resumeGates === 'boolean', 'resumeGates must be boolean');
+  if (repo.prepushFailure !== undefined) {
+    const policy = repo.prepushFailure;
+    require(policy && typeof policy.version === 'string' && policy.version.trim() &&
+      Number.isInteger(policy.exitCode) && policy.exitCode > 1 && policy.exitCode < 124 &&
+      typeof policy.pattern === 'string' && policy.pattern.trim() && !new RegExp(policy.pattern).test('') &&
+      repo.gateCommands.length > 1 && repo.testReport && repo.redCandidateCache && !repo.failureReviewFolder &&
+      (repo.retryFailedFileFirst || repo.gateResourceIndex !== undefined),
+    'prepushFailure needs a version, exitCode 2..123, diagnostic pattern, controlled gates, testReport and redCandidateCache');
+  }
   require(repo.gateTimeouts === undefined || Array.isArray(repo.gateTimeouts) && repo.gateTimeouts.length === repo.gateCommands.length &&
     new Set(repo.gateCommands).size === repo.gateCommands.length && repo.gateTimeouts.every(value => Number.isSafeInteger(value) && value > 0),
   'gateTimeouts must give a positive timeout for each unique gate command');

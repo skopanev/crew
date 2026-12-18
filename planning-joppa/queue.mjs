@@ -168,8 +168,8 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
         const repo = config.repositories.find(item => item.id === repository);
         if (!refusals.has(repository)) refusals.set(repository, priorBuildRefusal(repo, signal));
         const blocked = refusals.get(repository);
-        if (blocked && await blocked(items.map(item => batchField(item, 'data.delivery.head')))) {
-          const reason = repo.failureReviewFolder ? 'REVIEW_REQUIRED' : 'BUILD_FAILED';
+        const reason = blocked && await blocked(items.map(item => batchField(item, 'data.delivery.head')));
+        if (reason) {
           (stats.waiting ??= {})[reason] = items.length;
           continue;
         }

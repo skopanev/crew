@@ -74,6 +74,7 @@ async function run(root, prior = null) {
   const persist = () => resume.persist(receipt, folder, state);
   const stable = () => unchanged(tree) && git('rev-parse', 'HEAD') === base;
   persist();
+  let prepushReport;
   const controller = new AbortController();
   const interrupt = number => controller.abort(Object.assign(new Error('interrupted'), {number}));
   const term = () => interrupt(15), int = () => interrupt(2);
@@ -86,6 +87,7 @@ async function run(root, prior = null) {
         continue;
       }
       const log = path.join(folder, (i + 1) + '.log'), started = Date.now() / 1000;
+      if (i === commands.length - 1) prepushReport = receipt.test_report?.sha256;
       const structured = object(command) && command;
       const argv = structured ? command.argv : ['bash', '-euo', 'pipefail', '-c', command];
       const resourceFile = env.GATE_RESOURCE_INDEX === String(i) ?
@@ -106,6 +108,13 @@ async function run(root, prior = null) {
     receipt.unchanged = stable();
     if (env.GATE_DEADLINE_MS) {
       const last = receipt.checks.at(-1), rows = receipt.test_report?.results;
+      // Record a normal final command exit separately. The gate still refuses this candidate.
+      if (prepushReport && prepushReport === receipt.test_report?.sha256 && receipt.unchanged &&
+          !controller.signal.aborted && receipt.checks.length === commands.length &&
+          last?.exit_code > 1 && String(last.exit_code) === env.GATE_PREPUSH_EXIT && !last.timed_out) {
+        receipt.prepush_exit = last.exit_code;
+        persist();
+      }
       require(receipt.unchanged && [0, 1].includes(last?.exit_code) && rows?.some(row => row.outcome !== 'skip'),
         'gate did not finish with a complete report on the same candidate');
       if (prior) retry.checkCoverage(prior.test_report.results, rows);

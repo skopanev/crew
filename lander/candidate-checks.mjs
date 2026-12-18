@@ -120,8 +120,7 @@ function diagnoseFiles(heads, failed, full, failures, introduced) {
   return {...result, failed: {...failed, ...result.failed}};
 }
 function checkedCandidate(state, repo, heads, root, options = {}) {
-  const {branchGates, confirmation, requiredCases, afterSamples} = options;
-  const accepted = [], failed = {};
+  const {branchGates, confirmation, requiredCases, afterSamples} = options, accepted = [], failed = {};
   const customSample = Boolean(repo.failureSampleCommand);
   merge(state, [], repo);
   const interrupted = result => ({accepted: [], failed, pending: result.infrastructure, checked: result});
@@ -167,6 +166,7 @@ function checkedCandidate(state, repo, heads, root, options = {}) {
   if (repo.failureReviewFolder) return evidenceGate(state, repo, accepted, failed, root, helpers,
     confirmation ? null : remaining => checkedCandidate(state, repo, remaining, root, {confirmation: true}));
   const checked = check(state, repo, accepted, root, true);
+  if (checked.prepushFailure) return {accepted: [], failed, checked, pending: 'PREPUSH_FAILED'};
   if (checked.compilerFailure) {
     checked.compilerFailure = compilerOwners(state, accepted, checked.compilerFailure, git);
     if (checked.infrastructure) return interrupted(checked);

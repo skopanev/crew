@@ -4,6 +4,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {compilerFailure, gateError} from './compiler-failure.mjs';
 import {incompleteFailure} from './failure-attribution.mjs';
+import {prepushProof} from './prepush-failure.mjs';
 const tooling = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 export function gateBudget(repo, commands = repo.gateCommands, receipt = null) {
@@ -27,7 +28,7 @@ export function environment(state, repo, attempt) {
     NOT_REPRODUCED: !repo.failureReviewFolder && repo.notReproduced ? JSON.stringify(repo.notReproduced) : '',
     ...(repo.noNewRed ? {NO_NEW_RED: 'last'} : {})};
 }
-export function runGate(state, repo, attempt, log, commands, extraEnv = {}) {
+export function runGate(state, repo, attempt, log, commands, extraEnv = {}, candidate = null) {
   fs.mkdirSync(path.join(attempt, 'artifacts'), {recursive: true});
   const full = commands === repo.gateCommands;
   const controlled = full && (repo.retryFailedFileFirst || repo.gateResourceIndex !== undefined);
@@ -38,7 +39,8 @@ export function runGate(state, repo, attempt, log, commands, extraEnv = {}) {
   const env = {...environment(state, repo, attempt),
     ...(full ? {} : {test_report: '', NO_NEW_RED: '', NOT_REPRODUCED: '', GATE_RETRY_FILE_FIRST: '', GATE_RESOURCE_INDEX: ''}),
     ...(controlled ? {GATE_DEADLINE_MS: String(now + budget)} : {}),
-    ...extraEnv, LANDER_GATE_METADATA: path.join(attempt, 'gate-metadata.json'), gate_commands: JSON.stringify(commands),
+    ...extraEnv, GATE_PREPUSH_EXIT: controlled && candidate ? String(repo.prepushFailure?.exitCode ?? '') : '',
+    LANDER_GATE_METADATA: path.join(attempt, 'gate-metadata.json'), gate_commands: JSON.stringify(commands),
     ...(full ? {GATE_CHECKPOINT_DIR: state.checkpoint?.proofFolder || '',
       GATE_RESUME_RECEIPT: state.resumeReceipt || '', gate_timeouts: JSON.stringify(repo.gateTimeouts || [])} : {})};
   const process = spawnSync('bun', ['run', path.join(tooling, 'lane/bin/gates.mjs'), 'run'],
@@ -52,6 +54,10 @@ export function runGate(state, repo, attempt, log, commands, extraEnv = {}) {
     if (controlled && files.length === 2 && read(files[0]).file_sample?.result === 'green') files.reverse();
     receipt = files.length ? read(files[0]) : null;
   } catch { receipt = null; }
+  if (controlled && candidate && repo.prepushFailure && process.status === 1 && !process.error && !process.signal) {
+    const proof = prepushProof(state, repo, candidate, attempt, files[0], receipt);
+    if (proof) return {passed: false, receipt: files[0], prepushFailure: proof, error: 'PREPUSH_FAILED: ' + proof.log};
+  }
   const infrastructure = process.status === 124 || receipt?.checks?.some(check => check.timed_out || check.exit_code === 124) ? 'GATE_TIMEOUT' :
     process.error || process.signal || controlled && (!receipt?.execution_finished || receipt.file_sample?.result === 'green') ||
     [125, 126, 127, 130, 137, 143].includes(process.status) || !receipt || receipt.checks?.some(check =>

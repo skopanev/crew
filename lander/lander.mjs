@@ -36,8 +36,8 @@ function output(state, landed = []) {
     '. Diagnostic file owners: ' + ((compiler.owners || []).map(owner => owner.branch).join(', ') || 'unresolved') : '';
   const deferred = new Set((state.deferred || []).filter(item => item.reason === 'MIGRATION_BATCH_LIMIT').map(item => item.address));
   for (const item of items) {
-    if (deferred.has(item.address) || state.review && state.checked?.repeatedTree && !state.failed[item.address]) continue;
     const address = item.address, reason = state.failed[address] || state.pending || 'NOT_LANDED';
+    if (deferred.has(address) || reason === 'PREPUSH_FAILED' || state.review && state.checked?.repeatedTree && !state.failed[address]) continue;
     const branchCheck = (state.branchChecks || []).findLast(check => !check.passed && check.tasks.includes(address));
     const incomplete = state.incompleteChecks?.findLast(proof => proof.tasks.includes(address));
     const exhausted = budget && item.document.data[budget.field]?.count >= budget.max_attempts;

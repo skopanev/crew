@@ -111,12 +111,12 @@ export function check(state, repo, heads, root, premerged = false) {
     else if (!enoughTime()) result = noBudget();
     else {
       state.fullCheckCount = (state.fullCheckCount || 0) + 1;
-      result = runGate(state, repo, attempt, log, repo.gateCommands);
+      result = runGate(state, repo, attempt, log, repo.gateCommands, {}, premerged ? {commit, tree, heads} : null);
     }
   } finally { fs.closeSync(log); }
   const checked = {...result, commit, tree, attempt};
   (state.fullCheckHistory ??= []).push(checked);
-  if (!checked.passed && !checked.infrastructure) (state.redFullChecks ??= {})[tree] = checked;
+  if (!checked.passed && !checked.infrastructure && !checked.prepushFailure) (state.redFullChecks ??= {})[tree] = checked;
   return checked;
 }
 function branchUnits(heads) {
@@ -199,6 +199,7 @@ export function candidate(state, repo, heads, root) {
     if (!repo.failureReviewFolder && restoreCandidate(state, repo, selected, root)) {
       const checked = check(state, repo, selected, root, true);
       delete state.resumeReceipt;
+      if (checked.prepushFailure) return {accepted: [], failed: {}, checked, deferred: [], pending: 'PREPUSH_FAILED'};
       if (checked.incomplete || checked.compilerFailure) return {...evaluateCandidate(state, repo, selected, root,
         {git, merge, read, write, prepare, runGate, check, branchUnits, tolerates, tooling}), deferred: []};
       return {accepted: checked.passed ? selected : [], failed: {}, checked, deferred: [],

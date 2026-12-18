@@ -8,6 +8,13 @@ import {createHash, randomUUID} from 'node:crypto';
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const buildKey = (repo, heads) => digest(['compiler-isolation-v1', repo, heads.toSorted()]);
 const candidateKey = (base, repo, heads) => digest([base, heads.toSorted(), repo]);
+const prepushRefusal = (saved, repo, heads) => {
+  const proof = saved?.prepushFailure, policy = repo.prepushFailure;
+  return saved?.code === 'PREPUSH_FAILED' && policy && proof && proof.version === policy.version &&
+    proof.exitCode === policy.exitCode && Array.isArray(proof.heads) && digest(proof.heads) === digest(heads.toSorted()) &&
+    [proof.logHash, proof.reportHash, proof.receiptHash].every(hash => /^[a-f0-9]{64}$/.test(hash)) &&
+    saved.buildKey === buildKey(repo, heads);
+};
 
 // Check the target only for a known unresolved set. A changed head bypasses the refusal immediately.
 export function priorBuildRefusal(repo, signal) {
@@ -17,7 +24,7 @@ export function priorBuildRefusal(repo, signal) {
   let cache = {};
   if (!folder) try { cache = JSON.parse(fs.readFileSync(repo.redCandidateCache, 'utf8')); }
   catch { return; }
-  const refused = new Set(Object.values(cache ?? {}).filter(row => row?.code === 'BUILD_FAILED' && row.buildKey)
+  const refused = new Set(Object.values(cache ?? {}).filter(row => ['BUILD_FAILED', 'PREPUSH_FAILED'].includes(row?.code) && row.buildKey)
     .map(row => row.buildKey));
   if (!folder && !refused.size) return;
   let target;
@@ -34,11 +41,12 @@ export function priorBuildRefusal(repo, signal) {
     if (folder) {
       try {
         const tree = fs.readFileSync(inputFile(folder, base, heads), 'utf8');
-        return /^[a-f0-9]{40,64}$/.test(tree) && fs.existsSync(path.join(folder, tree));
+        return /^[a-f0-9]{40,64}$/.test(tree) && fs.existsSync(path.join(folder, tree)) && 'REVIEW_REQUIRED';
       } catch (error) { if (error.code !== 'ENOENT') throw error; return false; }
     }
     const saved = cache[candidateKey(base, repo, heads)];
-    return saved?.code === 'BUILD_FAILED' && saved.buildKey === key;
+    if (prepushRefusal(saved, repo, heads)) return 'PREPUSH_FAILED';
+    return saved?.code === 'BUILD_FAILED' && saved.buildKey === key && 'BUILD_FAILED';
   };
 }
 
@@ -82,11 +90,13 @@ export function candidatePolicy(state, repo, heads, check, git) {
   const hashes = selected.map(item => item.head);
   const key = candidateKey(state.base, repo, hashes);
   if (file) {
-    if (red[key] && (red[key].code !== 'BUILD_FAILED' || red[key].buildKey === buildKey(repo, hashes))) {
+    if (red[key] && (red[key].code !== 'BUILD_FAILED' || red[key].buildKey === buildKey(repo, hashes)) &&
+        (red[key].code !== 'PREPUSH_FAILED' || prepushRefusal(red[key], repo, hashes))) {
       const saved = typeof red[key] === 'string' ? {code: 'BASELINE_RED', at: red[key]} : red[key];
       return {accepted: [], failed: excluded, pending: saved.code, deferred: [],
         ...(saved.batchInteraction ? {batchInteraction: saved.batchInteraction} : {}),
         checked: {passed: false, commit: state.base, ...(saved.compilerFailure ? {compilerFailure: saved.compilerFailure} : {}),
+          ...(saved.prepushFailure ? {prepushFailure: saved.prepushFailure} : {}),
           skipped: `same candidate was ${saved.code} at ${saved.at}`}};
     }
   }
@@ -102,6 +112,13 @@ export function candidatePolicy(state, repo, heads, check, git) {
     if (!proof) continue;
     red[branchKey(unit)] = {type: 'incomplete-branch-v1', at: new Date().toISOString(), proof,
       failed: Object.fromEntries(unit.map(item => [item.address, 'BRANCH_INCOMPLETE']))};
+    changed = true;
+  }
+  // A reduced candidate can differ from the original claim. Remember only the heads that ran.
+  const proof = result.checked?.prepushFailure;
+  if (file && result.pending === 'PREPUSH_FAILED' && proof?.heads.length) {
+    red[candidateKey(state.base, repo, proof.heads)] = {code: result.pending, at: new Date().toISOString(),
+      buildKey: buildKey(repo, proof.heads), prepushFailure: proof};
     changed = true;
   }
   if (file && !Object.keys(result.failed).length &&
