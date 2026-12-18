@@ -36,6 +36,12 @@ It preserves a folder when it cannot confirm that its writers stopped.
 `ps`, `lsof` and Docker must be available for removal. A dry run uses the same checks.
 An unresolved test-result publication also prevents Dolber removal.
 
+A nested Docker run can record a PID that a different process uses on the host.
+The engine checks the host start time only for a plain, owned lock from the completed run.
+The host process must start after the run ends. The launch process group must also be gone.
+If the engine cannot verify these facts, it keeps the run.
+It checks the lock again before archival. The host and Docker writer checks still apply.
+
 Owned workflow copies and config snapshots expire with their run.
 Each workflow copy contains the tracked definition project. It excludes ignored files.
 A snapshot manifest or ownership receipt must link a copy to the terminal run.

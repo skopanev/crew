@@ -4,7 +4,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
 import {alive, save} from './runtime.mjs';
-import {terminalRecord, readJson, directory} from './retention-record.mjs';
+import {terminalRecord, retentionLocks, readJson, directory} from './retention-record.mjs';
 import {removeResources, compactEvidence} from './retention-resources.mjs';
 import {checkoutRemovable, removeTerminalCheckout, noRunWriters} from '../lander/checkout-retention.mjs';
 import {hostWriterGone} from './host-cleanup.mjs';
@@ -79,12 +79,12 @@ export function retainRuns(config, {dryRun = false, now = Date.now()} = {}) {
     const entries = fs.readdirSync(root, {withFileTypes: true})
       .filter(entry => entry.isDirectory() && !entry.isSymbolicLink() && !entry.name.startsWith('.'));
     const referenced = new Set(entries.map(entry => readJson(path.join(root, entry.name, 'launch.json'))?.medullaRun).filter(Boolean));
-    const terminal = [];
+    const terminal = [], scanLocks = retentionLocks();
     for (const entry of entries) {
       const folder = path.join(root, entry.name);
       if (referenced.has(folder)) continue;
       try {
-        const record = terminalRecord(folder, config);
+        const record = terminalRecord(folder, config, scanLocks);
         if (record && Number.isFinite(Date.parse(record.ended_at)) && checkoutRemovable(record.lander, config)) terminal.push(record);
         else report.protected++;
       } catch (error) { report.errors.push({run: entry.name, error: error.message}); }
@@ -94,13 +94,15 @@ export function retainRuns(config, {dryRun = false, now = Date.now()} = {}) {
     const victims = terminal.filter((record, index) => index >= policy.maxRuns ||
       now - Date.parse(record.ended_at) >= (record.success ? policy.successHours : policy.failedHours) * 3600000)
       .reverse().slice(0, policy.maxRemovals);
+    const checkLocks = retentionLocks();
     for (const record of victims) {
       try {
-        const before = directory(record.folder), current = terminalRecord(record.folder, config);
+        const before = directory(record.folder), current = terminalRecord(record.folder, config, checkLocks);
         const launch = readJson(path.join(record.folder, 'launch.json'));
         const stopped = launch?.config?.laneRuntime === 'host' ? hostWriterGone(launch) :
           noRunWriters(record.folder) && (record.record_folder === record.folder || noRunWriters(record.record_folder));
-        if (!before || !current || current.ended_at !== record.ended_at || !stopped) { report.protected++; continue; }
+        if (!before || !current || current.ended_at !== record.ended_at ||
+            current.record_folder !== record.record_folder || !stopped) { report.protected++; continue; }
         if (!dryRun) {
           archive(record, history);
           removeTerminalCheckout(record, config);
