@@ -1,13 +1,31 @@
-// A pressure hold keeps the current claim. A release always needs a separate decision.
+// A pressure stop after startup keeps the claim and source.
 import fs from 'node:fs';
 import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
-import {directory, exists, json, marker, need, once, policy, policyFor, stopped} from './host-pressure.mjs';
+import {directory, exists, json, marker, need, once, policy, policyFor, pressureEnabled, stopped} from './host-pressure.mjs';
 import {pressureEvidence} from './pressure-invocation.mjs';
 import {hostWriterGone} from './host-cleanup.mjs';
 import {saveRecovery} from './failed-checkout.mjs';
 import {executionId} from './joppa-common.mjs';
 import {overtimeContexts} from './overtime-policy.mjs';
+import {releaseTaskClaims} from './claim-guard.mjs';
+
+// A marker can appear after dispatch accepts the claim. Check before any checkout or native process.
+export async function checkStartupPressure(run, persist) {
+  if (run.config.laneRuntime !== 'host' || run.launchPgid || run.hostStartup || !pressureEnabled(run)) return;
+  let source;
+  try {
+    source = marker(policyFor(run).lock);
+    if (!source) return;
+    run.startupPressure = {source};
+    await releaseTaskClaims(run, persist, 'HOST_PRESSURE before checkout. Release only this claim.');
+  } catch (error) {
+    run.startupPressure = {source, error: error.message};
+    persist();
+    throw error;
+  }
+  throw new Error('HOST_PRESSURE before checkout. The Task is available for retry.');
+}
 
 function evidenceFolder(run) {
   const root = directory(run.runFolder);

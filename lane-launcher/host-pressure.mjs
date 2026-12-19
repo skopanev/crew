@@ -64,8 +64,9 @@ export function policyFor(run) {
   return {schema: 1, task: task.address, revision: task.revision, contract: task.digest,
     launch: claim.runId, assignee: claim.assignee, lock: directory(run.config.sharedLockDir)};
 }
+export const pressureEnabled = run => /^# crew-host-hold: 1\r?$/m.test(fs.readFileSync(run.workflow.file, 'utf8'));
 export function preparePressure(run, control) {
-  if (!/^# crew-host-hold: 1\r?$/m.test(fs.readFileSync(run.workflow.file, 'utf8'))) return false;
+  if (!pressureEnabled(run)) return false;
   once(policyFile(control), policyFor(run));
   run.hostStartup.holdProtocol = 1;
   return true;

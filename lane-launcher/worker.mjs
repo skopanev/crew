@@ -14,7 +14,7 @@ import {publicationReader, repositoryGit} from './publication-guard.mjs';
 import {formatLaneLine} from './lane-log.mjs';
 import {notifyCompletion} from '../notify.mjs';
 import {branchOutcome} from './branch-outcome.mjs';
-import {pressureOutcome} from './pressure-outcome.mjs';
+import {checkStartupPressure, pressureOutcome} from './pressure-outcome.mjs';
 import {failureDetails, recordTaskOutcome, releaseHeldClaim, startupFailure, postLandWarning, cleanupWorkerResources} from './worker-outcome.mjs';
 import {publishLandedResults} from './test-results-publish.mjs';
 import {prepareContext} from './context-config.mjs';
@@ -123,6 +123,7 @@ try {
   run.workflow ||= {file: laneWorkflow || defaultWorkflow, digest: workflowDigest(laneWorkflow || undefined)};
   save(stateFile, run);
   fs.mkdirSync(run.runFolder, {recursive: true});
+  await checkStartupPressure(run, () => save(stateFile, run));
   // A retained checkout of this Task runs only after validation. Otherwise run.sh refuses it with exit 73.
   const reuseHead = run.claim.ticket.readyBranch ? '' : await prepareReuse(run, dir, announce, () => save(stateFile, run));
   if (run.config.discardFailedWorktree === true) {
@@ -196,6 +197,10 @@ try {
   if (pressureHeld) {
     // Keep the claim and checkout until an operator verifies the saved source.
     save(stateFile, run);
+  } else if (run.startupPressure) {
+    const released = run.releaseConfirmed === true;
+    Object.assign(result, {reasonCode: released ? 'HOST_PRESSURE' : 'HOLD_UNCONFIRMED', released,
+      held: !released, requeued: released, blocked: false, tasks: run.releaseResults});
   } else if (run.releaseRequest) {
     result.released = run.releaseConfirmed === true;
     result.held = !result.released;
@@ -208,7 +213,7 @@ try {
   } else {
     ({result, artifacts} = await recordTaskOutcome({run, stateFile, result, artifacts, announce}));
   }
-  if (!pressureHeld && !run.parentReleaseUnconfirmed) await releaseHeldClaim({run, stateFile, result, announce, child});
+  if (!pressureHeld && !run.startupPressure && !run.parentReleaseUnconfirmed) await releaseHeldClaim({run, stateFile, result, announce, child});
   // Record completion first: closing this pane can terminate this process immediately.
   run.result = {...result, finishedAt: new Date().toISOString()};
   process.exitCode = result.code || (result.status === 'exited' || branchOutcome(run, result) ? 0 : 2);

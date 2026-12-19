@@ -12,6 +12,12 @@ The host supervisor must already use the configured shared lock directory.
 The markers are `host-pressure` and `host-pressure.fd`.
 This protocol does not create, clear or change either marker.
 
+The worker checks the shared directory again after the claim and before checkout preparation.
+If a marker is present, the worker verifies the Task holder and contract.
+It clears only the assignee and checks that the Task is available again.
+An uncertain marker or release requires inspection. Neither path increments a failure or repair counter.
+After the native workflow starts, the hold rules below protect any work already in progress.
+
 ## Workflow integration
 
 1. Call `node "$TOOLING_ROOT/lane/bin/host-hold.mjs"` from the trusted workflow.
