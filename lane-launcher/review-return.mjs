@@ -1,0 +1,120 @@
+// Bind one replacement to the exhausted release and the exact rejected manual import.
+import fs from 'node:fs';
+import path from 'node:path';
+import {isDeepStrictEqual as equal} from 'node:util';
+import {contractDigest} from './joppa-common.mjs';
+import {nodeAssignee} from './joppa-nodes.mjs';
+import {taskRepositoryChoice} from './task-contract.mjs';
+import {failedRepairChanges, repairEvidence, repairAttempts} from './repair-delivery.mjs';
+import {hash, need, plain, groupFolder} from './group-repair.mjs';
+import {hostWriterGone} from './host-cleanup.mjs';
+import {read} from './initial-evidence.mjs';
+import {exists} from './host-pressure.mjs';
+import {alive, liveRunDirectories} from './runtime.mjs';
+
+function files(config, task) {
+  const dir = path.join(config.sourceRoot, '.medulla', 'manual-fixes'), key = task.replace(':', '-');
+  need(/^task-[\w-]+$/.test(key) && fs.realpathSync(dir) === dir, 'Invalid manual fix location');
+  const reserved = fs.readdirSync(dir).filter(name => name.startsWith(key + '.reserved-') && name.endsWith('.json'));
+  return {dir, key, reserved, open: path.join(dir, key + '.json'), bundle: path.join(dir, key + '.bundle')};
+}
+
+function manifest(config, node, revision, base, correction) {
+  const data = node.document.data, repo = taskRepositoryChoice(config, data, {required: true});
+  return {schema: 1, task: node.address, workspace: config.workspace, repository: repo.id, claim_revision: revision,
+    contract_digest: contractDigest(node), branch: data.delivery.branch, source_head: data.delivery.head,
+    target: data.delivery.target, base, fix: correction.fix, tree: correction.tree, bundle_sha256: correction.bundleHash};
+}
+
+export function requireReplacement(config, node, group) {
+  const {rejection, correction} = group.last, {previous, base} = rejection;
+  const dir = groupFolder(config, previous.receipt, false), bytes = plain(path.join(dir, 'plan.json'));
+  const prior = JSON.parse(bytes), revision = node.current_revision + (nodeAssignee(node) ? 0 : 1);
+  const input = files(config, node.address);
+  need(hash(bytes) === previous.digest && hash(plain(path.join(dir, 'receipt.json'))) === previous.receipt &&
+    hash(plain(path.join(dir, 'gate.log'))) === prior.proof.logHash && !input.reserved.length &&
+    equal(JSON.parse(read(input.open)), manifest(config, node, revision, base, correction)) &&
+    hash(read(input.bundle)) === correction.bundleHash, 'Expected the reviewed replacement for this claim');
+}
+
+function stopped(config, launch, node, saved, repair, changes, repo) {
+  const raw = read(launch, 0o077), run = JSON.parse(raw), dir = path.dirname(launch), id = path.basename(dir);
+  const {result, claim, discardCheckout: checkout, repairFailureRequest: request} = run;
+  const task = node.address, revision = node.current_revision, held = claim.tasks[0];
+  need(launch === path.join(config.stateDir, 'runs', id, 'launch.json') && run.task === task &&
+    run.workspace === config.workspace && run.config.joppa.url === config.joppa.url &&
+    run.config.laneRuntime === 'host' && run.config.stateDir === config.stateDir &&
+    config.laneRuntime === 'host' && run.config.worktreeRoot === config.worktreeRoot &&
+    equal(run.config.repairDelivery, config.repairDelivery) && equal(run.repairDelivery, repair) &&
+    run.repository.path === repo.path && run.repository.id === repo.id && run.repository.targetBranch === repair.target &&
+    run.recoveryBase === repair.group.base && claim.runId === id && claim.claimed && claim.workspace === config.workspace &&
+    claim.tasks.length === 1 && held.address === task && held.revision === revision - 1 &&
+    held.digest === contractDigest(saved) && equal([held.parent.address, held.parent.revision], repair.group.last.parent),
+  'The rejected claim does not match the previous plan');
+  const command = request.operations[0].command;
+  need(request.request_id && request.operations.length === 1 && command.op === 'save_object' &&
+    command.kind + ':' + command.id === task && command.revision === held.revision &&
+    equal(command.data, {assignee: null, ...changes}) && run.repairFailureInfrastructure === false &&
+    run.releaseConfirmed && result.finishedAt && result.status === 'failed' && result.code === 2 &&
+    result.released && result.repairPending && !result.blocked && !result.held && !result.infrastructureFailure &&
+    !result.infrastructureHeld && !result.publicationUncertain && !result.cleanupError &&
+    equal(result.tasks, [{address: task, revision, status: 'pending'}]), 'Expected a confirmed code failure release');
+  need(!alive(run.worker?.pid) && checkout.removed && checkout.path === run.hostCheckout.checkout && !exists(checkout.path) &&
+    !exists(path.join(dir, 'worker.lock')) && path.dirname(run.hostStartup.control) === dir &&
+    run.runFolder === path.join(run.hostStartup.control, 'runs') && hostWriterGone(run), 'The rejected worker is active');
+  for (const other of liveRunDirectories(config.stateDir)) {
+    const file = path.join(other, 'launch.json');
+    if (other === dir || !exists(file)) continue;
+    const entry = JSON.parse(plain(file));
+    if (entry.task === task || entry.claim?.address === task ||
+        [entry.tasks, entry.claim?.tasks].some(list => list?.some(t => t === task || t.address === task)))
+      need(!alive(entry.worker?.pid) && entry.result?.finishedAt && !entry.result.held && !entry.result.publicationUncertain &&
+        !exists(path.join(other, 'worker.lock')), 'Competing launch');
+  }
+  return {run, proof: {id, launch: hash(raw), request: request.request_id, contract: held.digest, parent: held.parent.digest}};
+}
+
+export function rejectionProof(settings, launch, node, prior, repo, reportHash) {
+  const {config, policy} = settings, data = node.document.data, field = policy.attemptField;
+  const task = node.address, previous = data.delivery.group_return, old = prior.last;
+  need(old && !old.rejection && !prior.admission && prior.revision + 3 === node.current_revision &&
+    !nodeAssignee(node) && !node.parent_changed && !node.blocked && data.infra_failures === old.infra &&
+    repairAttempts(config, node) === policy.maxAttempts && !prior.changes.tags.includes(policy.exhaustedTag),
+  'Expected the first exhausted release of the last member');
+  const saved = structuredClone(node);
+  saved.current_revision -= 2;
+  Object.assign(saved.document.data, {tags: prior.changes.tags, [field]: old.attempt});
+  const changes = failedRepairChanges(config, saved), repair = repairEvidence(config, saved);
+  need(equal(data.tags, changes.tags) && equal(data[field], changes[field]) &&
+    !exists(path.join(repair.evidence, 'infra-' + node.current_revision + '.json')), 'Unexpected release changes');
+  const {run, proof} = stopped(config, launch, node, saved, repair, changes, repo);
+  const {dir, key, reserved, open, bundle} = files(config, task);
+  need(!exists(open) && reserved.length === 1, 'Expected only the rejected reservation');
+  const raw = read(path.join(dir, reserved[0])), original = JSON.parse(raw), base = original.base;
+  const name = reserved[0].slice(key.length + '.reserved-'.length, -5), digest = hash(raw);
+  need(/^[\w-]+$/.test(name) && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(base) &&
+    equal(original, manifest(config, saved, node.current_revision - 1, base, old.correction)), 'Rejected manifest changed');
+  const report = read(path.join(dir, key + '.rejected-' + name + '.' + digest + '.json'));
+  const artifact = file => read(path.join(run.runFolder, name, 'artifacts', file));
+  const json = file => JSON.parse(artifact(file + '.json'));
+  const record = json('manual-fix'), claim = json('claim'), origin = json('origin');
+  const {candidate, reviews, feedback} = json('exchange'), bytes = artifact('manual-fix.bundle');
+  need(claim.runId === proof.id && claim.assignee === run.claim.assignee && claim.workspace === config.workspace && claim.tasks.length === 1 &&
+    claim.tasks[0].address === task && claim.tasks[0].revision === original.claim_revision &&
+    claim.tasks[0].digest === proof.contract && equal(claim.ticket.integrationRepair, repair) &&
+    hash(bytes) === old.correction.bundleHash && bytes.equals(read(bundle)) &&
+    record.schema === 1 && record.run === name && record.reserved === reserved[0] && record.task === task &&
+    record.manifest_sha256 === digest && record.base === base && record.source_head === repair.head &&
+    record.target_branch === repair.target && record.target === prior.base && record.fix === old.correction.fix &&
+    record.fix_tree === old.correction.tree && record.expected_tree === old.correction.merged,
+  'The rejected import differs from the approved correction');
+  need(hash(report) === reportHash && equal(JSON.parse(report), {...record, candidate, reviews}) &&
+    origin.node === 'reject_gate' && origin.signal === 'VERIFICATION_FAILED' &&
+    feedback.node === 'expert_review_synthesis' && feedback.signal === 'REJECT' &&
+    candidate.tree === record.expected_tree && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(candidate.head) &&
+    equal(artifact('reviewed-tree.txt').toString().trim().split(/\s+/), [candidate.tree, candidate.head]) &&
+    Object.values(reviews).some(r => r.verdict === 'REJECT' && r.tree === candidate.tree), 'Unconfirmed review rejection');
+  const packet = JSON.stringify({manifest: raw.toString(), report: report.toString(), bundle: bytes.toString('base64')});
+  const rejection = {...proof, previous, base, reportHash, packet: hash(packet), field, attempt: data[field]};
+  return {repair, saved, rejection, packet};
+}

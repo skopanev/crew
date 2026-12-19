@@ -126,7 +126,7 @@ function released(config, node, launch, repair, repo) {
   return {launch: hash(raw), packet: hash(packet), request: request.request_id};
 }
 
-async function inspect(file, launch, task, revision, previousDigest, base, fix, bundle, tree) {
+async function inspect(file, launch, task, revision, previousDigest, base, fix, bundle, tree, review) {
   const settings = returnSettings(file), {config, policy, worker, lander} = settings;
   const query = (tool, args = {}) => api(config, worker, tool, {...args, workspace: config.workspace});
   for (const tool of ['joppa_tree', 'joppa_help']) await query(tool);
@@ -137,10 +137,37 @@ async function inspect(file, launch, task, revision, previousDigest, base, fix, 
     data.delivery.state === 'pending' && typeof data.ac_contract_hash === 'string' && data.ac_contract_hash &&
     Array.isArray(excluded) && excluded.includes(data.ac_contract_hash), 'Exclude the exact unassigned Task first');
   const repo = taskRepositoryChoice(config, data, {required: true});
-  const repair = repairEvidence(config, node);
   const folder = groupFolder(config, previous.receipt, false);
-  const prior = JSON.parse(plain(path.join(folder, 'plan.json')));
+  const bytes = plain(path.join(folder, 'plan.json')), prior = JSON.parse(bytes);
+  need(hash(bytes) === previous.digest, 'The previous plan changed');
   const {pins, target} = prior;
+  if (review) {
+    const {rejectionProof} = await import('./review-return.mjs');
+    const {repair, saved, rejection, packet} = rejectionProof(settings, launch, node, prior, repo, review.report);
+    const old = prior.last.correction;
+    need([base, fix, tree, review.tree].every(oid) && base === prior.base && fix !== old.fix &&
+      tree !== old.merged && review.tree !== old.tree && review.bundle !== old.bundleHash &&
+      lander.repositories.some(r => r.id === repo.id && r.path === repo.path && r.targetBranch === target),
+    'Require a new correction and reviewed trees on the same target');
+    await confirmLast(config, saved, repair.group, query);
+    const revised = correction(repo, prior, task, base, fix, bundle, tree);
+    need(revised.bundleHash === review.bundle && revised.tree === review.tree, 'Replacement bundle or fix tree changed');
+    const last = {...prior.last, rejection, correction: revised, dispatcher: dispatcher(config, lander.repair_budget)};
+    delete last.attempt;
+    const receipt = JSON.stringify({last, task, target, base, pins, packet}), log = plain(path.join(folder, 'gate.log'));
+    const projected = structuredClone(node);
+    delete projected.document.data[policy.attemptField];
+    projected.document.data.tags = prior.changes.tags;
+    const info = await prepareReturn(settings, {members: [projected], task, run: prior.run, repo, receipt, log,
+      proof: {receiptHash: hash(receipt), logHash: hash(log)}, pins, base, target, last});
+    need(info.parent.current_revision === last.parent[1] && contractDigest(info.parent) === rejection.parent &&
+      hash(plain(path.resolve(file))) === settings.landerHash && hash(plain(lander.repair_budget)) === settings.configHash &&
+      equal(last.dispatcher, dispatcher(config, lander.repair_budget)) && hash(plain(bundle)) === revised.bundleHash &&
+      equal(rejection, rejectionProof(settings, launch, node, prior, repo, review.report).rejection),
+    'The parent, policy or rejection changed');
+    return info;
+  }
+  const repair = repairEvidence(config, node);
   need(!prior.last && !prior.admission && prior.revision + 3 === revision && pins.length === 7 &&
     prior.guards.length === 8 && new Set(prior.guards.map(([id]) => id)).size === 8 &&
     new Set(pins.map(p => p.head)).size === 7 && [base, fix, tree, prior.base, ...pins.map(p => p.head)].every(oid) &&
@@ -177,6 +204,10 @@ export async function returnLast(args, expected) {
     await info.recheck();
     const next = structuredClone(info.node);
     Object.assign(next.document.data, returnChanges(info.plan, info.digest));
+    // The tracker orders delivery keys on read. Predict the contract in that order.
+    const delivery = next.document.data.delivery;
+    delivery.group_return = {digest: info.digest, receipt: info.plan.proof.receiptHash};
+    next.document.data.delivery = Object.fromEntries(Object.keys(delivery).sort().map(key => [key, delivery[key]]));
     return {...await applyReturn(info), nextRevision: next.current_revision + 1, nextContract: contractDigest(next)};
   }
   return applyReturn(info, expected);
@@ -184,11 +215,18 @@ export async function returnLast(args, expected) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const [file, launch, task, revision, previous, base, fix, bundle, tree, mode, expected, ...extra] = process.argv.slice(2);
+    const [file, launch, task, revision, previous, base, fix, bundle, tree, ...tail] = process.argv.slice(2);
+    let review;
+    if (tail[0] === '--after-reject') {
+      const [, report, bundle, tree] = tail.splice(0, 4);
+      need([report, bundle].every(v => /^[a-f0-9]{64}$/.test(v)) && oid(tree), 'Supply REPORT_SHA256 BUNDLE_SHA256 FIX_TREE');
+      review = {report, bundle, tree};
+    }
+    const [mode, expected, ...extra] = tail;
     need(tree && !extra.length && /^[a-f0-9]{64}$/.test(previous) &&
       (mode === '--dry-run' && expected === undefined || mode === '--apply' && /^[a-f0-9]{64}$/.test(expected ?? '')),
-    'Use repair:last LANDER LAUNCH TASK REVISION PRIOR_DIGEST BASE FIX BUNDLE TREE (--dry-run | --apply DIGEST)');
-    const args = [file, path.resolve(launch), task, Number(revision), previous, base, fix, path.resolve(bundle), tree];
+    'Use repair:last LANDER LAUNCH TASK REVISION PRIOR_DIGEST BASE FIX BUNDLE TREE [--after-reject REPORT_SHA256 BUNDLE_SHA256 FIX_TREE] (--dry-run | --apply DIGEST)');
+    const args = [file, path.resolve(launch), task, Number(revision), previous, base, fix, path.resolve(bundle), tree, review];
     console.log(JSON.stringify(await returnLast(args, expected), null, 2));
   } catch (error) { console.error(error.message); process.exitCode = 2; }
   finally { closeJoppaClients(); }

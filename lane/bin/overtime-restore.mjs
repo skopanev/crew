@@ -12,6 +12,16 @@ export function restoreOvertime(env = process.env) {
   const artifacts = path.join(env.MEDULLA_RUN_DIR, 'artifacts');
   const ticket = JSON.parse(fs.readFileSync(path.join(artifacts, 'ticket.json'), 'utf8'));
   const recovery = ticket.overtimeRecovery;
+  const group = ticket.integrationRepair?.group;
+  if (group?.last?.rejection) {
+    const record = JSON.parse(fs.readFileSync(path.join(artifacts, 'manual-fix.json')));
+    const fix = group.last.correction;
+    need(!recovery && record.task === ticket.address && record.run === path.basename(env.MEDULLA_RUN_DIR) &&
+      record.target === group.base && record.fix === fix.fix && record.fix_tree === fix.tree &&
+      record.expected_tree === fix.merged && createHash('sha256').update(
+        fs.readFileSync(path.join(artifacts, 'manual-fix.bundle'))).digest('hex') === fix.bundleHash,
+    'Missing or changed manual replacement');
+  }
   if (!recovery) return false;
   const report = {task: ticket.address, sha256: recovery.sha256, base: recovery.base};
   let restored = false;

@@ -149,6 +149,10 @@ export async function validateRepairTask(config, object, read, expected) {
     if (repair.group.last) {
       const {confirmLast} = await import('./last-member.mjs');
       await confirmLast(config, object, repair.group, read);
+      if (repair.group.last.rejection) {
+        const {requireReplacement} = await import('./review-return.mjs');
+        requireReplacement(config, object, repair.group);
+      }
     }
     if (repair.group.admission) {
       const {confirmAdmission} = await import('./admission-repair.mjs');

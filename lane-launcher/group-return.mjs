@@ -108,7 +108,7 @@ export async function prepareReturn(settings, evidence) {
     delete delivery.admission_return;
   }
   if (last) {
-    need(!admission && equal(delivery.group_return, last.previous), 'The group reference changed');
+    need(!admission && equal(delivery.group_return, last.rejection?.previous ?? last.previous), 'The group reference changed');
     delete delivery.group_return;
   }
   requireCurrentParent(node);
@@ -136,7 +136,9 @@ export async function returnGroup(file, run, task, expected) {
 export function returnChanges(plan, digest) {
   const {admission} = plan;
   const key = admission ? 'admission_return' : 'group_return';
-  return {...(admission?.previous || plan.last ? {} : plan.changes), delivery: {...plan.delivery, [key]: {receipt: plan.proof.receiptHash, digest}}};
+  const reset = plan.last?.rejection;
+  const changes = reset ? {tags: plan.changes.tags, [reset.field]: undefined} : admission?.previous || plan.last ? {} : plan.changes;
+  return {...changes, delivery: {...plan.delivery, [key]: {receipt: plan.proof.receiptHash, digest}}};
 }
 
 export async function applyReturn(info, expected) {
@@ -164,7 +166,8 @@ export async function applyReturn(info, expected) {
   Object.assign(next.document.data, changes);
   next.current_revision++;
   repairEvidence(config, next);
-  const reason = admission ? 'Return one delivery for review after admission refusal ' + admission.code + '. Plan ' + digest :
+  const reason = plan.last?.rejection ? 'Replace a rejected manual correction and reset its repair count. Plan ' + digest :
+    admission ? 'Return one delivery for review after admission refusal ' + admission.code + '. Plan ' + digest :
     'Return one group member for compatibility review after prepush refusal ' + run + '. Plan ' + digest;
   const commands = [...members.filter(item => item.address !== task), parent].map(item => ({
     op: 'save_object', kind: item.kind, id: item.address.slice(item.address.indexOf(':') + 1),
