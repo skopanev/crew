@@ -55,7 +55,7 @@ export async function tick(config, display = null, {signal} = {}) {
   const taskTotal = countsState.nativeAvailability?.taskTotal;
   let exclusions;
   try {
-    exclusions = await runDispatchGate(config, {signal, announce: print});
+    if (active < config.limit) exclusions = await runDispatchGate(config, {signal, announce: print});
     signal?.throwIfAborted();
   } catch (error) {
     countsState.idle = error.threshold ? {[error.reasonCode]: `${error.threshold.current}>${error.threshold.limit}`} :
