@@ -10,7 +10,7 @@ import {repairAttempts, repairEvidence, terminalTester} from './repair-delivery.
 import {taskRepositoryChoice} from './task-contract.mjs';
 import {applyReturn, prepareReturn, returnSettings} from './group-return.mjs';
 import {hash, need, plain} from './group-repair.mjs';
-import {confirmAdmission, refusal} from './admission-repair.mjs';
+import {admissionScope, confirmAdmission, refusal} from './admission-repair.mjs';
 import {repositoryGit} from './publication-guard.mjs';
 
 async function correction(config, repo, head, base, fix, bundle) {
@@ -34,14 +34,14 @@ async function priorDecision(settings, file, node, repo, read, code, base, fix, 
   need(/^[a-f0-9]{64}$/.test(digest) && marker?.digest === digest &&
     Array.isArray(excluded) && excluded.includes(data.delivery.branch), 'Confirm the previous digest and exclude the delivery branch');
   const {group} = repairEvidence(config, node);
-  const {plan, original} = await confirmAdmission(config, node, group, read);
-  need(plan.landerHash === landerHash && plan.admission.config === path.resolve(file) && plan.admission.code === code &&
+  const {plan, original, landerHash: replayed} = await confirmAdmission(config, node, group, read);
+  need(replayed === landerHash && plan.admission.config === path.resolve(file) && plan.admission.code === code &&
     plan.admission.used === repairAttempts(config, node) && plan.admission.fix !== fix && plan.base !== base &&
     data.stage === settings.failed.stage && (data.hold ?? null) === (settings.failed.hold ?? null) &&
     Object.entries(plan.changes).every(([key, value]) => equal(data[key], value)),
   'Expected the same admission return, an advanced target and a new correction');
   await repositoryGit(config, repo, ['--no-replace-objects', 'merge-base', '--is-ancestor', plan.base, base]);
-  return {original, moduleHash: plan.admission.moduleHash};
+  return {original, moduleHash: plan.admission.moduleHash, previousLanderHash: plan.landerHash};
 }
 
 export async function returnAdmission(file, task, revision, head, base, code, fix, bundle, expected, priorDigest) {
@@ -75,7 +75,11 @@ export async function returnAdmission(file, task, revision, head, base, code, fi
   const log = JSON.stringify(decision);
   const admission = {config: path.resolve(file), code, moduleHash: decision.moduleHash, ...candidate,
     priority: data.priority, used: repairAttempts(config, node), limit: policy.maxAttempts};
-  if (refresh) admission.previous = delivery.admission_return;
+  admission.scopeHash = admissionScope(lander);
+  if (refresh) {
+    admission.previous = delivery.admission_return;
+    admission.previousLanderHash = prior.previousLanderHash;
+  }
   const receipt = JSON.stringify({original, decision, base, candidate, ...(refresh ? {previousNode: node} : {})});
   const proof = {receiptHash: hash(receipt), logHash: hash(log)};
   const pins = [{address: task, branch: delivery.branch, head}];

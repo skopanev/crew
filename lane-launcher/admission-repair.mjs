@@ -7,7 +7,32 @@ import {selectedMatches} from '../planning-joppa/flow-selection.mjs';
 import {excludedNodeTag} from './joppa-nodes.mjs';
 import {groupEvidence, groupFolder, hash, need, plain} from './group-repair.mjs';
 
-export async function refusal(lander, node, read, code, replacement) {
+// Pin every setting except queue order, notifications and the runtime location.
+// A bundled workflow must keep its path inside the runtime.
+export function admissionScope(lander) {
+  const {engine, workflow, order, repeatNotify, ...settings} = lander;
+  const local = typeof engine === 'string' && path.isAbsolute(engine) &&
+    typeof workflow === 'string' && workflow.startsWith(engine + path.sep) &&
+    path.normalize(workflow) === workflow;
+  return hash(JSON.stringify([1, settings, local ? 'bundled' : 'external',
+    local ? workflow.slice(engine.length + 1) : workflow]));
+}
+
+function checkScope(config, plan, currentHash, scope, snapshot) {
+  const {admission, landerHash} = plan;
+  if (admission.scopeHash !== undefined) {
+    need(admission.scopeHash === scope, 'The admission settings changed');
+  } else if (landerHash !== currentHash) {
+    // Older plans contain only the full digest. Require the exact original bytes.
+    need(/^[a-f0-9]{64}$/.test(landerHash), 'Invalid original Lander digest');
+    const root = path.dirname(groupFolder(config, plan.proof.receiptHash, true));
+    const bytes = snapshot ?? plain(path.join(root, landerHash + '.json'));
+    need(hash(bytes) === landerHash && admissionScope(JSON.parse(bytes)) === scope,
+      'The original Lander file or admission settings changed');
+  }
+}
+
+export async function refusal(lander, node, read, code, replacement, expected) {
   const config = normalizeSlots(lander);
   const profiles = [];
   for (const [input, entry] of (config.inputs ?? [{}]).entries()) {
@@ -18,6 +43,8 @@ export async function refusal(lander, node, read, code, replacement) {
   const profile = profiles[0], file = admissionSettings(profile);
   need(file && /^[A-Z][A-Z0-9_]{0,79}$/.test(code), 'Supply a configured admission module and a specific reason');
   const moduleHash = hash(plain(file));
+  if (expected) need(expected.file === file && expected.moduleHash === moduleHash && expected.input === profile.input,
+    'The admission module or input changed');
   const row = {...node, revision: node.current_revision, parent: node.document.parent,
     title: node.document.data.title || node.address};
   const detail = {};
@@ -48,7 +75,9 @@ function loadDecision(config, node, group) {
 }
 
 // Each refresh retains the exact open revision, including any confirmed infrastructure releases.
-function checkHistory(config, current) {
+function checkHistory(config, current, currentHash, scope, snapshot) {
+  const firstHash = current.plan.landerHash;
+  checkScope(config, current.plan, currentHash, scope, snapshot);
   while (current.plan.admission.previous) {
     const {plan, original, previousNode} = current;
     const {previous} = plan.admission;
@@ -57,21 +86,25 @@ function checkHistory(config, current) {
     const {group} = groupEvidence(config, previousNode, plan.repairContract);
     current = loadDecision(config, previousNode, group);
     const prior = current.plan;
-    need(prior.revision < plan.revision && prior.landerHash === plan.landerHash && prior.base !== plan.base &&
+    checkScope(config, prior, currentHash, scope, prior.landerHash === firstHash ? snapshot : undefined);
+    need(prior.revision < plan.revision && prior.base !== plan.base && prior.admission.config === plan.admission.config &&
+      (plan.admission.previousLanderHash === undefined ? prior.landerHash === plan.landerHash :
+        plan.admission.previousLanderHash === prior.landerHash) &&
       prior.admission.code === plan.admission.code && prior.admission.moduleHash === plan.admission.moduleHash &&
       equal(prior.pins, plan.pins) && equal(current.original, original), 'The previous admission scope changed');
   }
   need(current.original.current_revision === current.plan.revision, 'Invalid original admission revision');
 }
 
-export async function confirmAdmission(config, node, group, read) {
+export async function confirmAdmission(config, node, group, read, snapshot) {
   const current = loadDecision(config, node, group);
-  checkHistory(config, current);
   const {original, plan, recorded} = current, {admission} = plan;
-  const settings = plain(admission.config);
-  need(hash(settings) === plan.landerHash, 'The admission configuration changed');
+  const settings = plain(admission.config), landerHash = hash(settings), lander = JSON.parse(settings);
   need(recorded.moduleHash === admission.moduleHash && hash(plain(recorded.file)) === recorded.moduleHash, 'The admission module changed');
-  const replay = await refusal(JSON.parse(settings), original, read, admission.code, admission.fix);
+  if (snapshot) need(hash(snapshot) === plan.landerHash, 'The original Lander file changed');
+  checkHistory(config, current, landerHash, admissionScope(lander), snapshot);
+  const replay = await refusal(lander, original, read, admission.code, admission.fix, recorded);
   need(equal(replay, recorded), 'Admission no longer confirms the original decision');
-  return {original, plan};
+  need(hash(plain(admission.config)) === landerHash, 'The admission configuration changed during replay');
+  return {original, plan, landerHash};
 }

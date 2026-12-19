@@ -40,6 +40,35 @@ This command authorizes a repair. It does not import the correction or replace t
 Keep the exclusion if any value differs. Release that exclusion only when the importer confirms the match.
 Run the normal review, tests and landing process. A change to the target requires another review.
 
+## Verify a return after a runtime change
+
+The plan keeps the full Lander file digest and an admission scope digest.
+The scope excludes the engine location, queue order and repeat notifications.
+A bundled workflow must keep the same relative path. Other workflow paths must match exactly.
+All other Lander settings remain in scope. The module receives the current profile.
+Crew checks the module path, bytes and input before it calls the module.
+The module digest covers its entry file only. Review imported code separately.
+The original refusal and the replacement approval must still reproduce the recorded decision.
+A change to the Lander file during replay stops the check.
+
+An older plan without `admission.scopeHash` needs the original file if the current file digest differs.
+Use the full digest from `delivery.admission_return.digest` and the current unassigned Task revision.
+Supply the original file for a read-only review before you install it.
+
+```sh
+bun run repair:admission:check LANDER.json TASK REVISION DIGEST ORIGINAL.json --dry-run
+```
+
+Compare both full file digests, the module digest, the receipt and the remote commits with the approved evidence.
+This command cannot apply a return. It creates no claim and writes no history.
+For a plan with a scope digest, you can omit `ORIGINAL.json`.
+
+After approval, install the original file before the next claim for an older plan that needs it.
+Use a private copy of the exact reviewed bytes at `admission-returns/<landerHash>.json` in the repair history.
+Keep the file outside the source tree. Use the full digest from the original plan as the name.
+Crew verifies that digest before it compares settings. Keep the copy for later history checks.
+Do not edit the plan, receipt or Task to replace a digest.
+
 ## Refresh a return after the target advances
 
 Keep the delivery branch in `joppa.filter.data_none["delivery.branch"]` during review.
@@ -52,7 +81,8 @@ bun run repair:admission LANDER.json TASK REVISION HEAD BASE REASON FIX BUNDLE -
 
 The previous target must be an ancestor of the new target. Both commits must exist locally.
 Crew checks the previous evidence and repeats the admission rule on the original pending Task.
-The configuration, rule, refusal reason and repair budget must still match.
+The admission scope, rule, refusal reason and repair budget must still match.
+The new plan records the previous full digest in `admission.previousLanderHash` and the current digest in `landerHash`.
 A red tag alone cannot authorize a refresh.
 
 Follow the review and pin steps above. Keep `--refresh PRIOR_DIGEST` when you replace `--dry-run` with `--apply DIGEST`.
