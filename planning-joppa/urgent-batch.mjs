@@ -1,7 +1,8 @@
 // Urgency orders a normal batch and holds its group while urgent work remains active.
 import {validateNodeFilter} from '../lane-launcher/task-filter.mjs';
 import {batchField} from './flow-batch.mjs';
-import {selectionPages, urgentScope} from './urgent.mjs';
+import {nodePages} from '../lane-launcher/joppa-nodes.mjs';
+import {urgentScope} from './urgent.mjs';
 
 export function urgentBatchSettings(config) {
   const batch = config.batch;
@@ -14,9 +15,18 @@ export function urgentBatchSettings(config) {
 }
 export async function urgentParents(read, tag, config = {}) {
   const parents = new Set();
-  for await (const page of selectionPages(read, {
-    ...urgentScope(config), data_any: {tags: [tag]}, fields: ['data.tags'], limit: 25,
-  })) for (const row of page.items) parents.add(row.address);
+  // A root is absent from its own descendants. Read the eligible children's parent addresses.
+  const scoped = config.urgent_in_scope;
+  const query = scoped ? {...urgentScope(config), kind: config.selection.kind,
+    has_parent: {data_any: {tags: [tag]}}, fields: ['parent']} :
+    {parent: '*', data_any: {tags: [tag]}, fields: ['data.tags']};
+  for await (const page of nodePages(read, query, {maxRestarts: 0})) {
+    for (const row of page.items) {
+      const address = scoped ? row.parent : row.address;
+      if (typeof address !== 'string' || !address) throw new Error('Missing urgent parent address');
+      parents.add(address);
+    }
+  }
   return parents;
 }
 export function urgentWorkQueries(config, ignoreAssignee) {
