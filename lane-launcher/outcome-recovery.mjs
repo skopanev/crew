@@ -1,6 +1,7 @@
 // Retry a failed terminal outcome through the existing claim and outcome guards.
 import fs from 'node:fs';
 import path from 'node:path';
+import {isDeepStrictEqual as equal} from 'node:util';
 import {CONTRACT_FIELDS} from './joppa-detail.mjs';
 import {fileURLToPath} from 'node:url';
 import {alive, readRun, save} from './runtime.mjs';
@@ -12,6 +13,9 @@ import {failureDetails, recordTaskOutcome} from './worker-outcome.mjs';
 import {confirmRecoveryCleanup} from './recovery-cleanup.mjs';
 import {overtimePolicy} from './overtime-policy.mjs';
 import {failureOrigin, failureRequest, infrastructureFailure} from './failure-exit.mjs';
+import {confirmedStop} from './pressure-proof.mjs';
+import {sha} from './host-pressure.mjs';
+import {completionEvent, reasonCode} from '../notify.mjs';
 const need = (ok, message) => { if (!ok) throw new Error('OUTCOME_RECOVERY: ' + message); };
 const matchingHolder = (run, task) => heldBy(run, task) || run.outcomeRecovery?.state === 'pending' &&
   (run.recoveryConflictRequest || run.blockRequest) && released(task);
@@ -27,7 +31,9 @@ export async function inspectOutcomeRecovery(file) {
   const stateBytes = fs.readFileSync(file);
   const run = readRun(file), dir = path.dirname(file);
   need(path.dirname(dir) === path.join(fs.realpathSync(run.config.stateDir), 'runs'), 'run escaped its state directory');
-  need(run.result?.status === 'failed' && run.result.finishedAt && run.result.held === true &&
+  // A confirmed host stop keeps its claim. Only an approved preview ends it through the normal failure outcome.
+  const pressure = run.result?.reasonCode === 'HOST_PRESSURE' && !run.outcomeRecovery ? confirmedStop(run) : null;
+  need(pressure || run.result?.status === 'failed' && run.result.finishedAt && run.result.held === true &&
     (run.result.reasonCode === 'OUTCOME_UNCONFIRMED' || run.outcomeRecovery?.state === 'pending'), 'run is not a held terminal failure');
   need(!alive(run.worker?.pid) && !fs.existsSync(path.join(dir, 'worker.lock')) && writerGone(run, checkoutPath(run)),
     'worker, process group, container or worker lock is still active');
@@ -84,10 +90,30 @@ export async function inspectOutcomeRecovery(file) {
     confirmRecoveryCleanup(run, file, artifacts, task, report, checkout);
   }
   need(fs.readFileSync(file).equals(stateBytes), 'run state changed during inspection');
-  return {file, run, task, ...candidates[0], checkout, checkoutPresent: Boolean(stat), stateBytes};
+  return {file, run, task, ...candidates[0], checkout, checkoutPresent: Boolean(stat), stateBytes, pressure};
 }
 
-export async function recoverOutcome(file, {apply = false, announce = console.log} = {}) {
+// Bind the exact failure write to the launch, receipt, native outcome and current revisions.
+async function pressurePlan({run, task, artifacts, folder, outcome, stateBytes, pressure}) {
+  const result = {status: 'failed', code: outcome.exit_code, held: true, finishedAt: run.result.finishedAt};
+  const code = reasonCode(completionEvent(run, result, artifacts));
+  // Keep each earlier review rejection in the reason. The full findings stay in the run evidence.
+  const rejects = fs.readFileSync(path.join(folder, 'journal.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
+    .filter(row => row.signal === 'REJECT').map(row => `\nEarlier review: REJECT at ${row.node} (step ${row.step}); findings kept in exchange.json.`);
+  const failure = fs.readFileSync(path.join(artifacts, 'failure.txt'), 'utf8').trim() + rejects.join('');
+  const request = await failureRequest({...run, result}, [task], `${code}: ${failure}`, {code, countLane: false});
+  const operations = request.operations.map(({command}) => ({op: command.op,
+    target: command.target ?? command.kind + ':' + command.id, revision: command.revision ?? null,
+    stage: command.data?.stage ?? null, data: Object.keys(command.data ?? {}), reason: command.reason?.slice(-160) ?? null}));
+  need(!infrastructureFailure(code) && operations.some(row => row.target === task.address && row.revision === task.current_revision),
+    'pressure outcome is not one Task failure');
+  const expected = {reason: code, operations};
+  const digest = sha(JSON.stringify({launch: sha(stateBytes), receipt: pressure.receipt, operations: request.operations,
+    outcome: sha(fs.readFileSync(path.join(folder, 'outcome.json'))), journal: sha(fs.readFileSync(path.join(folder, 'journal.jsonl')))}));
+  return {expected, digest, request};
+}
+
+export async function recoverOutcome(file, {apply = false, approval, announce = console.log} = {}) {
   let inspected = await inspectOutcomeRecovery(file);
   const preview = {run: path.basename(path.dirname(inspected.file)), task: inspected.task.address,
     owner: inspected.run.claim.assignee, nativeExit: inspected.outcome.exit_code,
@@ -95,7 +121,11 @@ export async function recoverOutcome(file, {apply = false, announce = console.lo
   const {signal, node} = failureOrigin({code: inspected.outcome.exit_code}, inspected.artifacts);
   const reportFile = path.join(inspected.artifacts, 'overtime-restored.json');
   const report = inspected.run.recoveryConflictReport ?? (fs.existsSync(reportFile) ? plain(reportFile) : null);
-  if (node === 'create_worktree' && inspected.run.claim.ticket?.overtimeRecovery && ['error', 'conflict'].includes(report?.status)) {
+  if (inspected.pressure) {
+    const {expected, digest} = await pressurePlan(inspected);
+    Object.assign(preview, {expected, digest});
+    preview.expected.savedWork = 'Back up source changes. Keep the hold receipt, review exchange and journal.';
+  } else if (node === 'create_worktree' && inspected.run.claim.ticket?.overtimeRecovery && ['error', 'conflict'].includes(report?.status)) {
     preview.expected = {reason: 'RECOVERY_CONFLICT_REQUEUED', stage: overtimePolicy(inspected.run.config)?.stage,
       savedWork: 'Keep the original patch and its manifest. Disable automatic restore for this Task.'};
   } else if (infrastructureFailure(signal)) {
@@ -106,6 +136,7 @@ export async function recoverOutcome(file, {apply = false, announce = console.lo
       tags: data.tags ?? inspected.task.document.data.tags ?? [], savedWork: 'Back up source changes and keep the checkout.'};
   }
   if (!apply) return preview;
+  need(!inspected.pressure || approval === preview.digest, 'review the current pressure preview digest');
   const lock = path.join(path.dirname(inspected.file), 'worker.lock');
   fs.mkdirSync(lock);
   try {
@@ -116,16 +147,29 @@ export async function recoverOutcome(file, {apply = false, announce = console.lo
     const current = await api(run.config, run.joppaWorker, 'joppa_objects',
       {workspace: run.workspace, address: task.address, fields: CONTRACT_FIELDS});
     need(matchingHolder(run, current) && sameContract(current, claimTasks(run)[0], run.claim), 'Task holder changed before recovery');
+    const plan = inspected.pressure && await pressurePlan({...inspected, task: current});
+    need(!plan || plan.digest === approval && equal(confirmedStop(run), inspected.pressure),
+      'pressure evidence or revisions changed before recovery');
     let backup = run.outcomeRecovery?.backup;
     if (inspected.checkoutPresent) backup = preserveOutcomeWork(run, inspected.file, checkout, artifacts);
-    run.outcomeRecovery ||= {priorResult: run.result, nativeExit: outcome.exit_code, at: new Date().toISOString()};
+    run.outcomeRecovery ||= {priorResult: run.result, nativeExit: outcome.exit_code, at: new Date().toISOString(),
+      ...(inspected.pressure && {pressure: {receipt: inspected.pressure.receipt, digest: approval}})};
     Object.assign(run.outcomeRecovery, {state: 'pending', backup});
+    // Save the approved write with its request ID. A retry replays it and never builds a new one.
+    if (plan) Object.assign(run, {blockRequest: plan.request, failureInfrastructure: false});
     run.result = {status: 'failed', code: outcome.exit_code, held: true, finishedAt: run.result.finishedAt};
     save(inspected.file, run);
     const found = failureDetails(run, announce);
     need(found === artifacts, 'native failure evidence changed');
     const finished = await recordTaskOutcome({run, stateFile: inspected.file, result: run.result, artifacts, announce});
     run.result = finished.result;
+    // A host stop ends only when Joppa confirms the exact saved Task write and the release of the Task.
+    if (run.outcomeRecovery.pressure) {
+      const saved = run.blockRequest?.operations.find(({command}) => command.kind + ':' + command.id === task.address)?.command;
+      const [row, ...rest] = run.result.tasks ?? [];
+      if (run.result.blockConfirmed === true && run.result.reasonCode !== 'OUTCOME_UNCONFIRMED' && !rest.length &&
+        row?.address === task.address && row.status === 'blocked' && row.revision === saved?.revision + 1) run.result.held = false;
+    }
     const confirmed = run.result.held !== true && (run.result.blockConfirmed === true || run.releaseConfirmed === true);
     run.outcomeRecovery.state = confirmed ? 'confirmed' : 'pending';
     save(inspected.file, run);
@@ -137,8 +181,9 @@ export async function recoverOutcome(file, {apply = false, announce = console.lo
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const args = process.argv.slice(2);
-    need(args.length >= 1 && args.length <= 2 && (!args[1] || ['--dry-run', '--apply'].includes(args[1])),
-      'use outcome:recover LAUNCH.json [--dry-run|--apply]');
-    console.log(JSON.stringify(await recoverOutcome(args[0], {apply: args[1] === '--apply'}), null, 2));
+    need(args.length >= 1 && args.length <= 3 && (!args[1] || ['--dry-run', '--apply'].includes(args[1])) &&
+      (!args[2] || args[1] === '--apply' && /^[a-f0-9]{64}$/.test(args[2])),
+    'use outcome:recover LAUNCH.json [--dry-run|--apply [DIGEST]]');
+    console.log(JSON.stringify(await recoverOutcome(args[0], {apply: args[1] === '--apply', approval: args[2]}), null, 2));
   } catch (error) { console.error(error.message); process.exitCode = 2; }
 }

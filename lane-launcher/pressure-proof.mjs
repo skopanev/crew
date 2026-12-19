@@ -66,8 +66,9 @@ function source(run, checkout, pins) {
   return {index: sha(bytes(path.join(dot, 'index'))), gitConfig: sha(bytes(path.join(dot, 'config'))), origin: proof.origin};
 }
 
-export function proveHold(run, dir, pins, checkout) {
-  const {claim, result, workflow, pressureHold: hold, config} = run, ticket = claim.ticket, held = heldSource(pins);
+// One confirmed host stop: stopped writers, the original policy and one matching receipt.
+export function confirmedStop(run) {
+  const {claim, result, pressureHold: hold, config} = run;
   need(result?.status === 'held' && result.reasonCode === 'HOST_PRESSURE' && result.held === true &&
     result.released === false && result.blocked === false && result.completed === false &&
     result.code === 2 && Number.isFinite(Date.parse(result.finishedAt)) && !result.signal &&
@@ -77,6 +78,19 @@ export function proveHold(run, dir, pins, checkout) {
     !Object.keys(run).some(key => key !== 'claimRequest' && /Request$|Confirmed$/.test(key)) &&
     run.hostStartup.holdProtocol === 1 && !hold.error && !alive(run.worker.pid) && hostWriterGone(run) &&
     !marker(config.sharedLockDir), 'expected a stopped, confirmed host hold');
+  const root = run.hostStartup.control, stops = pressureEvidence(root);
+  need(stops.length === 1 && equal(policy(root), policyFor(run)), 'stop or original policy changed');
+  const episode = stops[0].source.episode;
+  need(hold.receipt === path.join(config.stateDir, 'pressure-holds', claim.id, episode + '.json'), 'wrong hold receipt');
+  const receipt = bytes(hold.receipt), record = JSON.parse(receipt);
+  need(equal(record, {schema: 1, claim: policyFor(run), episode, stops, snapshot: hold.snapshot,
+    contexts: overtimeContexts(claim.contexts), repository: run.repository.id}), 'hold receipt changed');
+  return {record, receipt: sha(receipt)};
+}
+
+export function proveHold(run, dir, pins, checkout) {
+  const {claim, workflow, pressureHold: hold, config} = run, ticket = claim.ticket, held = heldSource(pins);
+  const stop = confirmedStop(run);
   need(claim.runId === pins.run && path.basename(dir) === pins.run && claim.assignee === laneAssignee(pins.run) &&
     claim.workspace === run.workspace && claim.actor === run.joppaWorker.actor && claim.status === 'in_progress' &&
     claim.address === pins.task && run.task === pins.task && claim.id === executionId(pins.task) &&
@@ -89,16 +103,9 @@ export function proveHold(run, dir, pins, checkout) {
   need(workflow.digest === workflowDigest(workflow.file) && workflow.digest === workflowDigest(workflow.source) &&
     workflow.treeDigest === workflowTreeDigest(workflow.root) && supportsOvertimeRecovery(workflow.file) &&
     config.workflow === workflow.file, 'pinned workflow changed');
-  const root = run.hostStartup.control, stops = pressureEvidence(root);
-  need(stops.length === 1 && equal(policy(root), policyFor(run)), 'stop or original policy changed');
-  const episode = stops[0].source.episode;
-  need(hold.receipt === path.join(config.stateDir, 'pressure-holds', claim.id, episode + '.json'), 'wrong hold receipt');
-  const receipt = bytes(hold.receipt), record = JSON.parse(receipt);
-  need(equal(record, {schema: 1, claim: policyFor(run), episode, stops, snapshot: hold.snapshot,
-    contexts: overtimeContexts(claim.contexts), repository: run.repository.id}), 'hold receipt changed');
-  const historyProof = history(run, record), patch = bytes(hold.snapshot.patch);
+  const historyProof = history(run, stop.record), patch = bytes(hold.snapshot.patch);
   need(hold.snapshot.base === held.base && hold.snapshot.tree === held.tree &&
     hold.snapshot.sha256 === pins.sha256 && pins.sha256 === sha(patch) &&
     (patch.length > 0 || pins.base === undefined && pins.head === pins.target), 'different saved source');
-  return {...historyProof, ...source(run, checkout, pins), receipt: sha(receipt), size: patch.length};
+  return {...historyProof, ...source(run, checkout, pins), receipt: stop.receipt, size: patch.length};
 }
