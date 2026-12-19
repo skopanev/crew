@@ -1,8 +1,7 @@
 // Display native candidates without running Task admission or repository checks.
 import {api} from './joppa-common.mjs';
 import {availabilityLabel} from './native-availability.mjs';
-import {taskQuery} from './task-filter.mjs';
-import {acceptanceStages} from './task-filter.mjs';
+import {taskQuery, acceptanceStages} from './task-filter.mjs';
 import {queueDiagnostics} from './queue-diagnostics.mjs';
 import {nativeSummary} from './native-summary.mjs';
 
@@ -25,7 +24,8 @@ export async function dolberAvailability(config, signal, read = (tool, args) =>
       {...config, selection, exclude_tags: config.joppa.excludeTags, parentStages: acceptanceStages(config),
         wait_for_dependencies: true}], query => read('joppa_objects', {...query, workspace: config.workspace})) : null]);
     if (!Number.isSafeInteger(result.total) || result.total < 0) throw new Error('Invalid aggregate count');
-    return {text: String(result.total), total: result.total, buckets: result.buckets, idle: idle?.reasons || {},
+    const taskTotal = kinds.length === 1 && kinds[0] === 'task' ? result.total : undefined;
+    return {text: String(result.total), total: result.total, taskTotal, buckets: result.buckets, idle: idle?.reasons || {},
       reads: 1 + (idle?.reads || 0), ms: performance.now() - started};
   } catch { return {text: '?', ms: performance.now() - started}; }
 }

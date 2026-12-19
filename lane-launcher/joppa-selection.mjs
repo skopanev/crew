@@ -28,7 +28,7 @@ export function runHoldsTasks(run, currentTasks) {
     node.document?.present !== false && nodeAssignee(node)));
 }
 
-export async function nextTask(config, {freeSlots = config.limit ?? 1, accept = async () => true, exclusions} = {}) {
+export async function nextTask(config, {freeSlots = config.limit ?? 1, accept = async () => true, exclusions, taskTotal} = {}) {
   const worker = config.joppa.workers[0];
   const read = (tool, args) => api(config, worker, tool, {workspace: config.workspace, ...args});
   const selectionIssues = [], candidates = [];
@@ -37,7 +37,10 @@ export async function nextTask(config, {freeSlots = config.limit ?? 1, accept = 
     dependencyIssues: [], selectionIssues});
   if (freeSlots <= 0) return result();
   const query = taskQuery(config, {limit: 1, exclusions});
-  if (config.return_filters) {
+  // Reuse only this pass's exact Task count. A gate can narrow the query after the panel refresh.
+  if (config.return_filters && Number.isSafeInteger(taskTotal) && taskTotal >= 0 &&
+      !Object.values(exclusions ?? {}).some(values => values.length)) available = taskTotal;
+  else if (config.return_filters) {
     const {fields, order, limit, ...scope} = query;
     available = (await read('joppa_objects', {...scope, count: true})).total ?? 0;
   }
