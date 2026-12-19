@@ -291,7 +291,10 @@ Without this command, the panel reads local evidence only.
 
 With retained branches, `repair_budget` can name the absolute Dolber config path.
 Lander reads its `repairDelivery` policy. Include its exhausted tag in `exclude_tags`.
-A red branch at that budget receives the tag and an owner review note.
+At the limit the owning AC receives the configured tag and one note for the affected Tasks.
+Keep the red marker, failed checks and retained delivery on each Task.
+Set `vars.STUCK_TAG` or the parent exclusion in `selection.no_parent` to cover the configured tag.
+Allow AC updates and notes in the publication policy. The host derives these writes from the guarded Task releases.
 
 A `MERGE_CONFLICT` excludes only that branch. Lander merges and checks the remaining branches.
 If all branches conflict, Lander returns `TASK_REJECTED` without a gate.

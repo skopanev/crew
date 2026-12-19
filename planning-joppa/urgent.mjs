@@ -1,3 +1,4 @@
+import {parentTags} from './ac-stop.mjs';
 import {returnPages} from './return-order.mjs';
 import {batchField} from './flow-batch.mjs';
 import {NODE_TONES, nodePages} from '../lane-launcher/joppa-nodes.mjs';
@@ -37,6 +38,12 @@ export function normalizeUrgent(config) {
 }
 
 export function selectionQuery(config, selection, {fields, excludeTags = [], order, dataNone = {}, limit = 1, candidate = false}) {
+  if ([selection.kind].flat().every(kind => kind === 'task')) {
+    const rules = [selection.no_parent ?? []].flat();
+    const missing = parentTags(config).filter(tag => !rules.some(rule =>
+      Object.keys(rule).length === 1 && Object.keys(rule.data_any ?? {}).length === 1 && rule.data_any?.tags?.includes(tag)));
+    if (missing.length) selection = {...selection, no_parent: [...rules, {data_any: {tags: missing}}]};
+  }
   const tag = urgentTag(config), {parent, depth, ...filter} = selection;
   const scope = urgentScope(config, selection);
   if (Array.isArray(parent) && (!parent.length || parent.some(value => typeof value !== 'string' ||

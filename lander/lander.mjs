@@ -53,7 +53,7 @@ function output(state, landed = []) {
     if (state.failed[address] && !['BRANCH_MOVED', 'BRANCH_UNAVAILABLE'].includes(state.failed[address])) operations.push({command: {op: 'save_object', kind: item.kind,
       id: address.slice(address.indexOf(':') + 1), revision: assignment.claim_revisions[address],
       data: {...failedData, ...(Array.isArray(failedData.tags) ?
-        {tags: [...new Set([...(item.document.data.tags || []), ...failedData.tags, ...(exhausted ? [budget.exhausted_tag] : [])])]} : {}),
+        {tags: [...new Set([...(item.document.data.tags || []), ...failedData.tags])]} : {}),
         ...(value.retain_failed_delivery ? {} : {delivery: null})},
       reason: (reason.startsWith('INTERACTION_') ? 'Lander excluded an incompatible combination member: ' :
         'Lander excluded this branch: ') + reason}});
@@ -142,7 +142,7 @@ function push() {
     write(stateFile, state);
     if (state.pending || !state.accepted.length) { output(state); signal('REPORT', state.pending || 'No branch can land.'); return; }
     // A rebuilt candidate needs a new input fence, not an old approval.
-    if (rebuild) require(spawnSync('bun', ['run', '--cwd', tooling, 'flow', 'verify'], {stdio: 'inherit'}).status === 0,
+    require(spawnSync('bun', ['run', '--cwd', tooling, 'flow', 'verify'], {stdio: 'inherit'}).status === 0,
       'Claimed inputs changed before target publication');
     require(state.checked?.passed === true || Boolean(repo.noNewRed && state.checked?.tolerated),
       'The push needs a candidate that passed the full configured gates or added no failure on a red target');
@@ -161,7 +161,7 @@ function push() {
     }
     // land.sh verifies this gate pointer before pushing. Keep its digest across cleanup.
     let pointer;
-    if (repo.afterLanded && state.checked.passed === true) {
+    if (state.checked.passed === true) {
       try { pointer = read(path.join(state.checked.attempt, 'artifacts/gates/current.json')); }
       catch (error) { console.error('afterLanded: ' + error.message); }
     }

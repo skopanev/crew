@@ -337,7 +337,11 @@ The workflow merges the fresh target into that branch and sends its evidence dir
 Every new head needs current checks and review. Successful repair preserves the branch and removes only its configured red markers.
 Failed repair keeps the original pending branch. Only `AC_DEFECT` returns the AC and Task to their configured stages with a finding.
 The attempt budget covers this Task across branch heads. A successful pending handoff preserves the count.
-An exhausted repair stays pending. A failed final attempt adds the configured excluded tag.
+An exhausted repair stays pending. A failed final attempt adds the configured excluded tag to the owning AC.
+Infrastructure stops also use the owning AC. The same batch records one AC note per affected group.
+The note identifies the Tasks, stop condition, run and recovery check. Preserve all Task counters and branch evidence.
+Exclude the parent tag during selection and recheck the AC before starting work and publishing results.
+A dependency wait does not count as a failed attempt. Keep historical Task receipts unchanged.
 Exclude the configured red tag from the Tasker repair profile before enabling this mode.
 Without this config, the ordinary Dolber continues to skip every pending delivery.
 Task title prefixes such as `[01]` and `[02]` break selection ties within one Requirement and repository.

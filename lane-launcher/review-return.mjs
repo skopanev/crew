@@ -1,4 +1,6 @@
 // Bind one replacement to the exhausted release and the exact rejected manual import.
+import {addAcStops, repairStop, stopFields} from './ac-stop.mjs';
+import {CONTRACT_FIELDS} from './joppa-detail.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
@@ -94,7 +96,7 @@ function stopped(config, launch, node, saved, repair, changes, repo) {
     held.digest === contractDigest(saved) && equal([held.parent.address, held.parent.revision], repair.group.last.parent),
   'The rejected claim does not match the previous plan');
   const command = request.operations[0].command;
-  need(request.request_id && request.operations.length === 1 && command.op === 'save_object' &&
+  need(request.request_id && request.operations.length === (changes.tags ? 1 : 3) && command.op === 'save_object' &&
     command.kind + ':' + command.id === task && command.revision === held.revision &&
     equal(command.data, {assignee: null, ...changes}) && run.repairFailureInfrastructure === false &&
     run.releaseConfirmed && result.finishedAt && result.status === 'failed' && result.code === 2 &&
@@ -116,7 +118,36 @@ function stopped(config, launch, node, saved, repair, changes, repo) {
   return {run, proof: {id, launch: hash(raw), request: request.request_id, contract: held.digest, parent: held.parent.digest}};
 }
 
-export function rejectionProof(settings, launch, node, prior, repo, reportHash) {
+// A replacement can use the original parent only after a separate, exact reversal of its stop tag.
+export async function reviewedStop(query, run, saved, policy, changes) {
+  const {claim, repairFailureRequest: request} = run;
+  const {address, revision, digest} = claim.tasks[0].parent;
+  need(saved.document.parent === address && run.acStopRequired === true && request.workspace === run.workspace &&
+    Number.isSafeInteger(revision) && revision > 0 && changes[policy.attemptField].count === policy.maxAttempts,
+  'Missing exhausted parent claim');
+  const at = r => query('joppa_objects', {address, revision: r, fields: CONTRACT_FIELDS});
+  const before = await at(revision), stopped = await at(revision + 1);
+  const current = await query('joppa_objects', {address, fields: stopFields});
+  const tags = before.document.data.tags ?? [];
+  need(Array.isArray(tags) && !tags.includes(policy.exhaustedTag) &&
+    [before, stopped, current].every(parent => parent.address === address && parent.kind === 'ac' &&
+      parent.document.present && !nodeAssignee(parent) && contractDigest(parent) === digest) &&
+    before.document.revision === revision && stopped.document.revision === revision + 1 &&
+    current.historical === false && [revision + 1, revision + 2].includes(current.current_revision),
+  'Unexpected parent history');
+  const expected = await addAcStops([], [repairStop(saved, policy, policy.maxAttempts)], claim.runId,
+    () => ({...before, current_revision: revision, historical: false}));
+  const [save, note] = expected, comment = current.annotations?.comments?.[note.id];
+  const held = {...before.document.data, tags: save.data.tags};
+  const restored = current.current_revision === revision + 2;
+  need(equal(request.operations.slice(1), expected.map(command => ({command}))) &&
+    equal(stopped.document.data, held) && comment?.text === note.text && !comment.withdrawn &&
+    equal({...current.document.data, tags: current.document.data.tags ?? []}, restored ? {...before.document.data, tags} : held),
+  'Unconfirmed parent stop or recovery');
+  return [address, current.current_revision];
+}
+
+export async function rejectionProof(settings, launch, node, prior, repo, reportHash, query) {
   const {config, policy} = settings, data = node.document.data, field = policy.attemptField;
   const task = node.address, previous = data.delivery.group_return, old = prior.last;
   need(old && !old.rejection && !prior.admission && prior.revision + 3 === node.current_revision &&
@@ -126,10 +157,14 @@ export function rejectionProof(settings, launch, node, prior, repo, reportHash) 
   const saved = structuredClone(node);
   saved.current_revision -= 2;
   Object.assign(saved.document.data, {tags: prior.changes.tags, [field]: old.attempt});
-  const changes = failedRepairChanges(config, saved), repair = repairEvidence(config, saved);
-  need(equal(data.tags, changes.tags) && equal(data[field], changes[field]) &&
+  const changes = failedRepairChanges(config, saved);
+  if (data.tags?.includes(policy.exhaustedTag))
+    changes.tags = [...new Set([...prior.changes.tags, policy.exhaustedTag])];
+  const repair = repairEvidence(config, saved);
+  need(equal(data.tags, changes.tags ?? prior.changes.tags) && equal(data[field], changes[field]) &&
     !exists(path.join(repair.evidence, 'infra-' + node.current_revision + '.json')), 'Unexpected release changes');
   const {run, proof} = stopped(config, launch, node, saved, repair, changes, repo);
+  if (!changes.tags) proof.stopParent = await reviewedStop(query, run, saved, policy, changes);
   const {dir, key, reserved, open, bundle} = files(config, task);
   need(!exists(open) && reserved.length === 1, 'Expected only the rejected reservation');
   const raw = read(path.join(dir, reserved[0])), original = JSON.parse(raw), base = original.base;

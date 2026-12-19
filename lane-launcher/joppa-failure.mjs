@@ -1,3 +1,4 @@
+import {confirmStops, publishStops} from './ac-stop.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -67,7 +68,8 @@ export async function failTask(run, stateFile, result, artifacts, {claims, objec
       {infrastructure: infrastructure ? code : null, code});
   }
   persist();
-  await mutateTasks(run, run.blockRequest);
+  await publishStops(run, 'blockRequest', persist);
+  const stopped = await confirmStops(run, run.blockRequest);
   result.tasks = [];
   for (const claim of claims) {
     const requested = op => run.blockRequest.operations.find(({command}) => command.op === op &&
@@ -90,7 +92,7 @@ export async function failTask(run, stateFile, result, artifacts, {claims, objec
       (!savedChanges.tags || isDeepStrictEqual(confirmed.document.data.tags, savedChanges.tags)),
     'Joppa did not confirm the infrastructure counter and hold tag');
     result.tasks.push({address: claim.address, status: infrastructure
-      ? confirmed.document.data.tags?.includes(run.config.infrastructureHoldTag ?? INFRA_HOLD_TAG) ? 'infra_hold' : 'requeued'
+      ? stopped.has(claim.address) || confirmed.document.data.tags?.includes(run.config.infrastructureHoldTag ?? INFRA_HOLD_TAG) ? 'infra_hold' : 'requeued'
       : 'blocked', revision: confirmed.current_revision});
   }
   result.blockConfirmed = !infrastructure;

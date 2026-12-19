@@ -160,6 +160,10 @@ export async function recordTaskOutcome({run, stateFile, result, artifacts, anno
     if (result.blockConfirmed) announce(`[lane] BLOCKED ${tasks} · Joppa confirmed; claims released`);
     if (result.held) announce(`[lane] HELD ${tasks} · claims retained with failure evidence`);
   } catch (error) {
+    if (result.code === 0 && (run.pendingDeliveryRequest || run.completionRequest || error.code === 'STALE_CLAIM_CONTEXT' ||
+        error.message.includes('excluded from publication') || run.outcomeRevisionRetry)) {
+      run.excludedPublication = {result: structuredClone(result), reason: error.message};
+    }
     const outcomeError = safeJoppaError({at: new Date().toISOString(), tool: error.tool ?? null,
       message: error.message, rpcError: error.rpcError ?? null, toolError: error.toolError ?? null,
       requests: ['pendingDeliveryRequest', 'completionRequest', 'blockRequest'].flatMap(key => run[key] ? [{
@@ -177,7 +181,7 @@ export async function recordTaskOutcome({run, stateFile, result, artifacts, anno
 
 export async function releaseHeldClaim({run, stateFile, result, announce, child}) {
   // An ambiguous transfer can still commit. Do not race its durable request with a terminal release.
-  if (result.handoffPending) return;
+  if (result.handoffPending || run.acStopRequired || run.excludedPublication) return;
   if (result.held || result.reasonCode === 'CLAIM_UNCERTAIN') {
     if ((run.claim || run.claimRequest) && !run.overtimeAttempt) {
       try {

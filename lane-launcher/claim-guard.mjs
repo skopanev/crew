@@ -1,6 +1,6 @@
-import {api, batchRequest, mutateTasks, claimTasks, sameContract, sameContext, verifyRemoteDependencies} from './joppa-common.mjs';
+import {api, batchRequest, mutateTasks, claimTasks, sameContract, sameContext} from './joppa-common.mjs';
 import {excludedNodeTag, nodeAssignee, saveNode} from './joppa-nodes.mjs';
-import {claimReads} from './dependencies.mjs';
+import {claimReads, remoteDependencyBlocker} from './dependencies.mjs';
 import {validateRepairTask} from './repair-delivery.mjs';
 import {sourceGapTags} from './source-gap.mjs';
 import {HOLDER_FIELDS, CONTRACT_FIELDS} from './joppa-detail.mjs';
@@ -53,9 +53,19 @@ export async function checkClaimTag(run, persist, node, address) {
   const tag = excludedNodeTag(node, run.config.joppa.excludeTags);
   if (!tag) return;
   const reason = 'QUESTION_TAG: ' + address + '; lane did not start';
-  if (Object.values(sourceGapTags(run.config) ?? {}).includes(tag))
+  if (node.kind === 'ac' || Object.values(sourceGapTags(run.config) ?? {}).includes(tag))
     await releaseTaskClaims(run, persist, reason);
   throw Object.assign(new Error(reason), {claimValidation: true});
+}
+
+async function readyDependency(run, persist, object, dependencies) {
+  const remote = remoteDependencyBlocker(object);
+  const local = remote ? null : await dependencies(object.address);
+  if (!remote && local.ready) return;
+  const reason = 'DEPENDENCY_NOT_READY: ' + (remote || local.blocker);
+  // A wait before startup must not increment the infrastructure or repair counter.
+  await releaseTaskClaims(run, persist, reason);
+  require(false, reason);
 }
 
 export async function guardTaskClaims(run, persist) {
@@ -64,18 +74,21 @@ export async function guardTaskClaims(run, persist) {
   const claims = claimTasks(run);
   const {object: currentNode, dependencies} = claimReads((tool, args) =>
     api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}),
-    [...claims, ...(run.claim.contexts ?? [])], ['parent_changed']);
+    [...claims, ...claims.map(item => item.parent).filter(Boolean), ...(run.claim.contexts ?? [])], ['parent_changed']);
   for (const claim of claims) {
     const object = await currentNode(claim.address);
     await checkClaimTag(run, persist, object, claim.address);
     require(object?.address === claim.address && heldBy(run, object),
       'Task holder changed before lane startup; claims remain held for inspection');
     await guardParent(run, persist, object);
+    if (claim.parent) {
+      const parent = await currentNode(claim.parent.address);
+      require(parent.address === object.document.parent && contextLive(parent), 'Task parent is unavailable before startup');
+      await checkClaimTag(run, persist, parent, claim.parent.address);
+    }
     if (run.repairDelivery) await validateRepairTask(run.config, object, (tool, args) => args.all_versions
       ? api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}) : currentNode(args.address), run.repairDelivery);
-    verifyRemoteDependencies(object);
-    const dependency = await dependencies(claim.address);
-    require(dependency.ready, `DEPENDENCY_NOT_READY: ${dependency.blocker}`);
+    await readyDependency(run, persist, object, dependencies);
     require(sameContract(object, claim, run.claim), 'Task contract changed before lane startup');
   }
   for (const context of run.claim.contexts || []) {
@@ -83,10 +96,8 @@ export async function guardTaskClaims(run, persist) {
     await checkClaimTag(run, persist, object, context.address);
     require(object?.address === context.address && contextLive(object), `Acceptance context is unavailable: ${context.address}`);
     await guardParent(run, persist, object);
-    verifyRemoteDependencies(object);
-    const dependency = await dependencies(context.address);
+    await readyDependency(run, persist, object, dependencies);
     require(object?.address === context.address && contextLive(object) &&
-      dependency.ready &&
       sameContext(object, context, run.claim),
       `Acceptance context changed before lane startup: ${context.address}`);
   }

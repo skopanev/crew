@@ -136,3 +136,36 @@ export function groupEvidence(config, node, contract) {
       ...(plan.last ? {last: plan.last} : {}),
       ...(admission ? {admission, receipt: marker.receipt} : {})}};
 }
+
+export async function confirmLast(config, node, group, query) {
+  const {last, pins, target} = group, {parent, archived, previous} = last;
+  const folder = groupFolder(config, previous.receipt, false);
+  const bytes = plain(path.join(folder, 'plan.json')), prior = JSON.parse(bytes);
+  need(hash(bytes) === previous.digest && !prior.last && !prior.admission && prior.task === node.address &&
+    isDeepStrictEqual(prior.pins, pins) && prior.target === target && prior.base !== group.base &&
+    hash(plain(path.join(folder, 'receipt.json'))) === previous.receipt &&
+    hash(plain(path.join(folder, 'gate.log'))) === prior.proof.logHash &&
+    hash(plain(path.join(folder, 'infra-' + last.revision + '.json'))) === last.release,
+  'The original group history changed');
+  const data = node.document.data, selected = pins.find(p => p.address === node.address);
+  need(pins.length === 7 && archived.length === 6 && new Set(pins.map(p => p.address)).size === 7 &&
+    selected?.head === data.delivery.head && selected.branch === data.delivery.branch &&
+    parent[0] === node.document.parent && isDeepStrictEqual(data[config.repairDelivery.attemptField], last.attempt) &&
+    config.repairDelivery.maxAttempts === last.limit,
+  'The selected delivery, repair budget or attempt count changed');
+  const result = await query('joppa_objects', {address: [...archived, parent].map(([id]) => id).join(','),
+    all_versions: true, fields: ['revision', 'archived', 'parent_changed', 'stage', 'assignee', 'delivery', 'commit']});
+  need(result.items.length === 7 && !result.next_cursor, 'Incomplete group read');
+  for (const [address, revision] of [...archived, parent]) {
+    const row = result.items.find(item => item.address === address);
+    need(row?.revision === revision && !row.assignee && row.parent_changed === false, 'Group revision or owner changed');
+    if (address === parent[0]) {
+      need(!row.archived && row.stage === config.repairDelivery.parentStage, 'The parent changed');
+      continue;
+    }
+    const pin = pins.find(p => p.address === address);
+    need(pin && pin !== selected && row.archived === true && row.stage === 'done' && row.commit === pin.head &&
+      row.delivery?.target === target && row.delivery.branch === pin.branch && row.delivery.head === pin.head,
+    'An archived delivery changed');
+  }
+}
