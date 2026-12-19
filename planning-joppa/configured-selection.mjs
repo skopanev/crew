@@ -6,9 +6,8 @@ import {contextAdmission} from './context-admission.mjs';
 import {api} from '../lane-launcher/joppa-common.mjs';
 import {admissionAllowed} from './configured-admission.mjs';
 import {batchField, batchMixesUrgent} from './flow-batch.mjs';
-import {childQuery, missingProfileTags} from './child-query.mjs';
-import {selectionQuery, urgentTag} from './urgent.mjs';
-import {isDeepStrictEqual} from 'node:util';
+import {childQuery} from './child-query.mjs';
+import {groupInputs} from './input-query.mjs';
 
 export async function configuredSelection(options) {
   for (let attempt = 0; ; attempt++) {
@@ -37,18 +36,7 @@ async function selectConfiguredOnce({config, root, tokenFile, signal, rows, pool
   };
   const profiles=(config.inputs || [{}]).map((profile,input)=>({input,
     profile:{...config,...profile,inputs:undefined}}));
-  // Compatible stages and tags share one query. Each row keeps its matching input.
-  const urgentTagName=urgentTag(config);
-  const selection=config.selection ?? profiles.find(({profile})=>profile.selection?.data?.tags===undefined)?.profile.selection;
-  const grouped=config.inputs?.length&&selection&&!config.batch&&!config.slot&&
-    selection.data?.tags===undefined&&
-    (profiles.every(({profile})=>typeof profile.selection?.data?.stage==='string') ||
-      profiles.every(({profile})=>isDeepStrictEqual(profile.selection?.data?.stage,selection.data?.stage)))&&profiles.some(({profile})=>profile.selection?.data?.tags===undefined)&&
-    profiles.every(({profile})=>!profile.slot&&!profile.batch&&
-      isDeepStrictEqual({...profile.selection,data:{...profile.selection?.data,tags:undefined,stage:undefined}},
-        {...selection,data:{...selection.data,tags:undefined,stage:undefined}})&&
-      ['order','exclude_tags','wait_for_dependencies'].every(key=>isDeepStrictEqual(profile[key],config[key]))&&
-      (profile.selection.data?.tags===undefined||Array.isArray(profile.selection.data.tags)));
+  const grouped = groupInputs(config, profiles), selection = grouped?.selection;
   const repositories=profiles.filter(({profile})=>!profile.slot || !occupied?.get(profile.slot))
     .map(({profile})=>profile.selection?.data?.repository);
   const scopes=profiles.map(({profile})=>JSON.stringify({selection:{...profile.selection,
@@ -96,21 +84,8 @@ async function selectConfiguredOnce({config, root, tokenFile, signal, rows, pool
       const query={...args,workspace:profile.workspace,...(slotted?{data,
         data_any:{...args.data_any,repository:repositories},fields:[...new Set([...(args.fields ?? []),'data.repository'])]}:{})};
       if(grouped){
-        const stages=profiles.map(({profile})=>profile.selection.data?.stage);
-        if(stages.every(stage=>typeof stage==='string')){
-          query.data={...query.data}; delete query.data.stage;
-          query.data_any={stage:[...new Set(stages)],...query.data_any};
-        }
-        query.tiers=(urgentTagName?[true,false]:[false]).flatMap(urgent=>(config.priority_children?[true,false]:[undefined]).flatMap(priority=>
-          profiles.flatMap(({profile},index)=>{
-            const scoped=selectionQuery(profile,profile.selection,{fields:args.fields,order:args.order});
-            scoped.tiers=(scoped.tiers ?? [{}]).filter(tier=>Boolean(tier.data_any?.tags?.includes(urgentTagName))===urgent);
-            return childQuery(profile,scoped,{priority}).tiers.flatMap(tier=>missingProfileTags(profiles,index).map(tags=>
-              ({...tier,data:{...profile.selection.data,...tier.data},...(tags.length?{data_none:{...tier.data_none,
-                tags:[...new Set([...(tier.data_none?.tags||[]),...tags])]}}:{})})));
-          })));
-        if(query.tiers.length>10)throw new Error('Combined selection exceeds the native ten-tier limit');
-        return prepare ? query : selectedRead(tool,query);
+        const combined = grouped.prepare(query);
+        return prepare ? combined : selectedRead(tool, combined);
       }
       const compiled=childQuery(profile,query,{priority:entry.priority});
       if(prepare)return compiled;
@@ -121,9 +96,7 @@ async function selectConfiguredOnce({config, root, tokenFile, signal, rows, pool
       if(candidates.some(candidate=>candidate.address===row.address))return true;
       const retry={};
       if(skipRetry(row,retry))return reject(row,retry.reason);
-      const matched=grouped?profiles.find(({profile})=>
-        (profile.selection.data?.stage===undefined || [profile.selection.data.stage].flat().includes(batchField(row,'data.stage'))) &&
-        (profile.selection.data?.tags||[]).every(tag=>(batchField(row,'data.tags')||[]).includes(tag))):entry;
+      const matched=grouped?grouped.match(row):entry;
       if(!matched)return true;
       const profile=matched.profile;
       if(grouped)row.input=matched.input;

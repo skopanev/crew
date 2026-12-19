@@ -1,4 +1,5 @@
 // Select configured work through the native Joppa filters.
+import {groupInputs} from './input-query.mjs';
 import {urgentTag, urgentScope, selectionQuery, normalizeUrgent, selectionPages, selectionUnits} from './urgent.mjs';
 import {api} from '../lane-launcher/joppa.mjs';
 import {urgentBatchSettings, urgentParents, busyUrgentGroups} from './urgent-batch.mjs';
@@ -95,6 +96,20 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
   config = normalizeUrgent(config);
   const flow = flowSettings(config);
   if (flow.inputs) {
+    const profiles = flow.inputs.map((input, index) => ({input: index, profile: {...config, ...input, inputs: undefined}}));
+    const grouped = config.urgent_tag && groupInputs(config, profiles);
+    if (grouped) {
+      // Rank all compatible inputs before spending the first free slot.
+      const admit = (row, _, read) => {
+        const match = grouped.match(row);
+        if (!match) return true;
+        row.input = match.input;
+        return skip(row, match.profile, read);
+      };
+      return nextConfiguredItem({...config, selection: grouped.selection, inputs: undefined}, tokenFile, signal, admit, stats,
+        {freeSlots, read: suppliedRead, discovery, repository, snapshot, partial,
+          prepare: query => prepare ? prepare(grouped.prepare(query)) : grouped.prepare(query)});
+    }
     let count = 0, filtered = 0, exhausted = true, incomplete = false;
     const queue = [], candidates = [];
     for (const [input, profile] of flow.inputs.entries()) {
