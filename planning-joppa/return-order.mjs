@@ -1,5 +1,5 @@
 // A return reason changes rank only. Each rank retains its complete eligibility clauses.
-import {batchField} from './flow-batch.mjs';
+import {batchField, batchMixesUrgent} from './flow-batch.mjs';
 import {nodePages} from '../lane-launcher/joppa-nodes.mjs';
 
 export async function* returnPages(read, query, config, repository, signal) {
@@ -16,6 +16,13 @@ export async function* returnPages(read, query, config, repository, signal) {
   // A tier assigns one rank to all its alternatives. Only the server breaks ties.
   if (!tiers.length || tiers.some(tier => tier.any_of || tier.all_of || tier.tiers))
     throw new Error('Return ordering needs plain selection tiers');
+  // Mixed batches inherit urgency from the direct parent. Rank these rows before paging.
+  if (urgent.length && batchMixesUrgent(config.batch)) {
+    for (const tier of ordinary) {
+      const parent = {data_any: {tags: [tag]}};
+      urgent.push({...tier, has_parent: tier.has_parent ? [...[tier.has_parent].flat(), parent] : parent});
+    }
+  }
   const rank = clauses => clauses.length === 1 ? clauses[0] : {any_of: clauses};
   const ordered = urgent.length ? [rank(urgent)] : [];
   if (ordinary.length) {

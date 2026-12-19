@@ -246,6 +246,9 @@ Use the actual stage values from the workspace tree.
 With `unit_field`, both size limits count units, such as branches. Without it, they count Tasks.
 Set `batch.mix_urgent: true` and `batch.wait_for_urgent: false` to combine ready urgent and ordinary branches.
 Ready urgent branches enter first. Unfinished urgent work does not hold this batch.
+With `return_filters`, mixed batches give Tasks with an urgent direct parent the same rank as Tasks with the urgent tag.
+Joppa applies the configured order within this rank before it returns the first candidate.
+Use `data.priority asc` followed by `age asc` to select the oldest Task at each priority.
 The configured minimum, age and idle rules still apply. Urgency does not bypass the minimum.
 An explicit manual flag can start a smaller ready batch and is consumed during claim preparation.
 For eight distinct branches, set `batch.size: 8`, `batch.min_size: 8`, and `batch.unit_field: "data.delivery.branch"`.
