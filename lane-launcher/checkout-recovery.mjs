@@ -51,7 +51,7 @@ function workerStopped(run) {
   return new Date(end).toISOString() === run.result.finishedAt && start > end && start <= Date.now();
 }
 
-function verifyOwner(run, dir) {
+function verifyOwner(run, dir, lock) {
   const checkout = checkoutPath(run), source = run.repository.path, owner = run.discardCheckout;
   const control = run.hostStartup?.control, saved = run.hostCheckout;
   const state = run.config.stateDir;
@@ -76,7 +76,9 @@ function verifyOwner(run, dir) {
   identity(path.join(checkout, '.git'), proof.git);
   if (saved.dev !== undefined || saved.ino !== undefined) identity(checkout, saved);
   owned(source, true);
-  need(!stat(path.join(dir, 'worker.lock')) && !stat(path.join(dir, 'deferred-cleanup.json')) &&
+  const workerLock = path.join(dir, 'worker.lock');
+  if (lock) identity(workerLock, lock);
+  need((lock || !stat(workerLock)) && !stat(path.join(dir, 'deferred-cleanup.json')) &&
     workerStopped(run) && hostWriterGone(run), 'worker, receipt or writer state prevents recovery');
   const git = gitFor(checkout);
   need(hash(git('remote', 'get-url', 'origin')) === proof.origin, 'checkout origin differs');
@@ -93,7 +95,7 @@ function verifyOwner(run, dir) {
 
 // A stopped clone with no index has no materialized worktree. Git status would report deletions.
 function checkInitialClone(run, checkout, git) {
-  const result = run.result, proof = run.hostCheckout, dot = path.join(checkout, '.git');
+  const result = run.result;
   const tasks = claimTasks(run), saved = result.tasks;
   need(result.status === 'failed' && result.released === true && result.infrastructureFailure === true &&
     !result.infrastructureHeld && !result.blocked && Number.isInteger(result.code) && result.code > 0 &&
@@ -102,6 +104,11 @@ function checkInitialClone(run, checkout, git) {
     Array.isArray(saved) && saved.length === 1 && saved[0].address === run.task && saved[0].revision === tasks[0].revision + 1 &&
     saved[0].status === (run.repairDelivery ? 'pending' : 'requeued'),
   'expected one confirmed infrastructure release');
+  verifyEmptyClone(run, checkout, git);
+}
+
+function verifyEmptyClone(run, checkout, git) {
+  const proof = run.hostCheckout, dot = path.join(checkout, '.git');
   need(isDeepStrictEqual(fs.readdirSync(checkout), ['.git']) && !stat(path.join(dot, 'index')) &&
     !stat(path.join(dot, 'lane-base')), 'expected only the original unpopulated clone');
   need(!((owned(checkout, true).mode | owned(dot, true).mode) & 0o022), 'shared clone directory');
@@ -119,6 +126,15 @@ function checkInitialClone(run, checkout, git) {
     git('rev-parse', '--verify', 'refs/remotes/origin/' + target + '^{commit}') === run.recoveryBase &&
     !git('for-each-ref', '--format=%(refname)', 'refs/stash', 'refs/replace'),
   'the initial branch or base changed');
+}
+
+// This check grants no cleanup or release permission.
+export function inspectInitialCheckout(run, dir, lock) {
+  const {checkout, git, repo, sourceBase, sourceConfig} = verifyOwner(run, dir, lock);
+  const base = run.recoveryBase;
+  need((sourceBase ?? repo('rev-parse', '--verify', base + '^{commit}')) === base, 'source base changed');
+  verifyEmptyClone(run, checkout, git);
+  return {checkout, sourceConfig};
 }
 
 async function inspect(file) {

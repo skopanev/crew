@@ -34,6 +34,7 @@ Each panel reads its project, filters, repositories and limits from its configur
 | `bun run cbm:connect --joppa OUTPUT` | Create the Joppa connector from the configured command environment. |
 | `bun run private:paths TICKET` | Validate configured private directories and print their checkout targets. |
 | `bun run ready:branch import\|check\|guard` | Import a configured source branch or check it inside the current lane environment. |
+| `bun run outcome:initial LAUNCH.json CONFIG.json FIELD --dry-run` | [Inspect a held timeout before the initial checkout](lane-launcher/INITIAL_TIMEOUT.md). |
 | `bun run outcome:recover /path/to/launch.json [--dry-run\|--apply]` | Inspect or retry the native outcome of one stopped, held lane. |
 | `bun run repair:admission LANDER.json TASK REVISION HEAD BASE REASON FIX BUNDLE --dry-run` | [Check one admission refusal](lane-launcher/ADMISSION_RETURN.md) against a prepared correction. |
 | `bun run repair:group LANDER.json RUN TASK [--dry-run\|--apply DIGEST]` | [Return one branch for compatibility review](lane-launcher/GROUP_RETURN.md) after a verified group refusal. |

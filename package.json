@@ -14,6 +14,7 @@
     "cbm:probe": "bun lane/bridge/cbm-probe.mjs",
     "private:paths": "bun lane-launcher/private-dirs.mjs",
     "ready:branch": "bun lane/bin/ready-branch.mjs",
+    "outcome:initial": "bun lane-launcher/initial-timeout.mjs",
     "outcome:recover": "bun lane-launcher/outcome-recovery.mjs",
     "lane:recover": "bun lane-launcher/interrupted-lane.mjs",
     "flow:recover": "bun planning-joppa/interrupted-recovery.mjs",
