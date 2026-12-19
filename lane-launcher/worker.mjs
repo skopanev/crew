@@ -14,6 +14,7 @@ import {publicationReader, repositoryGit} from './publication-guard.mjs';
 import {formatLaneLine} from './lane-log.mjs';
 import {notifyCompletion} from '../notify.mjs';
 import {branchOutcome} from './branch-outcome.mjs';
+import {pressureOutcome} from './pressure-outcome.mjs';
 import {failureDetails, recordTaskOutcome, releaseHeldClaim, startupFailure, postLandWarning, cleanupWorkerResources} from './worker-outcome.mjs';
 import {publishLandedResults} from './test-results-publish.mjs';
 import {prepareContext} from './context-config.mjs';
@@ -191,7 +192,11 @@ try {
   if (result.status !== 'exited') {
     artifacts = failureDetails(run, announce);
   }
-  if (run.releaseRequest) {
+  const pressureHeld = pressureOutcome(run, result, announce);
+  if (pressureHeld) {
+    // Keep the claim and checkout until an operator verifies the saved source.
+    save(stateFile, run);
+  } else if (run.releaseRequest) {
     result.released = run.releaseConfirmed === true;
     result.held = !result.released;
     result.blocked = false;
@@ -203,21 +208,23 @@ try {
   } else {
     ({result, artifacts} = await recordTaskOutcome({run, stateFile, result, artifacts, announce}));
   }
-  if (!run.parentReleaseUnconfirmed) await releaseHeldClaim({run, stateFile, result, announce, child});
+  if (!pressureHeld && !run.parentReleaseUnconfirmed) await releaseHeldClaim({run, stateFile, result, announce, child});
   // Record completion first: closing this pane can terminate this process immediately.
   run.result = {...result, finishedAt: new Date().toISOString()};
   process.exitCode = result.code || (result.status === 'exited' || branchOutcome(run, result) ? 0 : 2);
   save(stateFile, run);
   // Opt-in test evidence after the completed result is durable. It never changes that result.
-  removeEmptyDiscardCheckout(run, announce);
-  if (run.discardCheckout?.removed) save(stateFile, run);
-  if (!result.handoffPending) discardFailedCheckout(run, stateFile, announce, artifacts);
+  if (!pressureHeld) {
+    removeEmptyDiscardCheckout(run, announce);
+    if (run.discardCheckout?.removed) save(stateFile, run);
+    if (!result.handoffPending) discardFailedCheckout(run, stateFile, announce, artifacts);
+  }
   if (result.completed) {
     await publishLandedResults({run, stateFile, result, artifacts, announce});
     run.result.testResults = result.testResults;
     try { save(stateFile, run); } catch (error) { announce(`[lane] TEST_RESULTS summary not saved: ${error.message}`); }
   }
-  cleanupTerminalScratch(run, stateFile, announce);
+  if (!pressureHeld) cleanupTerminalScratch(run, stateFile, announce);
   try {
     if (await notifyCompletion(run, result, artifacts)) {
       announce('[lane] Notification sent to channel');

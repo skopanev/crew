@@ -6,6 +6,7 @@ import {execFileSync} from 'node:child_process';
 import {hostSettings, hostLayout, hostCommand} from './host-runtime.mjs';
 import {workflowDigest, workflowTreeDigest} from './workflow-config.mjs';
 import {captureHostSnapshots} from './host-snapshot.mjs';
+import {preparePressure} from './host-pressure.mjs';
 import {brokerWrapper} from './host-broker.mjs';
 
 const need = (ok, text) => { if (!ok) throw new Error('HOST_STARTUP: ' + text); };
@@ -75,6 +76,7 @@ export async function prepareHostWorkerStartup(run, {checkout, controlRoot, vari
   run.hostStartup = {control, scratch: {path: laneTmp, dev, ino}, ownerFile,
     ...(host.failedScratchCleanup?.length ? {failedScratchCleanup: [...host.failedScratchCleanup]} : {}),
     agents: binaries.map(([name]) => name), preparedAt: new Date().toISOString()};
+  const hold = preparePressure(run, control);
   const fd = fs.openSync(ownerFile, 'wx', 0o600);
   try {
     fs.writeFileSync(fd, JSON.stringify({schema: 1, executionId: run.executionId, engine: run.engine,
@@ -112,7 +114,7 @@ export async function prepareHostWorkerStartup(run, {checkout, controlRoot, vari
     if (binary) wrapperEnv.CREW_AGENT_BINS = binary;
     const descriptor = path.join(control, name + '.json');
     const broker = binary && host.brokers?.[name];
-    fs.writeFileSync(descriptor, JSON.stringify({name, binary: broker ? null : binary, allowedBinary: broker ? binary : null,
+    fs.writeFileSync(descriptor, JSON.stringify({name, ...(hold ? {holdProtocol: 1} : {}), binary: broker ? null : binary, allowedBinary: broker ? binary : null,
       env: wrapperEnv, prefix: [selectedBinary, ...args],
       verify: [verifyBinary, ...host.verifyCommand.slice(1).map(expand)], runs: layout.runs,
       workflowDirectory: path.dirname(workflow.file)}), {flag: 'wx', mode: 0o600});

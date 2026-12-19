@@ -1,0 +1,63 @@
+# Stop host attempts during pressure
+
+This protocol applies only to a native workflow with one claimed Task.
+Add the following line at the top level of the pinned workflow.
+
+```yaml
+# crew-host-hold: 1
+```
+
+The launcher records the claim in its private control directory.
+The host supervisor must already use the configured shared lock directory.
+The markers are `host-pressure` and `host-pressure.fd`.
+This protocol does not create, clear or change either marker.
+
+## Workflow integration
+
+1. Call `node "$TOOLING_ROOT/lane/bin/host-hold.mjs"` from the trusted workflow.
+   Keep the original run ID and directory from Medulla.
+   Accept only exit code zero with the single output line `CONTINUE`. Otherwise take the hold route.
+2. Keep the existing pre hooks. Check before starting a node and after each candidate command.
+   Check again before classifying a failure, synthesizing a review or publishing.
+3. Route `HOLD` to a terminal path that preserves the source and journal.
+   A pool must stop its body and check the hold before the next decision.
+   Never treat a skipped pool input as an approval.
+4. Keep each real failure as separate evidence. A hold cannot erase an earlier rejection.
+   Do not change attempt budgets or the host supervisor.
+
+Medulla runs a pre hook once per node or pool input.
+The host wrapper also checks every invocation, including retries.
+It binds the invocation UUID to the claim revision, native run, step, node, input key and attempt before starting the body.
+The unique step directory supplies the node name. An optional `CREW_WORKFLOW_NODE` must match.
+A stopped wrapper refuses the next body even if the operator has since cleared the marker.
+The scheduler can still record a refused wrapper invocation in its own attempt log.
+
+## Evidence and operator boundary
+
+The signal alone cannot prove a pressure stop.
+The worker checks the invocation, exact receipt path, digest, guard result, episode, journal and writer state.
+An episode includes the canonical marker path, file identity, timestamps and content digest.
+The supervisor must record `invocation_uuid` and `pressure_marker` when it detects the marker, before waiting for the stop.
+Use the UUID in the receipt filename. The marker must match the object from `marker()` in `host-pressure.mjs`.
+Capture failure must never delay or prevent a stop. Omit the proof if its identity is uncertain.
+The worker checks the same snapshot after the guard returns and again before recording the episode.
+A missing or changed marker, a legacy receipt or an ambiguous fallback keeps the claim without confirming the episode.
+For a pool, the worker also checks the input count, index, input key and attempt number against the journal and manifest.
+The current journal has no exact phase totals for a fallback. The worker cannot confirm such a stop.
+The worker records a confirmed stop once under `pressure-holds/<execution-id>/<episode>.json`.
+A conflicting record keeps the original evidence. An identical record permits replay.
+Neither outcome releases a claim, resets a counter or grants a retry.
+
+## Preview a saved patch
+
+`previewPressureImport` in `pressure-import.mjs` is a dry-run library for one previously released infrastructure hold.
+Pass the original launch path, current Task, verified contexts, repository, configuration and reviewed pins.
+The caller must check dependencies, the current target, repair evidence and competing launches before and after the preview.
+The pins name the Task, revision, launch digest, patch digest, base, target and expected merged tree.
+A repair also needs the repair head and bundle digest.
+
+The library builds one temporary `ticket.overtimeRecovery` on a copy of the archived claim.
+It validates the manifest with `savedRecoveryInput` and reconstructs the merge in a disposable Git index and object store.
+The result is always `HOLD`. A mismatch stops the preview.
+The library never writes an input for the dispatcher or changes an existing outcome.
+A separate operator decision and a fresh claim are required before any live import.
