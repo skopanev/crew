@@ -51,7 +51,7 @@ function workerStopped(run) {
   return new Date(end).toISOString() === run.result.finishedAt && start > end && start <= Date.now();
 }
 
-function verifyOwner(run, dir, lock) {
+function verifyOwner(run, dir, lock, timeout = false) {
   const checkout = checkoutPath(run), source = run.repository.path, owner = run.discardCheckout;
   const control = run.hostStartup?.control, saved = run.hostCheckout;
   const state = run.config.stateDir;
@@ -82,9 +82,10 @@ function verifyOwner(run, dir, lock) {
     workerStopped(run) && hostWriterGone(run), 'worker, receipt or writer state prevents recovery');
   const git = gitFor(checkout);
   need(hash(git('remote', 'get-url', 'origin')) === proof.origin, 'checkout origin differs');
-  if (run.result.status === 'failed' && stat(path.join(source, '.git/config.worktree')) &&
+  const allowAbsent = timeout || Boolean(run.initialTimeout?.digest);
+  if (run.result.status === 'failed' && (allowAbsent || stat(path.join(source, '.git/config.worktree'))) &&
       git('rev-parse', '--verify', 'HEAD^{commit}') === proof.head) {
-    const {origin, sourceBase, fingerprint} = readInitialSource(source, proof.head, gitEnvironment());
+    const {origin, sourceBase, fingerprint} = readInitialSource(source, proof.head, gitEnvironment(), allowAbsent);
     need(hash(origin) === proof.origin, 'source origin differs');
     return {checkout, git, sourceBase, sourceConfig: fingerprint};
   }
@@ -130,7 +131,7 @@ function verifyEmptyClone(run, checkout, git) {
 
 // This check grants no cleanup or release permission.
 export function inspectInitialCheckout(run, dir, lock) {
-  const {checkout, git, repo, sourceBase, sourceConfig} = verifyOwner(run, dir, lock);
+  const {checkout, git, repo, sourceBase, sourceConfig} = verifyOwner(run, dir, lock, true);
   const base = run.recoveryBase;
   need((sourceBase ?? repo('rev-parse', '--verify', base + '^{commit}')) === base, 'source base changed');
   verifyEmptyClone(run, checkout, git);

@@ -57,13 +57,14 @@ export function laneGit(checkout, options = {}) {
 }
 
 // Only the host source can use an empty per-worktree config. Never return a command runner for it.
-export function readInitialSource(source, base, env) {
+export function readInitialSource(source, base, env, allowAbsent = false) {
   require(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(base), 'invalid source base');
   const dot = path.join(source, '.git'), file = path.join(dot, 'config'), local = path.join(dot, 'config.worktree');
   const snapshot = () => {
     const ids = [source, dot, file, local].map((item, index) => {
-      const s = fs.lstatSync(item);
-      require(fs.realpathSync(item) === item && s.uid === process.getuid() && !(s.mode & 0o022) &&
+      const s = fs.lstatSync(item, {throwIfNoEntry: false});
+      if (item === local && allowAbsent && !s) return null;
+      require(s && fs.realpathSync(item) === item && s.uid === process.getuid() && !(s.mode & 0o022) &&
         (index < 2 ? s.isDirectory() : s.isFile() && s.nlink === 1) && (item !== local || s.size === 0),
       'expected an owned source with a plain empty config.worktree');
       return [s.dev, s.ino, index < 2 ? null : s.ctimeMs, s.mode];
@@ -71,9 +72,11 @@ export function readInitialSource(source, base, env) {
     return createHash('sha256').update(JSON.stringify(ids)).update(fs.readFileSync(file)).digest('hex');
   };
   const fingerprint = snapshot();
-  const enabled = command('git', ['config', '--file', file, '--no-includes', '--type=bool',
+  const keys = command('git', ['config', '--file', file, '--no-includes', '--list', '--name-only']);
+  const enabled = allowAbsent && !exists(local) && !/^extensions\.worktreeconfig$/im.test(keys) ? null :
+    command('git', ['config', '--file', file, '--no-includes', '--type=bool',
     '--get-all', 'extensions.worktreeConfig']);
-  require(enabled === 'true', 'the source needs one enabled worktreeConfig setting');
+  require(enabled === null || enabled === 'true', 'the source needs one enabled worktreeConfig setting');
   const git = checkedGit(source, {env}, true);
   require(snapshot() === fingerprint, 'source configuration changed before inspection');
   const origin = git('remote', 'get-url', 'origin');
