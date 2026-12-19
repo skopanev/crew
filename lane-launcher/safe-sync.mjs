@@ -1,4 +1,4 @@
-// Refresh canonical sources and shared CBM before container startup.
+// Refresh the sources and shared CBM for one lane.
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
@@ -24,7 +24,31 @@ async function tool(call, name, args) {
   return value;
 }
 
-async function sync(repo, call, config, optional, mode) {
+// Each list names the complete inputs for one run. A dependency's own build does not run here.
+export function syncInputs(repositories, selected) {
+  const refs = new Set();
+  if (!repositories.some(repo => Object.hasOwn(repo, 'syncDependencies') || Object.hasOwn(repo, 'syncRefs')))
+    return {repositories, refs};
+  const known = new Map(repositories.map(repo => [repo.id, repo]));
+  if (known.size !== repositories.length) throw new Error('Duplicate repository ID in sync inputs');
+  for (const repo of repositories) {
+    const {id, syncDependencies, syncRefs = []} = repo;
+    if (typeof id !== 'string' || !id.trim() || !Array.isArray(syncDependencies) || !Array.isArray(syncRefs))
+      throw new Error('Set syncDependencies on each repository and use lists of repository IDs');
+    const inputs = [id, ...syncDependencies, ...syncRefs];
+    if (new Set(inputs).size !== inputs.length || inputs.some(key => !known.has(key)))
+      throw new Error('Unknown, duplicate or self dependency for ' + id);
+  }
+  if (selected === null) return {repositories, refs};
+  const target = known.get(selected?.id);
+  if (!target || target.path !== selected.path || target.targetBranch !== selected.targetBranch)
+    throw new Error('The selected source does not match the repository configuration');
+  for (const id of target.syncRefs ?? []) refs.add(id);
+  const required = new Set([target.id, ...target.syncDependencies, ...refs]);
+  return {repositories: repositories.filter(repo => required.has(repo.id)), refs};
+}
+
+async function sync(repo, call, config, optional, mode, refOnly) {
   const start = performance.now(), name = path.basename(repo), filename = path.join(repo, '.git/sync.lock');
   console.log('[sync] waiting for ' + name);
   fs.closeSync(fs.openSync(filename, 'a', 0o600));
@@ -33,6 +57,14 @@ async function sync(repo, call, config, optional, mode) {
     if (typeof target !== 'string' || !target || target.startsWith('-') || target === 'HEAD')
       throw new Error(repo + ': configuration must set targetBranch');
     await git(repo, 'check-ref-format', 'refs/heads/' + target);
+    if (refOnly) {
+      // The consumer reads committed objects only. Never check out a ref-only dependency.
+      await git(repo, 'fetch', '--no-recurse-submodules', '--no-tags', '--no-write-fetch-head', 'origin',
+        `refs/heads/${target}:refs/remotes/origin/${target}`);
+      const sha = await git(repo, 'rev-parse', '--verify', `refs/remotes/origin/${target}^{commit}`);
+      console.log(`[sync] ${name} ${target} ${sha.slice(0, 12)} remote ref only`);
+      return true;
+    }
     if (await git(repo, 'status', '--porcelain')) throw new Error(repo + ' has local changes; startup refused');
     await git(repo, 'fetch', 'origin', `refs/heads/${target}:refs/remotes/origin/${target}`);
     await git(repo, 'merge-base', '--is-ancestor', 'HEAD', 'origin/' + target);
@@ -73,11 +105,13 @@ async function sync(repo, call, config, optional, mode) {
   }, {timeoutMs: null});
 }
 
-export async function main(source, connector, image = null) {
+export async function main(source, connector, image = null, selected = null) {
   const mode = process.env.LANE_CBM_MODE ?? 'refresh';
   if (!['refresh', 'read-only'].includes(mode)) throw new Error('LANE_CBM_MODE must be refresh or read-only');
   const root = fs.realpathSync(source), configured = JSON.parse(process.env.LANE_REPOSITORIES_JSON || '[]');
-  const settings = new Map(configured.map(item => [fs.realpathSync(item.path), item]));
+  const {repositories, refs} = syncInputs(configured, selected);
+  const settings = new Map(repositories.map(item => [fs.realpathSync(item.path), item]));
+  if (refs.size && settings.size !== repositories.length) throw new Error('Duplicate canonical source directory');
   if (!settings.size) throw new Error('LANE_REPOSITORIES_JSON names no configured repositories');
   if ([...settings.keys()].some(repo => !within(root, repo) || !fs.statSync(path.join(repo, '.git'), {throwIfNoEntry: false})?.isDirectory()))
     throw new Error('Configured repositories must be Git directories inside sourceRoot');
@@ -110,7 +144,7 @@ export async function main(source, connector, image = null) {
         const index = cursor++;
         if (index >= entries.length) return;
         const [repo, config] = entries[index];
-        try { if (!await sync(repo, call, config, optional, mode)) skipped = true; }
+        try { if (!await sync(repo, call, config, optional, mode, refs.has(config.id))) skipped = true; }
         catch (error) { failures.push({repo, error}); }
       }
     }));
@@ -126,6 +160,7 @@ export async function main(source, connector, image = null) {
 if (import.meta.main) {
   try {
     if (![2, 3].includes(process.argv.length - 2)) throw new Error('Use sources:sync SOURCE_ROOT CONNECTOR [IMAGE]');
-    process.exitCode = await main(...process.argv.slice(2)) ? 76 : 0;
+    const selected = process.env.LANE_REPOSITORY_JSON ? JSON.parse(process.env.LANE_REPOSITORY_JSON) : null;
+    process.exitCode = await main(process.argv[2], process.argv[3], process.argv[4], selected) ? 76 : 0;
   } catch (error) { console.error('[sync] ' + error.message); process.exitCode = error.timedOut || error.name === 'TimeoutError' ? 75 : 2; }
 }

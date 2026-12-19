@@ -1,3 +1,4 @@
+import {syncInputs} from './safe-sync.mjs';
 import {urgentTag} from '../planning-joppa/urgent.mjs';
 import {sourceGapTags} from './source-gap.mjs';
 import {overtimePolicy} from './overtime-policy.mjs';
@@ -94,6 +95,7 @@ export function validateJoppa(config) {
     if (repo.testReport != null) validateTestReport(repo.testReport);
     ids.add(repo.id); paths.add(folder);
   }
+  syncInputs(config.repositories, null);
   require(['branch', 'target'].includes(config.delivery), 'delivery must be branch or target');
   if (joppa.readerTokenFile !== undefined) {
     const reader=joppa.readerTokenFile;

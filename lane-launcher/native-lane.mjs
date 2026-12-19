@@ -9,14 +9,15 @@ import {connect} from '../lane/bridge/cbm-connect.mjs';
 import {checkSecretRoots} from './native-secret-files.mjs';
 
 const need = (ok, text) => { if (!ok) throw new Error('HOST_STARTUP: ' + text); };
-async function sourcePreflight(config, connector) {
+async function sourcePreflight({config, repository}, connector) {
+  need(repository, 'missing selected source');
   const settings = {LANE_REPOSITORIES_JSON: JSON.stringify(config.repositories),
     LANE_CBM_REQUIRED: String(config.cbmRequired ?? true), LANE_CBM_MODE: config.cbmMode ?? 'refresh'};
   if (config.sshDir) settings.GIT_SSH_COMMAND = 'ssh -F /dev/null -i ' + quote(path.join(config.sshDir, 'id_ed25519')) +
     ' -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=' + quote(path.join(config.sshDir, 'known_hosts'));
   const previous = Object.fromEntries(Object.keys(settings).map(key => [key, process.env[key]]));
   Object.assign(process.env, settings);
-  try { return await syncSources(config.sourceRoot, connector, null); }
+  try { return await syncSources(config.sourceRoot, connector, null, repository); }
   finally {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
@@ -43,7 +44,7 @@ export async function prepareNativeLane(run, directory, {claimFile, reuseHead, o
     need(path.isAbsolute(connector) && fs.statSync(connector).isFile(), 'native CBM connector must be an absolute file');
     connector = fs.realpathSync(connector);
   } else need(config.cbmRequired === false, 'configure a scoped native CBM connector before host startup');
-  const unavailable = await sourcePreflight(config, connector);
+  const unavailable = await sourcePreflight(run, connector);
   signal?.throwIfAborted();
   const checkoutProof = await prepareHostCheckout(run, directory, {reuseHead, ownedCheckout});
   const repository = run.repository;

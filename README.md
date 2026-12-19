@@ -172,9 +172,21 @@ The default runtime user is `501:501`. Browser downloads remain part of the proj
 Each lane uses the broker's on-demand private Docker engine for integration tests.
 Its Docker storage is removed with the lane container. No host Docker socket is mounted.
 Host Medulla, Docker, curl, jq, Git credentials, and the shared CBM connector
-must be available. Startup runs `bun run sources:sync`: each configured
-canonical repository is locked, fetched, fast-forwarded to its
-configured branch, and reindexed through the shared CBM connector. Up to four
+must be available. Startup runs `bun run sources:sync`. Crew locks each required working copy, fetches its target,
+and advances the checkout to its
+configured branch by fast-forward. Crew then checks or updates the shared CBM index. Up to four
 repositories refresh Git in parallel. Their CBM calls use one shared MCP session. Each repository
 lock is held until CBM reports ready for that canonical root.
 Dirty or diverged sources stop startup. Dry runs do not refresh sources or CBM.
+
+By default, startup checks all configured repositories. To limit the checks, set
+`syncDependencies` on every entry in `repositories`. List the IDs of all other
+working copies that the selected repository needs. Use `[]` for no other working copies.
+For example, set `"syncDependencies": ["library"]` on a client that builds a shared library.
+Crew always checks the selected repository. It does not expand the lists recursively.
+
+Use `syncRefs` only for consumers that read committed Git objects directly.
+Crew fetches each listed target under its lock. It does not read or update the working copy
+or refresh its CBM index. Do not list the same ID twice or include the selected ID.
+Both host and container startup use these lists. A standalone sync without a selected
+repository checks all working copies.
