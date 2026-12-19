@@ -75,14 +75,21 @@ export function pressureOutcome(run, result, announce) {
     const folder = evidenceFolder(run);
     const artifacts = path.join(folder, 'artifacts');
     const origin = path.join(artifacts, 'origin.json');
-    const stops = pressureEvidence(root);
-    const log = path.join(folder, 'journal.jsonl');
-    const routed = exists(log) && fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean)
-      .some(line => JSON.parse(line).signal === 'HOLD');
-    if (!routed && !stopped(root) && !stops.length && !(exists(origin) && json(origin).signal === 'HOLD')) return false;
+    let stops, uncertain;
+    try {
+      stops = pressureEvidence(root);
+      const log = path.join(folder, 'journal.jsonl');
+      const routed = exists(log) && fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean)
+        .some(line => JSON.parse(line).signal === 'HOLD');
+      if (!routed && !stopped(root) && !stops.length && !(exists(origin) && json(origin).signal === 'HOLD')) return false;
+    } catch (error) {
+      // The writer check succeeded. Preserve the source even if the episode cannot be proven.
+      uncertain = error;
+    }
     need(run.executionId === executionId(run.task) && directory(artifacts), 'unexpected task or artifacts');
     const snapshot = preserve(run, artifacts);
     info = {snapshot};
+    if (uncertain) throw uncertain;
     need(result.code !== 0 && !result.signal && !run.releaseConfirmed && !run.completionRequest &&
       stops.length && !['landing.txt', 'tester-offer.json'].some(file => exists(path.join(artifacts, file))),
     'unconfirmed stop or possible publication');
