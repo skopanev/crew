@@ -59,8 +59,9 @@ function correction(repo, prior, task, base, fix, bundle, expectedTree, first, r
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'last-member-'));
   const env = {PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
     GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0'};
-  const git = (...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args],
-    {cwd: tmp, env, timeout: 60000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}).trim();
+  const output = (...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args],
+    {cwd: tmp, env, timeout: 60000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']});
+  const git = (...args) => args.includes('-z') ? output(...args) : output(...args).trim();
   try {
     const objects = git('-C', repo.path, 'rev-parse', '--path-format=absolute', '--git-path', 'objects');
     need(!objects.includes(path.delimiter) && fs.realpathSync(objects) === objects &&

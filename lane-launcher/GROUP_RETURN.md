@@ -54,9 +54,7 @@ Read back the Task and its new contract. Keep the exclusion until separate check
 ## Replace a rejected correction once
 
 Keep the persistent exclusion. Keep the rejected reservation, bundle, report and launch in place.
-Use the first exhausted code rejection of the last member. Obtain independent checks of the new fix first.
-
-1. Run the preview with the rejected launch and report hash. Use the same target commit.
+1. Preview the first exhausted code rejection. Use the rejected launch, report hash and unchanged target.
 2. Check the new bundle hash, direct child commit, fix tree and merged tree against the independent results.
 3. After separate approval, run the pinned command with `--apply DIGEST` in place of `--dry-run`.
 4. Read back the contract. Preserve the old reservation and bundle in private storage before you stage the new pair.
@@ -67,9 +65,8 @@ bun run repair:last LANDER LAUNCH TASK REVISION PRIOR_DIGEST BASE FIX BUNDLE MER
   --after-reject REPORT_SHA256 BUNDLE_SHA256 FIX_TREE --dry-run
 ```
 
-The receipt retains the old reservation, report and bundle. The command keeps the six archived deliveries.
-It removes the exhausted tag and clears only the configured repair count. It preserves the infrastructure count.
-Use the original manifest base. The claim and import require the replacement. A second code rejection stops this route.
+The receipt retains the rejection evidence. The command removes the exhausted tag and clears only the repair count.
+Keep the original manifest base. A second code rejection stops this route.
 
 Only for a verified conflict, append `--conflict-parent FIRST` before the mode. Pin the reviewed first parent.
 The fix must merge that direct child with the unchanged target in that order. Both merge orders must conflict.
