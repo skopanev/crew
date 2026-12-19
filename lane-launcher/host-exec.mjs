@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {decision, once, stop} from './host-pressure.mjs';
+import {beginAttempt, observeGuard} from './pressure-invocation.mjs';
 import {spawn} from 'node:child_process';
 import {randomUUID, createHash} from 'node:crypto';
 
@@ -60,20 +62,35 @@ export async function executeHost(file, args) {
     if (config.name === 'agy') need(process.env.HOME === config.env.AGY_PROFILE_HOME,
       'broker profile must belong to this run');
   }
-  fs.writeFileSync(intent, JSON.stringify({schema: 1, state: 'running', receipt}), {flag: 'wx', mode: 0o600});
-  const result = await child([...expand(config.prefix), ...body], env);
-  const verifyEnv = Object.fromEntries(['HOME', 'PATH', 'LANG', 'LC_ALL', 'TZ']
-    .filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
-  Object.assign(verifyEnv, config.env, {WORKFLOW_ROOT: env.WORKFLOW_ROOT,
-    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0'});
-  const checked = await child(config.verify, verifyEnv);
-  const finished = {schema: 1, state: 'finished', receipt,
-    sha256: createHash('sha256').update(fs.readFileSync(receipt)).digest('hex'),
-    verified: checked.code === 0 && !checked.signal, code: result.code, signal: result.signal};
-  fs.writeFileSync(intent + '.tmp', JSON.stringify(finished), {flag: 'wx', mode: 0o600});
-  fs.renameSync(intent + '.tmp', intent);
-  need(checked.code === 0 && !checked.signal, 'checkout verification failed after candidate execution');
-  return result;
+  const guarded = config.holdProtocol === 1;
+  const binding = guarded && beginAttempt(root, config.name, id, process.env);
+  if (guarded && (!binding || decision(root, process.env) !== 'CONTINUE')) return {code: 10, signal: null};
+  const link = binding ? {binding} : {};
+  const initial = {schema: 1, state: 'running', receipt, ...link};
+  if (guarded) once(intent, initial);
+  else fs.writeFileSync(intent, JSON.stringify(initial), {flag: 'wx', mode: 0o600});
+  try {
+    return await runBody();
+  } catch (error) {
+    if (guarded) stop(root);
+    throw error;
+  }
+  async function runBody() {
+    const result = await child([...expand(config.prefix), ...body], env);
+    const pressure = guarded && observeGuard(root, binding, result);
+    const verifyEnv = Object.fromEntries(['HOME', 'PATH', 'LANG', 'LC_ALL', 'TZ']
+      .filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
+    Object.assign(verifyEnv, config.env, {WORKFLOW_ROOT: env.WORKFLOW_ROOT,
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0'});
+    const checked = await child(config.verify, verifyEnv);
+    const finished = {schema: 1, state: 'finished', receipt, ...link, ...(pressure ? {pressure} : {}),
+      sha256: createHash('sha256').update(fs.readFileSync(receipt)).digest('hex'),
+      verified: checked.code === 0 && !checked.signal, code: result.code, signal: result.signal};
+    fs.writeFileSync(intent + '.tmp', JSON.stringify(finished), {flag: 'wx', mode: 0o600});
+    fs.renameSync(intent + '.tmp', intent);
+    need(checked.code === 0 && !checked.signal, 'checkout verification failed after candidate execution');
+    return result;
+  }
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
