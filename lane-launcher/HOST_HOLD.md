@@ -37,7 +37,13 @@ The scheduler can still record a refused wrapper invocation in its own attempt l
 The signal alone cannot prove a pressure stop.
 The worker checks the invocation, exact receipt path, digest, guard result, episode, journal and writer state.
 An episode includes the canonical marker path, file identity, timestamps and content digest.
-If the marker disappears before verification, the worker keeps the claim for inspection.
+The supervisor must record `invocation_uuid` and `pressure_marker` when it detects the marker, before waiting for the stop.
+Use the UUID in the receipt filename. The marker must match the object from `marker()` in `host-pressure.mjs`.
+Capture failure must never delay or prevent a stop. Omit the proof if its identity is uncertain.
+The worker checks the same snapshot after the guard returns and again before recording the episode.
+A missing or changed marker, a legacy receipt or an ambiguous fallback keeps the claim without confirming the episode.
+For a pool, the worker also checks the input count, index, input key and attempt number against the journal and manifest.
+The current journal has no exact phase totals for a fallback. The worker cannot confirm such a stop.
 The worker records a confirmed stop once under `pressure-holds/<execution-id>/<episode>.json`.
 A conflicting record keeps the original evidence. An identical record permits replay.
 Neither outcome releases a claim, resets a counter or grants a retry.

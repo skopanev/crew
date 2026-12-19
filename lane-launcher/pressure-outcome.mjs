@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
-import {directory, exists, json, need, once, policy, policyFor, stopped} from './host-pressure.mjs';
+import {directory, exists, json, marker, need, once, policy, policyFor, stopped} from './host-pressure.mjs';
 import {pressureEvidence} from './pressure-invocation.mjs';
 import {hostWriterGone} from './host-cleanup.mjs';
 import {saveRecovery} from './failed-checkout.mjs';
@@ -23,6 +23,14 @@ function preserve(run, artifacts) {
     !owner.removed && directory(path.join(checkout, '.git')), 'unconfirmed checkout owner');
   return saveRecovery(run, checkout, artifacts, {details: true});
 }
+function checkAttempt(binding, row) {
+  const match = /^([0-9]{3,})(?:\.i([1-9][0-9]*))?\.([pf])([1-9][0-9]*)$/.exec(binding.attempt);
+  need(match && Number(match[1]) === binding.step && (match[2] || null) ===
+    (binding.seat ? String(binding.seat.index) : null), 'attempt step or input changed');
+  // The journal counts both phases together. A fallback without exact phase totals is ambiguous.
+  need(row.fallback === false && match[3] === 'p' && Number.isSafeInteger(row.attempts) &&
+    Number(match[4]) <= row.attempts, 'attempt outside recorded primary phase');
+}
 function receipt(run, folder, stops, snapshot) {
   const root = run.hostStartup.control, key = stops[0].source.episode;
   const journal = fs.readFileSync(path.join(folder, 'journal.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
@@ -33,8 +41,13 @@ function receipt(run, folder, stops, snapshot) {
     if (binding.seat) {
       const file = path.join(folder, 'steps', String(binding.step).padStart(3, '0') + '-' + binding.node, 'manifest.jsonl');
       const rows = fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse);
-      need(rows.filter(r => r.index === binding.seat.index && r.key === binding.seat.key).length === 1,
-        'pool seat changed');
+      const seat = rows.filter(r => r.index === binding.seat.index);
+      need(row[0].inputs_total === binding.seat.count && seat.length === 1 && seat[0].key === binding.seat.key,
+        'pool seat or input count changed');
+      checkAttempt(binding, seat[0]);
+    } else {
+      need(row[0].inputs_total === undefined, 'pool binding is missing');
+      checkAttempt(binding, row[0]);
     }
   }
   need(journal.some(row => row.signal === 'HOLD') && !journal.some(row =>
@@ -46,8 +59,10 @@ function receipt(run, folder, stops, snapshot) {
   const task = path.join(directory(holds), executionId(run.task));
   if (!exists(task)) fs.mkdirSync(task, {mode: 0o700, recursive: true});
   const file = path.join(directory(task), key + '.json');
-  once(file, {schema: 1, claim: policyFor(run), episode: key, stops, snapshot,
-    contexts: overtimeContexts(run.claim.contexts), repository: run.repository.id});
+  const record = {schema: 1, claim: policyFor(run), episode: key, stops, snapshot,
+    contexts: overtimeContexts(run.claim.contexts), repository: run.repository.id};
+  need(equal(marker(record.claim.lock), stops[0].source), 'episode ended or changed before recording');
+  once(file, record);
   return file;
 }
 export function pressureOutcome(run, result, announce) {

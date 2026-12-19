@@ -24,6 +24,18 @@ const sync = file => {
   const fd = fs.openSync(file, 'r');
   try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 };
+// UUID paths have one writer. Publish the whole record with a single link.
+export function publishInvocation(file, record, replace = false) {
+  const root = directory(path.dirname(file));
+  const pending = path.join(root, '.writing-' + randomUUID());
+  need(replace === exists(file), 'invocation state changed');
+  fs.writeFileSync(pending, JSON.stringify(record) + '\n', {flag: 'wx', mode: 0o600});
+  try {
+    sync(pending);
+    fs.renameSync(pending, file);
+    sync(root);
+  } finally { if (exists(pending)) fs.unlinkSync(pending); }
+}
 export function once(file, record) {
   const root = directory(path.dirname(file));
   const temp = path.join(root, '.pending-' + randomUUID());

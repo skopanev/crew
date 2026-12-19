@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {decision, once, stop} from './host-pressure.mjs';
+import {decision, publishInvocation, stop} from './host-pressure.mjs';
 import {beginAttempt, observeGuard} from './pressure-invocation.mjs';
 import {spawn} from 'node:child_process';
 import {randomUUID, createHash} from 'node:crypto';
@@ -67,7 +67,7 @@ export async function executeHost(file, args) {
   if (guarded && (!binding || decision(root, process.env) !== 'CONTINUE')) return {code: 10, signal: null};
   const link = binding ? {binding} : {};
   const initial = {schema: 1, state: 'running', receipt, ...link};
-  if (guarded) once(intent, initial);
+  if (guarded) publishInvocation(intent, initial);
   else fs.writeFileSync(intent, JSON.stringify(initial), {flag: 'wx', mode: 0o600});
   try {
     return await runBody();
@@ -86,8 +86,11 @@ export async function executeHost(file, args) {
     const finished = {schema: 1, state: 'finished', receipt, ...link, ...(pressure ? {pressure} : {}),
       sha256: createHash('sha256').update(fs.readFileSync(receipt)).digest('hex'),
       verified: checked.code === 0 && !checked.signal, code: result.code, signal: result.signal};
-    fs.writeFileSync(intent + '.tmp', JSON.stringify(finished), {flag: 'wx', mode: 0o600});
-    fs.renameSync(intent + '.tmp', intent);
+    if (guarded) publishInvocation(intent, finished, true);
+    else {
+      fs.writeFileSync(intent + '.tmp', JSON.stringify(finished), {flag: 'wx', mode: 0o600});
+      fs.renameSync(intent + '.tmp', intent);
+    }
     need(checked.code === 0 && !checked.signal, 'checkout verification failed after candidate execution');
     return result;
   }

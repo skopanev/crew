@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
-import {attempt, bytes, decision, json, marker, need, once, policy, sha, stop} from './host-pressure.mjs';
+import {attempt, bytes, decision, json, marker, need, publishInvocation, policy, sha, stop} from './host-pressure.mjs';
 
 const names = root => fs.readdirSync(root).filter(n => n.startsWith('invocation-') && n.endsWith('.json')).sort();
 const receiptName = (root, a) => path.join(root, a.name + '-guard-' + a.uuid + '.json');
@@ -18,7 +18,7 @@ export function beginAttempt(root, name, id, env) {
     if (decision(root, env) !== 'CONTINUE') return null;
     const binding = attempt(root, env, name, id);
     need(!pressureEvidence(root, binding).length, 'previous attempt stopped');
-    once(path.join(root, 'attempt-' + id + '.json'), binding);
+    publishInvocation(path.join(root, 'attempt-' + id + '.json'), binding);
     return binding;
   } catch { stop(root); return null; }
 }
@@ -30,7 +30,9 @@ export function observeGuard(root, binding, result) {
     if (!String(guard.reason).startsWith('HOST_PRESSURE:')) return null;
     stop(root);
     const source = marker(binding.lock);
-    need(source && guard.reason === 'HOST_PRESSURE:' + source.name && result.code === 10 && !result.signal,
+    // The guard must sample the marker when it decides to stop, before waiting for the tree.
+    need(source && guard.invocation_uuid === binding.uuid && equal(guard.pressure_marker, source) &&
+      guard.reason === 'HOST_PRESSURE:' + source.name && result.code === 10 && !result.signal,
       'unbound pressure stop');
     return {source, seen: Date.now(), digest: sha(raw)};
   } catch { stop(root); return {uncertain: true}; }
@@ -61,7 +63,9 @@ export function pressureEvidence(root, current = null) {
       guard.fail_closed !== true, 'writers unconfirmed');
     if (!row.pressure && !String(guard.reason).startsWith('HOST_PRESSURE:')) continue;
     const source = row.pressure?.source, time = Date.parse(guard.observed_at);
-    need(row.pressure?.digest === row.sha256 && source && ['host-pressure', 'host-pressure.fd'].includes(source.name) &&
+    need(row.pressure?.digest === row.sha256 && source && guard.invocation_uuid === a.uuid &&
+      equal(guard.pressure_marker, source) &&
+      ['host-pressure', 'host-pressure.fd'].includes(source.name) &&
       source.source === path.join(identity.lock, source.name) &&
       source.episode === sha(JSON.stringify([source.source, source.id, source.hash])) &&
       guard.schema === 1 && guard.mode === 'prefix' && guard.root?.uid === process.getuid() &&
