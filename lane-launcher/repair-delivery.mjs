@@ -219,6 +219,5 @@ export function checkRepairAttempt(config, node) {
 
 export function failedRepairChanges(config, node) {
   const policy = repairSettings(config), delivery = data(node).delivery, count = repairAttempts(config, node) + 1;
-  return {[policy.attemptField]: {branch: delivery.branch, head: delivery.head, count},
-    ...(count >= policy.maxAttempts ? {tags: [...new Set([...(data(node).tags || []), policy.exhaustedTag])]} : {})};
+  return {[policy.attemptField]: {branch: delivery.branch, head: delivery.head, count}};
 }

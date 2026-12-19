@@ -8,7 +8,7 @@ import {api, batchRequest, contractDigest, mutateTasks} from './joppa-common.mjs
 import {closeJoppaClients} from './joppa-api.mjs';
 import {CONTRACT_FIELDS} from './joppa-detail.mjs';
 import {heldBy, released} from './claim-guard.mjs';
-import {infrastructureSave} from './failure-exit.mjs';
+import {infrastructureSave, infrastructureStop} from './failure-exit.mjs';
 import {repairCandidate, repairEvidence} from './repair-delivery.mjs';
 import {recordGroupRelease} from './group-repair.mjs';
 import {taskQuery} from './task-filter.mjs';
@@ -57,7 +57,7 @@ export function checkRelease(task, confirmed, command) {
 function proposal(run, proof, task, field, configFile, configBytes) {
   const command = infrastructureSave(task, 'OVER_TIME',
     'The host timed out during initial checkout. Keep the dispatcher exclusion and the checkout.', run.config.infrastructureHoldTag);
-  need(!command.data.tags && command.data.assignee === null, 'A threshold hold needs separate review');
+  need(!infrastructureStop(task, 'OVER_TIME', command.data.infra_failures) && command.data.assignee === null, 'A threshold hold needs separate review');
   const plan = {run: run.claim.runId, workspace: run.workspace, task: task.address, revision: task.current_revision,
     contract: contractDigest(task), taskData: digest(task.document.data), group: run.repairDelivery?.group.digest ?? null,
     proof, exclusion: field, configFile, configHash: hash(configBytes), command};

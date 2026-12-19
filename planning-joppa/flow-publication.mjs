@@ -1,3 +1,4 @@
+import {guardParents, landerStops, changedStop} from './ac-stop.mjs';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {read, require, write} from './common.mjs';
@@ -124,21 +125,53 @@ export async function operations(config, assignment, claim, value, api = null) {
 }
 
 export async function publish(api, config, target) {
+  return publishBatch(api, config, target, null);
+}
+
+async function publishBatch(api, config, target, rejected) {
   const assignment = context.readAssignment(target, config), claim = read(path.join(target, 'claim.json'));
-  if (await context.verify(api, config, assignment, claim)) {
+  const guards = new Map(), items = members(assignment);
+  let excluded = false;
+  if (await context.verify(api, config, assignment, claim, () => {
+    excluded = true;
+    write(path.join(target, 'parent-hold.json'), {run: claims.runId(target), tasks: items.map(item => item.address)});
+  }, guards)) {
     context.writeAssignment(target, config, assignment); context.writeSnapshot(target, config, assignment);
   }
-  const output = context.landerExchange(config) ? context.readLanderExchange(target, config).output : read(path.join(target, config.publication.file));
+  let output = context.landerExchange(config) ? context.readLanderExchange(target, config).output : read(path.join(target, config.publication.file));
   require(object(output), 'Lander exchange has no publication output');
+  if (excluded) {
+    const {confirmedLanding} = await import('../lander/confirmed-landing.mjs');
+    output = confirmedLanding(config, target, members(assignment), assignment.schema, output);
+  }
   const outcome = output.outcome ?? {status: 'published'};
   require(object(outcome) && within(outcome, ['status', 'reason', 'reason_code']) && ['published', 'blocked'].includes(outcome.status) &&
     Object.values(outcome).every(value => typeof value === 'string'), 'invalid flow outcome');
-  const batch = await operations(config, assignment, claim, output, api);
-  const result = await mutate(api, path.join(target, 'publication.json'), 'joppa_batch', {workspace: config.workspace, operations: batch});
+  let batch = await operations(config, assignment, claim, output, api);
+  if (excluded) {
+    // Drop implicit releases for siblings absent from the confirmed landing.
+    const landed = new Set(output.operations.map(row => claims.addressOf(row.command)));
+    batch = batch.filter(row => landed.has(claims.addressOf(row.command)));
+  } else {
+    const releases = batch.filter(row => row.ref?.startsWith('flow_release'));
+    batch.push(...await landerStops(api, config, items, releases, claims.runId(target)));
+    guardParents(batch, guards);
+  }
+  require(batch.length <= 100, 'AC guards and Task releases need one native batch');
+  const receipt = path.join(target, 'publication.json');
+  let result;
+  try {
+    result = await mutate(api, receipt, 'joppa_batch', {workspace: config.workspace, operations: batch}, {rejected});
+  } catch (error) {
+    if (rejected || excluded || !await changedStop(api, config, batch, error)) throw error;
+    return publishBatch(api, config, target, read(receipt));
+  }
   require((result.results ?? []).length === batch.length, 'publication response is incomplete; inspect its receipt');
   const indices = batch.flatMap((row, index) => row.ref?.startsWith('flow_release') ? [index] : []);
-  const revisions = Object.fromEntries(members(assignment).map((item, index) =>
-    [item.address, savedRevision(result, batch[indices[index]].command, indices[index])]));
+  const revisions = Object.fromEntries(indices.map(index =>
+    [claims.addressOf(batch[index].command), savedRevision(result, batch[index].command, index)]));
+  const held = items.some(item => !Object.hasOwn(revisions, item.address));
   write(path.join(target, 'result.json'), {...outcome, selected_revision: revisions[assignment.selected.address],
-    item_revisions: revisions, claim_released: true, acceptance_verified: false});
+    item_revisions: revisions, claim_released: !held, acceptance_verified: false,
+    ...(held ? {status: 'blocked', needs_recovery: true} : {})});
 }

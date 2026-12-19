@@ -1,3 +1,4 @@
+import {activeParents} from './ac-stop.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
@@ -73,8 +74,12 @@ export function schemaLosses(config, assignment, schema) {
   return compareSchema(assignment.schema, schema, Object.values(objects(assignment)), extraKinds);
 }
 
-export async function verify(api, config, assignment, claim) {
+export async function verify(api, config, assignment, claim, onExcluded, guards) {
   await owned(api, config.workspace, claim, objects(assignment));
+  if (!await activeParents(api, config, members(assignment), guards)) {
+    require(onExcluded, 'An owning AC is excluded from work');
+    onExcluded();
+  }
   const schema = (await api.call('joppa_tree', {workspace: config.workspace})).schema;
   const changed = !isDeepStrictEqual(schema, assignment.schema), lost = changed ? schemaLosses(config, assignment, schema) : [];
   require(!lost.length, 'workspace schema changed during the flow. Lost or tightened: ' + lost.join(', '));

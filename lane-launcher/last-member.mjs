@@ -12,7 +12,7 @@ import {nodeAssignee} from './joppa-nodes.mjs';
 import {taskRepositoryChoice} from './task-contract.mjs';
 import {taskQuery} from './task-filter.mjs';
 import {repairEvidence, repairAttempts} from './repair-delivery.mjs';
-import {groupFolder, hash, need, plain, verifyPins} from './group-repair.mjs';
+import {confirmLast, groupFolder, hash, need, plain, verifyPins} from './group-repair.mjs';
 import {applyReturn, prepareReturn, returnChanges, returnSettings} from './group-return.mjs';
 import {checkRelease, dispatcher} from './initial-timeout.mjs';
 import {inspectInitialCheckout} from './checkout-recovery.mjs';
@@ -22,38 +22,7 @@ import {inventory, read} from './initial-evidence.mjs';
 const oid = value => /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(value);
 const digest = value => hash(JSON.stringify(value));
 
-export async function confirmLast(config, node, group, query) {
-  const {last, pins, target} = group, {parent, archived, previous} = last;
-  const folder = groupFolder(config, previous.receipt, false);
-  const bytes = plain(path.join(folder, 'plan.json')), prior = JSON.parse(bytes);
-  need(hash(bytes) === previous.digest && !prior.last && !prior.admission && prior.task === node.address &&
-    equal(prior.pins, pins) && prior.target === target && prior.base !== group.base &&
-    hash(plain(path.join(folder, 'receipt.json'))) === previous.receipt &&
-    hash(plain(path.join(folder, 'gate.log'))) === prior.proof.logHash &&
-    hash(plain(path.join(folder, 'infra-' + last.revision + '.json'))) === last.release,
-  'The original group history changed');
-  const data = node.document.data, selected = pins.find(p => p.address === node.address);
-  need(pins.length === 7 && archived.length === 6 && new Set(pins.map(p => p.address)).size === 7 &&
-    selected?.head === data.delivery.head && selected.branch === data.delivery.branch &&
-    parent[0] === node.document.parent && equal(data[config.repairDelivery.attemptField], last.attempt) &&
-    config.repairDelivery.maxAttempts === last.limit,
-  'The selected delivery, repair budget or attempt count changed');
-  const result = await query('joppa_objects', {address: [...archived, parent].map(([id]) => id).join(','),
-    all_versions: true, fields: ['revision', 'archived', 'parent_changed', 'stage', 'assignee', 'delivery', 'commit']});
-  need(result.items.length === 7 && !result.next_cursor, 'Incomplete group read');
-  for (const [address, revision] of [...archived, parent]) {
-    const row = result.items.find(item => item.address === address);
-    need(row?.revision === revision && !row.assignee && row.parent_changed === false, 'Group revision or owner changed');
-    if (address === parent[0]) {
-      need(!row.archived && row.stage === config.repairDelivery.parentStage, 'The parent changed');
-      continue;
-    }
-    const pin = pins.find(p => p.address === address);
-    need(pin && pin !== selected && row.archived === true && row.stage === 'done' && row.commit === pin.head &&
-      row.delivery?.target === target && row.delivery.branch === pin.branch && row.delivery.head === pin.head,
-    'An archived delivery changed');
-  }
-}
+export {confirmLast};
 
 function correction(repo, prior, task, base, fix, bundle, expectedTree, first, roots) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'last-member-'));
@@ -165,16 +134,17 @@ async function inspect(file, launch, task, revision, previousDigest, base, fix, 
   const {pins, target} = prior;
   if (review) {
     const {rejectionProof} = await import('./review-return.mjs');
-    const {repair, saved, rejection, packet, roots} = rejectionProof(settings, launch, node, prior, repo, review.report);
+    const {repair, saved, rejection, packet, roots} = await rejectionProof(settings, launch, node, prior, repo, review.report, query);
     const old = prior.last.correction;
     need([base, fix, tree, review.tree].every(oid) && base === prior.base && fix !== old.fix &&
       tree !== old.merged && review.tree !== old.tree && review.bundle !== old.bundleHash &&
       lander.repositories.some(r => r.id === repo.id && r.path === repo.path && r.targetBranch === target),
     'Require a new correction and reviewed trees on the same target');
-    await confirmLast(config, saved, repair.group, query);
+    const parent = rejection.stopParent ?? prior.last.parent;
+    await confirmLast(config, saved, {...repair.group, last: {...prior.last, parent}}, query);
     const revised = correction(repo, prior, task, base, fix, bundle, tree, review.first, roots);
     need(revised.bundleHash === review.bundle && revised.tree === review.tree, 'Replacement bundle or fix tree changed');
-    const last = {...prior.last, rejection, correction: revised, dispatcher: dispatcher(config, lander.repair_budget)};
+    const last = {...prior.last, parent, rejection, correction: revised, dispatcher: dispatcher(config, lander.repair_budget)};
     delete last.attempt;
     const receipt = JSON.stringify({last, task, target, base, pins, packet}), log = plain(path.join(folder, 'gate.log'));
     const projected = structuredClone(node);
@@ -185,7 +155,7 @@ async function inspect(file, launch, task, revision, previousDigest, base, fix, 
     need(info.parent.current_revision === last.parent[1] && contractDigest(info.parent) === rejection.parent &&
       hash(plain(path.resolve(file))) === settings.landerHash && hash(plain(lander.repair_budget)) === settings.configHash &&
       equal(last.dispatcher, dispatcher(config, lander.repair_budget)) && hash(plain(bundle)) === revised.bundleHash &&
-      equal(rejection, rejectionProof(settings, launch, node, prior, repo, review.report).rejection),
+      equal(rejection, (await rejectionProof(settings, launch, node, prior, repo, review.report, query)).rejection),
     'The parent, policy or rejection changed');
     return info;
   }

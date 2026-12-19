@@ -1,3 +1,4 @@
+import {confirmStops, publishStops, laneStops, repairStop} from './ac-stop.mjs';
 // Preserve the pending branch. Return the parent for a defect or an exhausted deadline.
 import fs from 'node:fs';
 import {CONTRACT_FIELDS} from './joppa-detail.mjs';
@@ -5,13 +6,13 @@ import {recordGroupRelease} from './group-repair.mjs';
 import {repairGate, gateSummary} from './repair-gate.mjs';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
-import {api, batchRequest, mutateTasks, claimTasks, sameContract} from './joppa-common.mjs';
+import {api, batchRequest, claimTasks, sameContract} from './joppa-common.mjs';
 import {save} from './runtime.mjs';
 import {nodeAssignee, nodeStage, saveNode} from './joppa-nodes.mjs';
 import {heldBy} from './joppa-claims.mjs';
 import {writerGone, checkoutPath} from './retained-checkout.mjs';
 import {repairSettings, repairCandidate, repairParentReady, failedRepairChanges} from './repair-delivery.mjs';
-import {failureRequest, failureOrigin, infrastructureSave, INFRA_HOLD_TAG} from './failure-exit.mjs';
+import {failureRequest, failureOrigin, infrastructureSave, infrastructureStop, INFRA_HOLD_TAG} from './failure-exit.mjs';
 import {overtimeTerminalFields} from './overtime-policy.mjs';
 const need = (ok, message) => { if (!ok) throw new Error('DELIVERY_REPAIR: ' + message); };
 
@@ -47,6 +48,10 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
       ? infrastructureSave(task, origin.signal, finding, run.config.infrastructureHoldTag)
       : saveNode(task, {...overtimeTerminalFields(run, task), assignee: undefined, ...(terminal ? {} : failedRepairChanges(run.config, task)),
         ...(defect || terminal ? {stage: policy.defectTaskStage} : {})}, 'Release this repair claim and preserve the original pending branch.')];
+    const update = commands[0].data;
+    const stop = infrastructure
+      ? infrastructureStop(task, origin.signal || 'LANE_STARTUP_FAILED', update.infra_failures, run.config.infrastructureHoldTag)
+      : repairStop(task, policy, update[policy.attemptField]?.count);
     if (defect || terminal) {
       const parent = await read('joppa_objects', {address: task.document.parent, fields: [...CONTRACT_FIELDS, 'computed']});
       const schema = (await read('joppa_tree', {})).schema, field = schema.types?.[parent.kind]?.fields?.stage;
@@ -57,15 +62,16 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
         claims[0].parent?.address === parent.address && sameContract(parent, claims[0].parent, run.claim),
       'the acceptance parent changed or its configured return stage is not editable');
       run.repairFailureRequest = await failureRequest(run, [task], finding,
-        {parent, changes: commands[0].data});
+        {parent, changes: update, stop});
     }
-    run.repairFailureRequest ||= batchRequest(run, commands);
+    run.repairFailureRequest ||= batchRequest(run, await laneStops(run, commands, [stop]));
     if (gate) run.repairFailureRequest.operations.push({command: {
       op: 'note', target: task.address, id: 'repair-gate-' + task.current_revision, text: finding,
     }});
     save(stateFile, run);
   }
-  const reply = await mutateTasks(run, run.repairFailureRequest);
+  const reply = await publishStops(run, 'repairFailureRequest', () => save(stateFile, run));
+  const stopped = await confirmStops(run, run.repairFailureRequest);
   const fields = infrastructure && source.group ? [...CONTRACT_FIELDS, 'computed'] : ['revision', 'present', 'data', 'computed'];
   const confirmed = await read('joppa_objects', {address: task.address, fields});
   const savedChanges = run.repairFailureRequest.operations.find(({command}) =>
@@ -80,19 +86,19 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
     (!savedChanges.tags || isDeepStrictEqual(confirmed.document.data.tags, savedChanges.tags)),
   'the infrastructure counter and hold tag were not confirmed');
   const parentSave = run.repairFailureRequest.operations.map(row => row.command).find(command =>
-    command.op === 'save_object' && command.kind + ':' + command.id !== task.address);
+    command.op === 'save_object' && command.kind + ':' + command.id !== task.address && command.data.stage);
   if (parentSave) {
     const parent = await read('joppa_objects', {address: parentSave.kind + ':' + parentSave.id,
       fields: ['revision', 'present', 'data.stage']});
     need(parent.document?.data?.stage === policy.returnStage && confirmed.document.data.stage === policy.defectTaskStage,
       'the acceptance and Task return were not confirmed');
   }
-  if (infrastructure && source.group && !savedChanges.tags) recordGroupRelease(run, claims[0], confirmed, reply);
+  if (infrastructure && source.group && !savedChanges.tags && !stopped.has(task.address)) recordGroupRelease(run, claims[0], confirmed, reply);
   run.releaseConfirmed = true;
   result.released = true; result.repairPending = true; result.held = false; result.blocked = false;
   if (infrastructure) {
     result.infrastructureFailure = true;
-    result.infrastructureHeld = confirmed.document.data.tags?.includes(run.config.infrastructureHoldTag ?? INFRA_HOLD_TAG) === true;
+    result.infrastructureHeld = stopped.has(task.address) || confirmed.document.data.tags?.includes(run.config.infrastructureHoldTag ?? INFRA_HOLD_TAG) === true;
   }
   result.tasks = [{address: task.address, revision: confirmed.current_revision,
     status: result.infrastructureHeld ? 'infra_hold' : parentSave ? 'returned' : 'pending'}];

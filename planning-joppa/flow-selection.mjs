@@ -1,3 +1,4 @@
+import {activeParents} from './ac-stop.mjs';
 import {require} from './common.mjs';
 import {objectRead} from './context-reads.mjs';
 import {contains, pages, children, relatedContext} from './flow-reads.mjs';
@@ -44,6 +45,7 @@ export async function selectedMatches(api, config, selected, assignee = null) {
   if (!kinds.includes(selected.kind) || (selection.owner ?? data.owner) !== data.owner) return false;
   const status = selected.status?.tone ?? selected.status;
   if (selection.status !== undefined && ![selection.status].flat().includes(status)) return false;
+  if (!await activeParents(api, config, [selected])) return false;
   if (config.urgent_in_scope) urgentScope(config);
   if (!config.urgent_in_scope && config.urgent_tag && data.tags?.includes(config.urgent_tag)) return true;
   if (!Object.hasOwn(selection, 'parent') && !Object.hasOwn(selection, 'depth')) return true;

@@ -3,15 +3,7 @@ import path from 'node:path';
 import {completionPolicy} from './ac-completion.mjs';
 import {doneTaskStage} from '../lane-launcher/joppa-nodes.mjs';
 const config = () => read(process.env.PLANNING_JOPPA_CONFIG);
-function repairBudget(value) {
-  if (value.repair_budget == null) return null;
-  require(typeof value.repair_budget === 'string' && path.isAbsolute(value.repair_budget), 'repair_budget needs an absolute Dolber config path');
-  const policy = read(value.repair_budget).repairDelivery;
-  require(policy && typeof policy.attemptField === 'string' && policy.attemptField.trim() &&
-    Number.isSafeInteger(policy.maxAttempts) && policy.maxAttempts > 0 &&
-    typeof policy.exhaustedTag === 'string' && value.exclude_tags?.includes(policy.exhaustedTag), 'Invalid shared repair budget');
-  return {field: policy.attemptField, max_attempts: policy.maxAttempts, exhausted_tag: policy.exhaustedTag};
-}
+import {repairBudget} from './repair-budget.mjs';
 export function settings(root) {
   const value = config(), assignment = read(path.join(root, 'input.json'));
   completionPolicy(value, assignment.schema);
@@ -94,6 +86,8 @@ export function settings(root) {
       'retained_runs_folder must be in evidenceFolders of the repair budget');
   }
   if (budget != null) {
+    require(!failedData.tags?.includes(budget.exhausted_tag) && !Object.hasOwn(failedData, budget.field),
+      'Failed Task data cannot set the AC stop tag or replace the repair counter');
     require(value.retain_failed_delivery, 'Repair budget needs retained delivery');
     for (const item of items) if (item.document.data[budget.field] != null) require(
       Number.isSafeInteger(item.document.data[budget.field].count) && item.document.data[budget.field].count >= 0,

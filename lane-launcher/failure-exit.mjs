@@ -1,3 +1,4 @@
+import {laneStops} from './ac-stop.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {api, batchRequest} from './joppa-common.mjs';
@@ -20,40 +21,35 @@ export function failureOrigin(result, artifacts) {
   return origin;
 }
 
-function infrastructureChanges(object, code, tag) {
-  const previous = object.document.data.infra_failures ?? 0, count = previous + 1;
-  if (!Number.isSafeInteger(previous) || previous < 0 || !Number.isSafeInteger(count))
-    throw new Error('Task infra_failures must be a nonnegative integer below its limit');
-  const tags = object.document.data.tags ?? [];
-  if (!Array.isArray(tags)) throw new Error('Task tags must be an array');
-  return {infra_failures: count, ...(count >= 3 || code === 'WORKTREE_PREEXISTED'
-    ? {tags: [...new Set([...tags, tag])]} : {})};
-}
-
-function infrastructureReason(reason, changes, tag) {
-  return `${reason} Infrastructure failure count: ${changes.infra_failures}/3.` +
-    (changes.tags?.includes(tag)
-      ? ` Retry paused by ${tag}. Fix the environment, reset infra_failures and remove the hold tag before retrying.`
-      : ' Keep this Task available for a retry.');
+export function infrastructureStop(task, code, count, tag = INFRA_HOLD_TAG) {
+  if (count < 3 && code !== 'WORKTREE_PREEXISTED') return null;
+  return {task, tag, condition: code === 'WORKTREE_PREEXISTED'
+    ? 'The checkout already exists.' : 'Infrastructure limit reached (' + count + '/3). Last failure ' + code + '.',
+  recovery: 'Verify the environment and checkout ownership. Preserve the saved evidence before resuming.'};
 }
 
 export function infrastructureSave(object, code, reason, tag = INFRA_HOLD_TAG) {
-  const stage = nodeStage(object);
+  const stage = nodeStage(object), previous = object.document.data.infra_failures ?? 0, count = previous + 1;
   if (typeof stage !== 'string' || !stage.trim()) throw new Error('Infrastructure retry needs the current Task stage');
-  const infra = infrastructureChanges(object, code, tag);
-  return saveNode(object, {assignee: undefined, stage, ...infra}, infrastructureReason(reason, infra, tag));
+  if (!Number.isSafeInteger(previous) || previous < 0 || !Number.isSafeInteger(count))
+    throw new Error('Task infra_failures must be a nonnegative integer below its limit');
+  const stop = infrastructureStop(object, code, count, tag);
+  return saveNode(object, {assignee: undefined, stage, infra_failures: count},
+    reason + ' Infrastructure failure count ' + count + '/3.' + (stop ? ' Pause the owning AC.' : ''));
 }
 
 // Persist this single request before sending it. Replays use its request ID and never increment a counter again.
-export async function failureRequest(run, objects, reason, {parent: defectParent, changes = {}, infrastructure = null, code = null} = {}) {
-  const operations = [], parents = new Map();
+export async function failureRequest(run, objects, reason, {parent: defectParent, changes = {}, infrastructure = null, code = null, stop = null} = {}) {
+  const operations = [], parents = new Map(), stops = [stop];
   const staleRecovery = code === OVERTIME_CONTEXT_CHANGED;
   for (const object of objects) {
     const assignee = nodeAssignee(object);
     if (assignee && assignee !== run.claim?.assignee) throw new Error('Task holder changed; failure outcome refused');
     if (infrastructure) {
       if (!assignee) throw new Error('Infrastructure retry needs an active Task claim');
-      operations.push({command: infrastructureSave(object, infrastructure, reason, run.config.infrastructureHoldTag)});
+      const command = infrastructureSave(object, infrastructure, reason, run.config.infrastructureHoldTag);
+      stops.push(infrastructureStop(object, infrastructure, command.data.infra_failures, run.config.infrastructureHoldTag));
+      operations.push({command});
       continue;
     }
     const taskChanges = {...overtimeTerminalFields(run, object), ...changes};
@@ -87,5 +83,5 @@ export async function failureRequest(run, objects, reason, {parent: defectParent
     }
     operations.unshift({command: saveNode(parent, update, reason)});
   }
-  return batchRequest(run, operations.map(row => row.command));
+  return batchRequest(run, await laneStops(run, operations.map(row => row.command), stops));
 }
