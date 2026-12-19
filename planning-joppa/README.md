@@ -32,7 +32,15 @@ Other configured context checks still run during preparation.
 `urgent.normalizeUrgent` combines compatible Writer stages into one native query.
 `configured-selection.configuredSelection` shares native pages across compatible Lander repository slots during one pass.
 The parent query applies child exclusions, exceptions, and priority without separate child lists or local parent sets.
-Grouped tag inputs rank urgency first, child priority second, input order third, and the configured order last.
+By default, grouped tag inputs rank urgency first, child priority second, input order third, and the configured order last.
+Set top-level `return_filters` to rank urgent items first, then all returns, then ordinary items.
+Use one to ten native filters with `data`, `filled`, `range` or `has_child`. A match on any filter marks a return.
+For example, use `[{"filled":["feedback"]},{"range":{"revisions":{"gt":0}}}]`.
+Use the native order `data.priority asc`, `dependents desc`, `age asc` within each group.
+Pass the same configuration to `selectionQuery` and `selectionPages(read, query, {paginate:true, config})`.
+The iterator compares one row per matching clause and removes duplicate addresses.
+Each candidate request reads one row, including cursor retries. A single pass can fill multiple free slots.
+The dispatcher counts the original union. Branch membership reads and claim checks keep their separate limits.
 The first matching input owns admission. A later input cannot bypass its child exclusions.
 Preparation still checks live children before the claim.
 Each slot starts at most one run.

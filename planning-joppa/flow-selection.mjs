@@ -14,8 +14,8 @@ export async function* selectionRows(api, config, fields) {
   const query = childQuery(config, selectionQuery(config, config.selection, {fields,
     excludeTags: config.exclude_tags, candidate: Boolean(config.wait_for_dependencies),
     order: (config.order ?? []).map(item => item.field + ' ' + item.direction),
-    limit: config.batch ? 50 : Math.min(100, Math.max(1, config.concurrency ?? 1))}));
-  for await (const page of selectionPages(read, query, {paginate: true})) yield* page.items;
+    limit: config.batch && !config.return_filters ? 50 : 1}));
+  for await (const page of selectionPages(read, query, {paginate: true, config})) yield* page.items;
 }
 
 export async function* selectionUnits(api, config, fields, anchor) {

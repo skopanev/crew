@@ -1,5 +1,6 @@
 import {api} from './joppa-common.mjs';
 import {alive} from './runtime.mjs';
+import {repairCandidate, checkRepairAttempt} from './repair-delivery.mjs';
 import {taskQuery} from './task-filter.mjs';
 import {selectionPages} from '../planning-joppa/urgent.mjs';
 import {taskRepositoryChoice} from './task-contract.mjs';
@@ -35,7 +36,12 @@ export async function nextTask(config, {freeSlots = config.limit ?? 1, accept = 
   const result = () => ({candidate: candidates[0] ?? null, candidates, worker, available,
     dependencyIssues: [], selectionIssues});
   if (freeSlots <= 0) return result();
-  const pages = selectionPages(read, taskQuery(config, {limit: Math.min(100, freeSlots), exclusions}), {selectionIssues, paginate: true});
+  const query = taskQuery(config, {limit: 1, exclusions});
+  if (config.return_filters) {
+    const {fields, order, limit, ...scope} = query;
+    available = (await read('joppa_objects', {...scope, count: true})).total ?? 0;
+  }
+  const pages = selectionPages(read, query, {selectionIssues, paginate: true, config});
   for await (const page of pages) {
     available = page.total ?? available;
     for (const row of page.items) {
@@ -46,6 +52,13 @@ export async function nextTask(config, {freeSlots = config.limit ?? 1, accept = 
       const data = {...(batchField(row, 'data') ?? {})};
       for (const [key, value] of Object.entries(row)) {
         if (key.startsWith('data.') && (value !== null || Object.hasOwn(data, key.slice(5)))) data[key.slice(5)] = value;
+      }
+      if (config.repairDelivery && repairCandidate(config, {data})) {
+        try { checkRepairAttempt(config, {data}); }
+        catch (error) {
+          selectionIssues.push({task: row.address, revision: row.revision, code: error.code, message: error.message});
+          continue;
+        }
       }
       let repository;
       try { repository = taskRepositoryChoice(config, data, {required: true}); }

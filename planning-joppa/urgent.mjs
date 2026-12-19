@@ -1,3 +1,4 @@
+import {returnPages} from './return-order.mjs';
 import {batchField} from './flow-batch.mjs';
 import {NODE_TONES, nodePages} from '../lane-launcher/joppa-nodes.mjs';
 import {parentOrderedPages} from './parent-order.mjs';
@@ -66,25 +67,29 @@ export function urgentMatches(config, node) {
 }
 
 // The planner requests another page only while it needs more eligible rows.
-export async function* selectionPages(read, query, {selectionIssues = [], paginate = false, snapshot = false, partial = false, signal} = {}) {
-  const limit = query.limit ?? 1;
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+export async function* selectionPages(read, query, {selectionIssues = [], paginate = false, snapshot = false, partial = false, signal, config, repository} = {}) {
+  const requested = query.limit ?? 1;
+  if (!Number.isSafeInteger(requested) || requested < 1 || requested > 100)
     throw new Error('Selection limit must be an integer from 1 to 100');
+  const limit = paginate && (!config?.batch || config.return_filters) ? 1 : requested;
   const {cursor, ...first} = query;
   if ([query.order ?? []].flat().some(value => value.startsWith('parent.dependents '))) {
+    if (config?.return_filters) throw new Error('return_filters requires a native order');
     yield* parentOrderedPages(read, first, {limit, paginate, selectionIssues});
     return;
   }
   const fields = [...new Set([...(query.fields ?? []), ...[query.order ?? []].flat().map(value => value.split(' ')[0])])];
   const checkedRead = async (tool, args) => {
-    if (snapshot && paginate) args = {...args, limit: 100};
+    if (paginate && limit === 1) args = {...args, limit: 1};
+    else if (snapshot && paginate) args = {...args, limit: 100};
     const page = await read(tool, args);
     if (!Array.isArray(page?.items) || page.items.length > args.limit)
       throw new Error('Selection returned an invalid page');
     return page;
   };
   if (!paginate) { yield await checkedRead('joppa_objects', {...first, fields, limit}); return; }
-  const pages = nodePages(checkedRead, {...first, fields}, {initialLimit: limit, maxRestarts: 0});
+  const pages = config?.return_filters ? returnPages(checkedRead, {...first, fields}, config, repository, signal) :
+    nodePages(checkedRead, {...first, fields}, {initialLimit: limit, maxRestarts: 0});
   if (!snapshot) { yield* pages; return; }
   // A retry reads the native order before slow admission checks can invalidate its cursor.
   const collected = [];

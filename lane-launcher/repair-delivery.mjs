@@ -78,7 +78,7 @@ export function repairEvidence(config, node) {
   const tester = data(node).tester;
   if (tester != null) need(stoppedTester(tester) || terminalTester(tester),
     'the Tester job is active or has no confirmed terminal state');
-  need(repairAttempts(config, node) < policy.maxAttempts, 'the repair attempt limit is reached for this Task');
+  checkRepairAttempt(config, node);
   need(repo && delivery.target === repo.targetBranch && delivery.head === data(node).commit &&
     /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(delivery.head), 'the saved branch head, commit and target must match');
   const source = fs.realpathSync(config.sourceRoot), matches = [];
@@ -187,6 +187,13 @@ export function repairAttempts(config, node) {
     (previous.branch === undefined && previous.head === undefined || text(previous.branch) && text(previous.head)),
   'the saved repair attempt count is invalid');
   return previous.count;
+}
+
+export function checkRepairAttempt(config, node) {
+  const policy = config.repairDelivery, saved = data(node)[policy.attemptField];
+  need(repairAttempts(config, node) < policy.maxAttempts, 'the repair attempt limit is reached for this Task');
+  need(saved?.branch === undefined || saved.branch === data(node).delivery?.branch,
+    'the repair attempt belongs to a different branch');
 }
 
 export function failedRepairChanges(config, node) {

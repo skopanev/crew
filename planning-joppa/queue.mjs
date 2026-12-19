@@ -91,7 +91,7 @@ export function flowSettings(config) {
 
 // Stop when the available slots are full or the server has no more candidates.
 export async function nextConfiguredItem(config, tokenFile, signal, skip = () => false, stats = {},
-  {freeSlots = config.concurrency ?? 1, read: suppliedRead, snapshot = false, partial = false} = {}) {
+  {freeSlots = config.concurrency ?? 1, read: suppliedRead, prepare, discovery, repository, snapshot = false, partial = false} = {}) {
   config = normalizeUrgent(config);
   const flow = flowSettings(config);
   if (flow.inputs) {
@@ -118,15 +118,15 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
     ...[batch?.by, batch?.age_field, batch?.unit_field].filter(Boolean).map(batchProjection)])];
   if (freeSlots <= 0) return {count:0,filtered:0,next:null,candidates:[],queue:[],exhausted:false};
   const query = selectionQuery(config, flow.selection,
-    {fields, excludeTags: config.exclude_tags, limit: batch ? 50 : Math.min(100, freeSlots),
+    {fields, excludeTags: config.exclude_tags, limit: batch && !config.return_filters ? 50 : 1,
       candidate: Boolean(config.wait_for_dependencies), order: flow.order.map(({field, direction}) => `${field} ${direction}`)});
   let hasMore = false;
   const initialIssues = stats.selectionIssues?.length ?? 0;
   const pages = selectionPages(async (tool, args) => {
-    const page = await read(tool, args);
+    const page = await (discovery ?? read)(tool, args);
     hasMore = Boolean(page?.next_cursor);
     return page;
-  }, query, {paginate: true, snapshot, partial: partial && !batch, signal,
+  }, prepare ? await prepare(query) : query, {config, repository, paginate: true, snapshot, partial: partial && !batch, signal,
     selectionIssues: partial || flow.order.some(item => item.field === 'parent.dependents') ? (stats.selectionIssues ??= []) : undefined});
   const membership = {...flow.selection, parent:'*',assignee:'',fields,
     ...(config.exclude_tags?.length ? {data_none:{tags:config.exclude_tags}} : {})};
@@ -204,7 +204,7 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
     }
     if (batch && !waitUrgent) {const next=await ready(true);if(next)return result(next);}
   }
-  exhausted=!hasMore;
+  exhausted=config.return_filters ? !stats.selectionIssues?.some(issue=>issue.code==='SELECTION_PARTIAL') : !hasMore;
   const next = batch ? await ready(false) : eligible[0] ?? null;
   if (batch && !next && eligible.length) {
     stats.waiting ??= {};

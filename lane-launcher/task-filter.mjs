@@ -53,7 +53,7 @@ export function taskQuery(config, {limit = 1, exclusions} = {}) {
   const repositoryProjection = repositoryField?.startsWith('data:') ? ['data.' + repositoryField.slice(5).split('.')[0]] : ['data.body', 'data.contract'];
   const query = selectionQuery(config, {...config.joppa.filter, kind: 'task'}, {
     fields: ['title', 'revision', 'parent', 'present', 'data.assignee', 'data.commit', 'data.priority',
-      'data.stage', 'data.delivery', 'data.tags', 'kind', 'parent_changed', ...repositoryProjection, ...coversFields(config)],
+      'data.stage', 'data.delivery', ...(config.repairDelivery ? ['data.' + config.repairDelivery.attemptField] : []), 'data.tags', 'kind', 'parent_changed', ...repositoryProjection, ...coversFields(config)],
     excludeTags: tags,
     order: config.joppa.order ?? ['dependents desc', 'data.priority asc', 'age asc'], limit, candidate: true});
   const stages = acceptanceStages(config);
@@ -74,12 +74,11 @@ export function taskQuery(config, {limit = 1, exclusions} = {}) {
       data_none: {tags: (config.joppa.excludeTags || []).filter(tag => tag !== policy.redTag)}};
     // Count and select the same union. A missing counter means zero. Only a marked
     // branch is a repair, so an ordinary Task keeps its place even with an old counter.
-    const count = policy.attemptField + '.count';
-    const belowLimit = tier => [{...tier, empty: [count]}, {...tier, range: {[count]: {lt: policy.maxAttempts}}}];
+    const belowLimit = tier => ({...tier, not_data: {[policy.attemptField]: {count: policy.maxAttempts}}});
     const nonRepair = tier => [{...tier, not_data: {...policy.redData, tags: [policy.redTag]}},
       {...tier, empty: ['delivery.branch']}];
-    query.tiers = [...urgent.flatMap(tier => [...nonRepair(tier), ...belowLimit(tier)]),
-      ...belowLimit(repair), ...ordinary.flatMap(nonRepair)];
+    query.tiers = [...urgent.flatMap(tier => [...nonRepair(tier), belowLimit(tier)]),
+      belowLimit(repair), ...ordinary.flatMap(nonRepair)];
   }
   return excludeQuery(query, exclusions);
 }

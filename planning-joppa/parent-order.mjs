@@ -13,7 +13,7 @@ export async function* parentOrderedPages(read, query, {limit, paginate, selecti
   const tiers = [], seen = new Map();
   for (const tier of query.tiers ?? [null]) {
     const rows = [];
-    for await (const page of nodePages(read, {...native, ...(tier ? {tiers: [tier]} : {})},
+    for await (const page of nodePages(limit === 1 ? (tool, args) => read(tool, {...args, limit: 1}) : read, {...native, ...(tier ? {tiers: [tier]} : {})},
       {initialLimit: 100, maxRestarts: 0})) {
       for (const row of page.items) {
         if (seen.has(row.address)) {

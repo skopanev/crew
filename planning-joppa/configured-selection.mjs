@@ -85,7 +85,7 @@ async function selectConfiguredOnce({config, root, tokenFile, signal, rows, pool
       stats.waiting.SLOT_BUSY=(stats.waiting.SLOT_BUSY || 0)+occupied.get(profile.slot);
       queueComplete=false;continue;
     }
-    const read=async(tool,args)=>{
+    const read=async(tool,args,prepare=false)=>{
       if(tool!=='joppa_objects'||args.address)throw new Error('Queue discovery uses native lists only');
       if(batchMixesUrgent(profile.batch) && (args.group_by || args.kind === undefined)){
         const key=JSON.stringify(args);
@@ -110,9 +110,11 @@ async function selectConfiguredOnce({config, root, tokenFile, signal, rows, pool
                 tags:[...new Set([...(tier.data_none?.tags||[]),...tags])]}}:{})})));
           })));
         if(query.tiers.length>10)throw new Error('Combined selection exceeds the native ten-tier limit');
-        return selectedRead(tool,query);
+        return prepare ? query : selectedRead(tool,query);
       }
-      const page=await selectedRead(tool,childQuery(profile,query,{priority:entry.priority}));
+      const compiled=childQuery(profile,query,{priority:entry.priority});
+      if(prepare)return compiled;
+      const page=await selectedRead(tool,compiled);
       return slotted?{...page,items:page.items.filter(row=>batchField(row,'data.repository')===profile.selection.data.repository)}:page;
     };
     const allow=async row=>{
@@ -136,7 +138,9 @@ async function selectConfiguredOnce({config, root, tokenFile, signal, rows, pool
       return false;
     };
     const result=await nextConfiguredItem(profile,tokenFile,signal,allow,stats,
-      {freeSlots:profile.slot||profile.related?1:concurrency-pool.size-candidates.length,read,snapshot,partial});
+      {freeSlots:profile.slot||profile.related?1:concurrency-pool.size-candidates.length,read,snapshot,partial,
+        ...(profile.return_filters ? {prepare:args=>read('joppa_objects',args,true), discovery:selectedRead,
+          repository:slotted?profile.selection.data.repository:undefined} : {})});
     count+=result.count;filtered+=result.filtered;queue.push(...result.queue);queueComplete &&= result.exhausted;
     for(const row of result.candidates ?? (result.next?[result.next]:[])){
       if(candidates.length>=concurrency-pool.size)break;
