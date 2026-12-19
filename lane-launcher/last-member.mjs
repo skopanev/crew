@@ -36,8 +36,8 @@ export async function confirmLast(config, node, group, query) {
   need(pins.length === 7 && archived.length === 6 && new Set(pins.map(p => p.address)).size === 7 &&
     selected?.head === data.delivery.head && selected.branch === data.delivery.branch &&
     parent[0] === node.document.parent && equal(data[config.repairDelivery.attemptField], last.attempt) &&
-    config.repairDelivery.maxAttempts === last.limit && data.infra_failures === last.infra,
-  'The selected delivery, repair count or infrastructure count changed');
+    config.repairDelivery.maxAttempts === last.limit,
+  'The selected delivery, repair budget or attempt count changed');
   const result = await query('joppa_objects', {address: [...archived, parent].map(([id]) => id).join(','),
     all_versions: true, fields: ['revision', 'archived', 'parent_changed', 'stage', 'assignee', 'delivery', 'commit']});
   need(result.items.length === 7 && !result.next_cursor, 'Incomplete group read');
@@ -91,7 +91,7 @@ function released(config, node, launch, repair, repo) {
   const dir = path.dirname(launch), raw = read(launch, 0o077), run = JSON.parse(raw);
   const packet = read(path.join(dir, 'initial-timeout.json'), 0o077);
   const {plan, task, id, request, launch: original} = JSON.parse(packet);
-  const result = run.result, claim = run.claim.tasks[0];
+  const result = run.result, claim = run.claim.tasks[0], held = JSON.parse(original);
   need(path.basename(launch) === 'launch.json' && path.dirname(dir) === path.join(config.stateDir, 'runs') &&
     config.laneRuntime === 'host' && run.config.worktreeRoot === config.worktreeRoot &&
     run.workspace === config.workspace && run.config.joppa.url === config.joppa.url &&
@@ -109,7 +109,6 @@ function released(config, node, launch, repair, repo) {
     equal(request.operations[0].command, plan.command) && hash(original) === plan.proof.launch,
   'The initial timeout proof changed');
   checkRelease(task, node, plan.command);
-  const held = JSON.parse(original);
   need(['worker', 'hostStartup', 'claim', 'hostCheckout', 'discardCheckout', 'launchPgid', 'repairDelivery']
     .every(key => equal(run[key], held[key])), 'The original worker or checkout changed');
   for (const [name, expected] of Object.entries(plan.proof.native))
@@ -130,11 +129,9 @@ function released(config, node, launch, repair, repo) {
 async function inspect(file, launch, task, revision, previousDigest, base, fix, bundle, tree) {
   const settings = returnSettings(file), {config, policy, worker, lander} = settings;
   const query = (tool, args = {}) => api(config, worker, tool, {...args, workspace: config.workspace});
-  await query('joppa_tree');
-  await query('joppa_help');
+  for (const tool of ['joppa_tree', 'joppa_help']) await query(tool);
   const node = await query('joppa_objects', {address: task, fields: PARENT_DETAIL_FIELDS});
-  const data = node.document.data, previous = data.delivery?.group_return;
-  const excluded = taskQuery(config).data_none?.ac_contract_hash;
+  const data = node.document.data, previous = data.delivery?.group_return, excluded = taskQuery(config).data_none?.ac_contract_hash;
   need(node.address === task && node.kind === 'task' && node.current_revision === revision &&
     node.document.present && node.historical === false && !nodeAssignee(node) && previous?.digest === previousDigest &&
     data.delivery.state === 'pending' && typeof data.ac_contract_hash === 'string' && data.ac_contract_hash &&
@@ -156,8 +153,8 @@ async function inspect(file, launch, task, revision, previousDigest, base, fix, 
   const infra = plain(path.join(folder, 'infra-' + revision + '.json'));
   const timeout = released(config, node, launch, repair, repo);
   need(parent && JSON.parse(infra).request === timeout.request, 'Parent or infrastructure receipt changed');
-  const last = {previous, revision, parent, archived, timeout, dispatcher: dispatcher(config, lander.repair_budget),
-    release: hash(infra), infra: data.infra_failures,
+  const last = {previous, revision, parent, archived, timeout,
+    dispatcher: dispatcher(config, lander.repair_budget), release: hash(infra), infra: data.infra_failures,
     attempt: data[policy.attemptField], limit: policy.maxAttempts};
   await confirmLast(config, node, {last, pins, target, base}, query);
   await verifyPins(config, repo, {pins, target, base});
@@ -180,8 +177,7 @@ export async function returnLast(args, expected) {
     await info.recheck();
     const next = structuredClone(info.node);
     Object.assign(next.document.data, returnChanges(info.plan, info.digest));
-    next.current_revision++;
-    return {...await applyReturn(info), nextRevision: next.current_revision, nextContract: contractDigest(next)};
+    return {...await applyReturn(info), nextRevision: next.current_revision + 1, nextContract: contractDigest(next)};
   }
   return applyReturn(info, expected);
 }

@@ -62,7 +62,7 @@ export function recordGroupRelease(run, claim, node, reply) {
 function confirmedRevision(config, node, folder, plan, marker) {
   const first = plan.revision + 1, open = node.current_revision - (nodeAssignee(node) ? 1 : 0);
   if (!Number.isSafeInteger(node.current_revision) || !Number.isSafeInteger(first)) return false;
-  if (open === first) return true;
+  if (open === first && !plan.last) return true;
   const data = node.document.data, contract = contractDigest(node);
   let count = data.infra_failures;
   if (!Number.isSafeInteger(count) || count < 1 || open < first || (open - first) % 2 !== 0 ||
@@ -77,7 +77,7 @@ function confirmedRevision(config, node, folder, plan, marker) {
         !isDeepStrictEqual(saved.attempt, data[config.repairDelivery.attemptField])) return false;
     count--;
   }
-  return true;
+  return !plan.last || count === plan.last.infra;
 }
 
 export function groupEvidence(config, node, contract) {
