@@ -1,3 +1,4 @@
+import {confirmedHold, contextExcluded} from './confirmed-hold.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
@@ -29,29 +30,30 @@ function checkGuard(run) {
 async function current(config, run, repository, tag, target) {
   const claim = run.claim, worker = config.joppa.workers[0];
   const read = (tool, args) => api(config, worker, tool, {workspace: config.workspace, ...args});
-  const {object, dependencies} = claimReads(read, [...claim.tasks, ...claim.contexts], ['parent_changed', 'blocked']);
+  const {object, dependencies} = claimReads(read, [...claim.tasks, ...claim.contexts], ['parent_changed', 'blocked', 'comments']);
   const task = await object(run.task), data = task.document.data;
   const saved = run.blockRequest.operations.map(row => row.command).find(cmd =>
     cmd.op === 'save_object' && cmd.kind + ':' + cmd.id === run.task);
   need(task.address === run.task && task.parent_changed === false && task.blocked !== true &&
-    data.tags?.includes(tag) && equal(data.tags, saved?.data.tags) && saved.data.assignee === null &&
+    saved?.data.assignee === null &&
     saved.revision + 1 === task.current_revision && data.infra_failures === saved.data.infra_failures &&
     data.stage === saved.data.stage && !data.delivery && !data.commit && !data.tester &&
     !excludedNodeTag(task, config.joppa.excludeTags.filter(name => name !== tag)) &&
     taskRepositoryChoice(config, data, {required: true}).id === repository.id, 'hold or repository changed');
   need(claim.contexts.some(row => row.address === task.document.parent), 'missing parent contract');
+  const hold = await confirmedHold(run, task, await object(task.document.parent), tag, read);
   const contexts = [];
   for (const context of claim.contexts) {
     const node = await object(context.address);
     need(node.address === context.address && node.historical === false && node.document?.present &&
       !nodeAssignee(node) && node.parent_changed !== true && node.blocked !== true &&
-      !excludedNodeTag(node, config.joppa.excludeTags) && contextDigest(node, context) === context.digest,
+      !contextExcluded(node, config, hold, tag) && contextDigest(node, context) === context.digest,
     'context changed or unavailable: ' + context.address);
     contexts.push(context);
   }
   need((await dependencies(task.address)).ready, 'dependency not ready');
   await verifyTarget(config, repository, target);
-  return {task, contexts};
+  return {task, contexts, hold};
 }
 
 // Prepare a local input only. The operator controls the separate release of the infrastructure tag.
@@ -68,13 +70,13 @@ export async function pressureImport(launch, file, expected, approval) {
   need(!exists(final), 'pressure input already reserved');
   checkGuard(run);
   checkCompetingWork(config, run.task);
-  const {task, contexts} = await current(config, run, repository, tag, expected.target);
+  const {task, contexts, hold} = await current(config, run, repository, tag, expected.target);
   const result = previewPressureImport({config, task, contexts, repository, launch, expected, strict: true});
-  const plan = {...result.plan, config: sha(raw), tag, identity: taskIdentity(task, tag)};
+  const plan = {...result.plan, config: sha(raw), tag, identity: taskIdentity(task, tag), ...(hold && {hold})};
   const digest = sha(JSON.stringify(plan));
   const latest = await current(config, run, repository, tag, expected.target);
   checkCompetingWork(config, run.task);
-  need(latest.task.current_revision === plan.revision && taskIdentity(latest.task, tag) === plan.identity &&
+  need(equal(hold, latest.hold) && latest.task.current_revision === plan.revision && taskIdentity(latest.task, tag) === plan.identity &&
     sha(bytes(file)) === plan.config && sha(bytes(launch)) === plan.launch, 'inputs changed during preview');
   checkGuard(run);
   if (!approval) return {...result, plan, digest};
