@@ -4,6 +4,18 @@ import {read, require, write} from './common.mjs';
 
 const load = filename => { try { const value = read(filename); return value && typeof value === 'object' && !Array.isArray(value) ? value : {}; } catch { return {}; } };
 
+// A branch conflict can precede a different failure of the whole batch.
+function failedTask(result, failures, reason, tasks) {
+  if (!reason || result.reason_code !== reason) return null;
+  if (Object.hasOwn(result, 'failed_task')) {
+    const address = result.failed_task;
+    if (typeof address !== 'string' || !tasks.includes(address)) return null;
+    return !Object.hasOwn(failures, address) || failures[address] === reason ? address : null;
+  }
+  const matches = Object.keys(failures).filter(address => failures[address] === reason);
+  return matches.length === 1 && tasks.includes(matches[0]) ? matches[0] : null;
+}
+
 export function recordHistory(config, folder, {finished = false} = {}) {
   const artifacts = path.join(folder, 'artifacts'), state = load(path.join(artifacts, 'lander.json'));
   if (!Object.keys(state).length) return;
@@ -32,12 +44,14 @@ export function recordHistory(config, folder, {finished = false} = {}) {
     if (Object.keys(value).length) cloud.push({attempt: path.dirname(filename), ...Object.fromEntries(
       ['operation_id', 'operations', 'phases', 'provider'].filter(key => key in value).map(key => [key, value[key]]))});
   }
+  const reason = error.code === 'E_DEADLINE' ? 'TIMEOUT' : result.reason_code || state.pending || null;
+  const failures = state.failed ?? {};
   const summary = {schema: 1, source: 'lander', run_id: path.basename(folder), engine: runtime.engine ?? null,
     workspace: config.workspace, server: config.url, selected: assignment.selected?.address ?? null, item_revisions: result.item_revisions ?? {},
     repository: state.repository ?? null, tasks, batch_size: tasks.length, landed_tasks: landed, landed_count: landed.length,
     target: state.target ?? null, tree: checked.tree ?? checked.prepushFailure?.tree ?? state.checkpoint?.tree ?? null,
-    failed_tasks: state.failed ?? {}, failed_task: Object.keys(state.failed ?? {})[0] ?? null, minutes: Math.round(elapsed / 60 * 100) / 100,
-    started_at: started, ended_at: ended, reason_code: error.code === 'E_DEADLINE' ? 'TIMEOUT' : result.reason_code || state.pending || null,
+    failed_tasks: failures, failed_task: failedTask(result, failures, reason, tasks), minutes: Math.round(elapsed / 60 * 100) / 100,
+    started_at: started, ended_at: ended, reason_code: reason,
     publication_confirmed: confirmed, first_error: first ?? null, compiler_failure: Object.keys(compiler).length ? compiler : null,
     cloud, delivery: {head: state.landed ?? null}, candidate: state.checkpoint ?? null, merge_order: state.checkpoint?.mergeOrder ?? state.mergeOrder ?? [],
     batch_interaction: state.batchInteraction ?? null, updated_at: now};
