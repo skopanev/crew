@@ -48,7 +48,17 @@ export class DetachedPlannerRuns {
     }
     return {current, size};
   }
-  async start(address, args, env, attemptKey, configured, metadata = {}) {
+  pending = new Set();
+
+  async start(...args) {
+    if (this.stopping) throw new Error('Planner is stopping');
+    const handoff = this.#startWorker(...args);
+    this.pending.add(handoff);
+    try { return await handoff; }
+    finally { this.pending.delete(handoff); }
+  }
+
+  async #startWorker(address, args, env, attemptKey, configured, metadata = {}) {
     const input = Number(env.PLANNING_JOPPA_INPUT ?? 0);
     if (!Number.isSafeInteger(input) || input < 0) throw new Error('Invalid worker input index');
     const stamp = new Date().toLocaleString('sv-SE').replace(' ', '_').replaceAll(':', '-');
@@ -69,13 +79,24 @@ export class DetachedPlannerRuns {
       args: command, engine: pinned.engine, workflow: pinned.workflow, createdAt: new Date().toISOString()};
     save(file, run);
     const log = fs.openSync(path.join(folder, 'output.log'), 'a', 0o600);
-    let pid;
+    let pid, acquired = false;
     try {
-      env = await selectionClaim('acquire', this.root, command, env, address, metadata.revision ?? 0);
+      if (this.stopping) throw new Error('Planner stopped before selection');
+      env = await selectionClaim('acquire', this.root, command, {...env, PLANNING_JOPPA_DISPATCHER_PID: String(process.pid)},
+        address, metadata.revision ?? 0);
+      acquired = true;
+      delete env.PLANNING_JOPPA_DISPATCHER_PID;
+      if (this.stopping) {
+        env.PLANNING_JOPPA_STOP_RELEASE = env.PLANNING_JOPPA_CLAIM;
+        run.claimFile = env.PLANNING_JOPPA_CLAIM;
+        throw new Error('Planner stopped before detached worker startup');
+      }
       pid = await startDetached(process.execPath, [worker, file], {env, stdio: ['ignore', log, log]});
     } catch (error) {
-      try { await selectionClaim('release', this.root, command, env); }
-      catch (release) { error.message += ': ' + release.message; }
+      if (acquired) {
+        try { await selectionClaim('release', this.root, command, env, '', 0, run.claimFile ? 180_000 : 0); }
+        catch (release) { error.message += ': ' + release.message; }
+      }
       save(file, {...run, result: {code: 2, error: error.message, finishedAt: new Date().toISOString()}});
       const failed = {address, attemptKey, current: {folder}, code: 2, error: error.message, completion: Promise.resolve(2)};
       this.finished(failed);
@@ -98,7 +119,11 @@ export class DetachedPlannerRuns {
     return {address, attemptKey, current: {folder}, completion};
   }
 
-  async stop() {} // Closing a dashboard never stops detached work.
+  // Drain only handoffs. A worker owns the claim as soon as its spawn succeeds.
+  async stop() {
+    this.stopping = true;
+    await Promise.allSettled([...this.pending]);
+  }
 }
 
 export function stopDetachedRun(root, owner, id) {

@@ -98,6 +98,7 @@ export async function main(argv) {
   const terminate = () => stop('SIGTERM');
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', terminate);
+  if (detached) process.on('SIGHUP', terminate);
   let ticker, lock, reload;
   const pause = () => new Promise(resolve => {
     if (changed) { changed = false; resolve(); return; }
@@ -195,7 +196,7 @@ export async function main(argv) {
           draw();
           return;
         }
-        if (automatic && pool.size >= concurrency) return;
+        if (stopped || automatic && pool.size >= concurrency) return;
         const onPinned = key => { if (automatic) attempted.add(key); };
         const runArgs = fixed ? args : [...args, scope, selected];
         const env = {...handoff(), ...(inputIndex === undefined ? {} : {PLANNING_JOPPA_INPUT: String(inputIndex)})};
@@ -238,6 +239,7 @@ export async function main(argv) {
       clearInterval(ticker);
       process.off('SIGINT', interrupt);
       process.off('SIGTERM', terminate);
+      if (detached) process.off('SIGHUP', terminate);
       lock?.();
       screen?.close();
       closeJoppaClients();
