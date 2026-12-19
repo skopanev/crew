@@ -161,10 +161,16 @@ After the target and every isolated branch pass, Lander samples the failed files
 A green combined sample permits one new full gate, subject to the remaining budget.
 It does not permit publication by itself.
 If the combined sample fails tests again, Lander tries at most two reduced samples.
-It omits only the last branch unit first. If necessary, it restores that unit and omits only the preceding unit.
+If exactly one branch unit changed a failed file, Lander tries that unit first.
+It fills the remaining attempts from the end of the batch. Each attempt omits one distinct unit.
 It preserves the merge order and reserves the full gate and push budgets.
 A passing sample with a receipt permits one full gate on the reduced candidate.
 The full report must confirm a pass for each original failure on that same commit.
+One exception applies when the omitted branch added the only failed test file.
+Lander verifies one marked case, its two failures and its isolated pass against the same file content.
+The target, all remaining heads and the reduced commit must lack that file.
+The full gate must pass on that commit. Its report must contain a pass and omit the file and marker.
+The missing test earns no pass.
 Only then does Lander defer the omitted branch with `BATCH_INTERACTION`. Its Tasks keep their stages and delivery data.
 If no sample qualifies, the interaction stays pending. A failed full gate stops the search.
 The optional red candidate cache blocks the original failed group after an unresolved split or incomplete report.

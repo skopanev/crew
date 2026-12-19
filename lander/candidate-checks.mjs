@@ -73,9 +73,8 @@ function diagnoseFiles(heads, failed, full, failures, introduced) {
   if (baseline.infrastructure) return interrupted(baseline);
   if (!baseline.passed && !baseline.absentTests)
     return {accepted: [], failed, pending: 'BASELINE_RED', checked: baseline};
-  const units = suspectsFirst(state, branchUnits(heads), failures, git);
-  const parallel = Boolean(repo.branchCheckCapacityCommand);
-  const deadline = parallel ? Date.now() + repo.branchCheckTimeoutSeconds * 1000 : null;
+  const interaction = {full}, units = suspectsFirst(state, branchUnits(heads), failures, git, interaction);
+  const parallel = Boolean(repo.branchCheckCapacityCommand), deadline = parallel ? Date.now() + repo.branchCheckTimeoutSeconds * 1000 : null;
   let cases, excluded = false, remaining = heads;
   for (let index = 0; index < units.length;) {
     let results;
@@ -92,6 +91,7 @@ function diagnoseFiles(heads, failed, full, failures, introduced) {
     const red = [];
     for (const result of results) {
       const unit = units[index++];
+      if (unit === interaction.owner) interaction.isolated = result;
       if (result.conflict || result.passed || result.absentTests) continue;
       red.push({unit, result});
       for (const item of unit) failed[item.address] = 'BRANCH_GATE_FAIL';
@@ -115,7 +115,7 @@ function diagnoseFiles(heads, failed, full, failures, introduced) {
     merge(state, [], repo);
   }
   if (!excluded) return resolveBatchFailure(state, repo, heads, failed, root, failures,
-    {...helpers, sample: (group, sampleDeadline) => checkBranch({...state, sampleDeadline}, repo, root, state.base, group.map(item => item.address), failures)});
+    {...helpers, interaction, sample: (group, sampleDeadline) => checkBranch({...state, sampleDeadline}, repo, root, state.base, group.map(item => item.address), failures)});
   const result = checkedCandidate(state, repo, remaining, root, {afterSamples: true, requiredCases: cases});
   return {...result, failed: {...failed, ...result.failed}};
 }

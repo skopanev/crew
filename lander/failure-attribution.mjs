@@ -149,7 +149,9 @@ export function referenceFiles(references, files, readFile) {
 }
 
 // Rank equal directory matches by words in the changed filename. Scores never prove a failure.
-export function suspectsFirst(state, units, failures, git) {
+export function suspectsFirst(state, units, failures, git, interaction = {}) {
+  const exact = new Set();
+  let complete = true;
   if (!failures?.size) return units;
   const words = text => new Set(text.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().match(/[a-z]{4,}/g) ?? []);
   const targets = [...failures].map(([file, names]) => ({
@@ -162,8 +164,9 @@ export function suspectsFirst(state, units, failures, git) {
     for (const item of unit) {
       let files;
       try { files = git(state.checkout, 'diff', '--name-only', '-z', state.base + '...' + item.head); }
-      catch { continue; }
+      catch { complete = false; continue; }
       for (const file of files.split('\0').filter(Boolean)) {
+        if (failures.has(file)) exact.add(unit);
         const dirs = path.dirname(file).split('/'), tokens = [...words(path.parse(file).name)];
         for (const target of targets) {
           let depth = 0;
@@ -177,5 +180,8 @@ export function suspectsFirst(state, units, failures, git) {
     }
     return best;
   };
-  return units.map(unit => ({unit, ...score(unit)})).sort(compare).map(entry => entry.unit);
+  const ranked = units.map(unit => ({unit, ...score(unit)})).sort(compare);
+  // Reuse these diffs. A partial scan or a directory match cannot identify a unique branch.
+  if (complete && exact.size === 1) interaction.owner = [...exact][0];
+  return ranked.map(entry => entry.unit);
 }

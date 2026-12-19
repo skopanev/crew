@@ -3,6 +3,34 @@ import path from 'node:path';
 import {gateBudget} from './gate-runner.mjs';
 import {verifiedRows} from './branch-check.mjs';
 
+// Removing the only branch that added a test file leaves no focused command to run.
+// Verify the original failure, its reproduction and the isolated pass before spending the full gate.
+function omittedFile(state, repo, failures, combined, remaining, helpers) {
+  const {git, interaction: {owner, full, isolated}} = helpers;
+  if (failures.size !== 1 || !isolated?.passed || isolated.workerProof) return;
+  const [[file, names]] = failures;
+  if (names.size !== 1) return;
+  const [test] = names, marker = test.match(/ > (\[test_id:[A-Za-z0-9_-]+\])(?: |$)/)?.[1];
+  if (!marker) return;
+  try {
+    const entry = ref => git(state.checkout, '--literal-pathspecs', 'ls-tree', ref, '--', file);
+    const commit = git(state.checkout, 'rev-parse', 'HEAD'), blob = entry(full.commit);
+    if (!/^100(?:644|755) blob /.test(blob) || entry(state.base) || entry(commit) ||
+        entry(combined.commit) !== blob || entry(isolated.commit) !== blob ||
+        !owner.some(item => entry(item.head) === blob) || remaining.some(item => entry(item.head)) ||
+        git(state.checkout, 'cat-file', 'blob', full.commit + ':' + file).split(marker).length !== 2) return;
+    for (const result of [full, combined, isolated]) {
+      const passed = result === isolated;
+      const rows = verifiedRows(state, result, repo, helpers, passed, result === full);
+      const matches = rows?.filter(row => row.test.includes(marker));
+      if (matches?.length !== 1 || matches[0].file !== file || matches[0].test !== test ||
+          matches[0].outcome !== (passed ? 'pass' : 'fail') ||
+          rows.some(row => row.outcome === 'fail' && row.test !== test)) return;
+    }
+    return {file, marker, commit};
+  } catch { return; }
+}
+
 export function resolveBatchFailure(state, repo, heads, failed, root, failures, helpers) {
   const {git, merge, sample, check, branchUnits, write} = helpers;
   const diagnosis = {base: state.base, tasks: heads.map(item => item.address), files: [...failures.keys()], groups: []};
@@ -66,19 +94,29 @@ export function resolveBatchFailure(state, repo, heads, failed, root, failures, 
   const units = branchUnits(heads);
   const deadline = state.checkDeadline && state.checkDeadline - gateBudget(repo) -
     (repo.prepushTimeoutSeconds || 0) * 1000 - 60000;
-  // The tail can change when another branch enters the queue. Try at most two single omissions.
+  // Try the unique exact match first. Keep the two-probe limit and the original merge order.
   if (units.length < 2 || !combined.failedTests?.length) return stop('BATCH_INTERACTION', combined);
-  let unit, remaining, result;
-  for (unit of units.slice(-2).reverse()) {
+  const owner = units.find(group => group.includes(helpers.interaction?.owner?.[0]));
+  const tail = units.slice(-2).reverse();
+  const probes = owner ? [owner, tail.find(group => group !== owner)] : tail;
+  let unit, remaining, result, absent;
+  for (unit of probes) {
     if (deadline !== undefined && Date.now() >= deadline) return stop('GATE_BUDGET_LOW', combined);
     remaining = heads.filter(item => !unit.includes(item));
     diagnosis.omitted = unit.map(item => item.address);
     result = run(remaining, deadline);
     if (result.infrastructure) return stop(result.infrastructure, result);
-    // An absent test file can produce a passing sample without a receipt.
     if (result.passed && result.receipt) break;
+    if (unit === owner && result.passed && !result.receipt) {
+      absent = omittedFile(state, repo, failures, combined, remaining, helpers);
+      if (absent) {
+        diagnosis.omittedFile = absent;
+        persist();
+        break;
+      }
+    }
   }
-  if (!result.passed || !result.receipt) return stop('BATCH_INTERACTION', combined);
+  if (!absent && (!result.passed || !result.receipt)) return stop('BATCH_INTERACTION', combined);
   const checked = check(state, repo, remaining, root, true);
   diagnosis.confirmation = checked;
   if (!checked.passed) return stop(checked.interactionRefusal || checked.infrastructure || (checked.prepushFailure ? 'PREPUSH_FAILED' :
@@ -86,7 +124,11 @@ export function resolveBatchFailure(state, repo, heads, failed, root, failures, 
   let rows;
   try { rows = verifiedRows(state, checked, repo, helpers, true, true); }
   catch { /* Missing or inconsistent evidence cannot confirm a split. */ }
-  if (!rows || checked.commit !== result.commit || missingCases(rows))
+  const confirmed = rows && (absent
+    ? checked.commit === absent.commit && rows.some(row => row.outcome === 'pass') &&
+      !rows.some(row => row.file === absent.file || row.test.includes(absent.marker))
+    : checked.commit === result.commit && !missingCases(rows));
+  if (!confirmed)
     return stop('GATE_INCOMPLETE', {...checked, passed: false});
   diagnosis.status = 'REDUCED_BATCH_PASSED';
   persist();
