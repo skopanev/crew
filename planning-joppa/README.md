@@ -38,11 +38,12 @@ Use one to ten native filters with `data`, `filled`, `range` or `has_child`. A m
 For example, use `[{"filled":["feedback"]},{"range":{"revisions":{"gt":0}}}]`.
 Use the native order `data.priority asc`, `dependents desc`, `age asc` within each group.
 Pass the same configuration to `selectionQuery` and `selectionPages(read, query, {paginate:true, config})`.
-The iterator compares one row per matching clause and removes duplicate addresses.
-For a tie before `age` or `created`, it reads the native order without tiers until the first tied address.
-Each page supplies up to 100 addresses and revisions. It cannot admit an item. The iterator reuses positions within the pass.
+Joppa applies one tier per rank. Each tier can combine equivalent alternatives with `any_of`.
+Multiple eligibility clauses require Joppa support for `all_of` inside a tier.
+The return rank requires both a matching return reason and a matching eligibility clause.
+The server orders all matches in a rank and returns each address once.
 Each candidate request reads one row, including cursor retries. A single pass can fill multiple free slots.
-The dispatcher counts the original union. Branch membership reads and claim checks keep their separate limits.
+The candidate page supplies the total for the original union. Branch membership reads and claim checks keep their separate limits.
 The first matching input owns admission. A later input cannot bypass its child exclusions.
 Preparation still checks live children before the claim.
 Each slot starts at most one run.

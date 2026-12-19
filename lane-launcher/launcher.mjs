@@ -52,7 +52,6 @@ export async function tick(config, display = null, {signal} = {}) {
   // Owner, 3 Dec 2026: show the real count of Tasks the filter admits, also while the gate pauses Dispatch.
   await refreshAvailability(config, countsState, signal, {diagnostics: active < config.limit});
   if (display) display.counts = {...(display.counts || {}), open: Number(display.available) || 0, ready: display.available};
-  const taskTotal = countsState.nativeAvailability?.taskTotal;
   let exclusions;
   try {
     if (active < config.limit) exclusions = await runDispatchGate(config, {signal, announce: print});
@@ -68,7 +67,7 @@ export async function tick(config, display = null, {signal} = {}) {
     availability: countsState.nativeAvailability, idle: countsState.idle, paint, labels: config.idle_reason_labels}).join('\n'));
   if (active >= config.limit) { if (display) display.message = ''; return; }
   const preparationIssues = [];
-  const selected = await nextTask(config, {freeSlots: config.limit - active, exclusions, taskTotal, accept: async (candidate, {worker, read}) => {
+  const selected = await nextTask(config, {freeSlots: config.limit - active, exclusions, accept: async (candidate, {worker, read}) => {
     if (!config.launchLanes) return true;
     const prepared = {config, workspace: config.workspace, task: candidate.id, tasks: candidate.tasks,
       executionId: executionId(candidate.id), joppaWorker: worker};
