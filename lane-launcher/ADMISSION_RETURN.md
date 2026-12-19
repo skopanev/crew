@@ -39,3 +39,22 @@ The operator must bind the trusted import to the new claim revision, contract di
 This command authorizes a repair. It does not import the correction or replace the workflow's tree checks.
 Keep the exclusion if any value differs. Release that exclusion only when the importer confirms the match.
 Run the normal review, tests and landing process. A change to the target requires another review.
+
+## Refresh a return after the target advances
+
+Keep the delivery branch in `joppa.filter.data_none["delivery.branch"]` during review.
+Read the unassigned Task again. Use its current revision and the full digest in `delivery.admission_return.digest`.
+Prepare a new correction and bundle for the same delivery head and the new target.
+
+```sh
+bun run repair:admission LANDER.json TASK REVISION HEAD BASE REASON FIX BUNDLE --refresh PRIOR_DIGEST --dry-run
+```
+
+The previous target must be an ancestor of the new target. Both commits must exist locally.
+Crew checks the previous evidence and repeats the admission rule on the original pending Task.
+The configuration, rule, refusal reason and repair budget must still match.
+A red tag alone cannot authorize a refresh.
+
+Follow the review and pin steps above. Keep `--refresh PRIOR_DIGEST` when you replace `--dry-run` with `--apply DIGEST`.
+The new receipt links to the old evidence. Keep all earlier receipts, decisions, plans and infrastructure release records.
+Only the delivery reference changes on the Task. Check the new claim revision and contract before you release the branch.

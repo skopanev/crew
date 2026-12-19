@@ -101,17 +101,23 @@ export async function prepareReturn(settings, evidence) {
   const {config, worker, policy, failed, configHash, landerHash} = settings;
   const {members, task, run, repo, proof, receipt, log, pins, base, target, admission} = evidence;
   const node = members.find(item => item.address === task), data = node.document.data;
+  const refresh = Boolean(admission?.previous);
+  const delivery = {...data.delivery};
+  if (refresh) {
+    need(equal(delivery.admission_return, admission.previous), 'The prior admission marker changed');
+    delete delivery.admission_return;
+  }
   requireCurrentParent(node);
   const parent = await api(config, worker, 'joppa_objects', {workspace: config.workspace,
     address: node.document.parent, fields: PARENT_DETAIL_FIELDS});
   need(parent.address === node.document.parent && parent.historical === false && parent.document.present &&
     !nodeAssignee(parent) && repairParentReady(config, parent) && !excludedNodeTag(parent, config.joppa.excludeTags) &&
-    !excludedNodeTag(node, config.joppa.excludeTags) && !data.tags?.includes(policy.redTag) &&
+    !excludedNodeTag(node, config.joppa.excludeTags) && Boolean(data.tags?.includes(policy.redTag)) === refresh &&
     repairAttempts(config, node) < policy.maxAttempts, 'The selected Task or parent is held or the repair budget is exhausted');
   const changes = {...failed, tags: [...new Set([...(data.tags ?? []), ...failed.tags])]};
   if (admission) delete changes.priority;
   const plan = {schema: 1, workspace: config.workspace, server: config.joppa.url, run, task, revision: node.current_revision,
-    delivery: data.delivery, repairContract: repairContract(node, policy), target, base, pins, proof,
+    delivery, repairContract: repairContract(node, policy), target, base, pins, proof,
     guards: [...members, parent].map(item => [item.address, item.current_revision]), changes,
     configHash, landerHash, ...(admission ? {admission} : {})};
   const bytes = JSON.stringify(plan), digest = hash(bytes), folder = groupFolder(config, proof.receiptHash, admission);
@@ -144,7 +150,7 @@ export async function applyReturn(info, expected) {
     need(plain(file).equals(Buffer.from(content)), 'The stored selection or evidence differs');
   }
   const key = admission ? 'admission_return' : 'group_return';
-  const changes = {...plan.changes, delivery: {...plan.delivery, [key]: {receipt: plan.proof.receiptHash, digest}}};
+  const changes = {...(admission?.previous ? {} : plan.changes), delivery: {...plan.delivery, [key]: {receipt: plan.proof.receiptHash, digest}}};
   const next = structuredClone(node);
   Object.assign(next.document.data, changes);
   next.current_revision++;
