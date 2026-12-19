@@ -2,7 +2,7 @@
 import {validateNodeFilter} from '../lane-launcher/task-filter.mjs';
 import {batchField} from './flow-batch.mjs';
 import {nodePages} from '../lane-launcher/joppa-nodes.mjs';
-import {urgentScope} from './urgent.mjs';
+import {selectionPages, urgentScope} from './urgent.mjs';
 
 export function urgentBatchSettings(config) {
   const batch = config.batch;
@@ -14,20 +14,30 @@ export function urgentBatchSettings(config) {
   validateNodeFilter(batch.urgent_in_progress, 'batch.urgent_in_progress');
 }
 export async function urgentParents(read, tag, config = {}) {
-  const parents = new Set();
-  // A root is absent from its own descendants. Read the eligible children's parent addresses.
-  const scoped = config.urgent_in_scope;
-  const query = scoped ? {...urgentScope(config), kind: config.selection.kind,
-    has_parent: {data_any: {tags: [tag]}}, fields: ['parent']} :
-    {parent: '*', data_any: {tags: [tag]}, fields: ['data.tags']};
-  for await (const page of nodePages(read, query, {maxRestarts: 0})) {
-    for (const row of page.items) {
-      const address = scoped ? row.parent : row.address;
-      if (typeof address !== 'string' || !address) throw new Error('Missing urgent parent address');
-      parents.add(address);
+  if (!config.urgent_in_scope) {
+    const parents = new Set();
+    for await (const page of selectionPages(read, {
+      parent: '*', data_any: {tags: [tag]}, fields: ['data.tags'], limit: 25,
+    })) for (const row of page.items) parents.add(row.address);
+    return parents;
+  }
+  // A root is absent from its own descendants. Keep only parents from one complete snapshot.
+  const query = {...urgentScope(config), kind: config.selection.kind,
+    has_parent: {data_any: {tags: [tag]}}, fields: ['parent']};
+  for (let attempt = 0; ; attempt++) {
+    const parents = new Set();
+    try {
+      for await (const page of nodePages(read, query, {maxRestarts: 0})) {
+        for (const row of page.items) {
+          if (typeof row.parent !== 'string' || !row.parent) throw new Error('Missing urgent parent address');
+          parents.add(row.parent);
+        }
+      }
+      return parents;
+    } catch (error) {
+      if (attempt >= 2 || !String(error.message).includes('object list changed, start again without cursor')) throw error;
     }
   }
-  return parents;
 }
 export function urgentWorkQueries(config, ignoreAssignee) {
   urgentBatchSettings(config);

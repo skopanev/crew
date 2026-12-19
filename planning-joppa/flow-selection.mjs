@@ -1,6 +1,6 @@
 import {require} from './common.mjs';
 import {objectRead} from './context-reads.mjs';
-import {contains, children, relatedContext} from './flow-reads.mjs';
+import {contains, pages, children, relatedContext} from './flow-reads.mjs';
 import {admittedRows} from './flow-admission.mjs';
 import * as batchApi from './flow-batch-api.mjs';
 import * as claims from './planning-claims.mjs';
@@ -96,8 +96,13 @@ export async function load(api, config, address) {
     return skipped('selected object has excluded children');
   }
   const batch = batchApi.settings(config), urgentTag = config.urgent_tag;
-  const urgentParents = batchApi.mixesUrgent(batch) && urgentTag
-    ? await readUrgentParents((tool, args) => api.call(tool, {...args, workspace}), urgentTag, config) : new Set();
+  let urgentParents = new Set();
+  if (batchApi.mixesUrgent(batch) && urgentTag) {
+    if (config.urgent_in_scope)
+      urgentParents = await readUrgentParents((tool, args) => api.call(tool, {...args, workspace}), urgentTag, config);
+    else for await (const row of pages(api, workspace, {parent: '*', data_any: {tags: [urgentTag]}, fields: ['data.tags']}))
+      urgentParents.add(row.address);
+  }
   const anchor = {...selected, revision: selected.current_revision, parent: selected.document.parent};
   if (!claim && !(await admittedRows(config, [anchor])).length) return skipped('configured admission rejected the selected object');
   const fields = ['revision', ...(config.exclude_tags || config.urgent_tag ? ['data.tags'] : []),
