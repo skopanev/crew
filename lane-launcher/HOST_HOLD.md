@@ -99,3 +99,27 @@ If the claim or restore fails after assignment, inspect the current holder and l
 `PRESSURE_IMPORT_HELD` retains the claim. It does not attempt another write.
 An adoption without a restore receipt can also mean the worker stopped before it saved the claim.
 Keep all receipts. Do not remove the reservation to force an automatic retry.
+
+## Continue a confirmed host hold
+
+Only an operator can approve one continuation of a headless, single Task branch run.
+Use the original assignment and its exact revision. Keep the original workflow and review every gate again.
+The command accepts a first pressure stop during implementation or review preparation.
+It refuses a prior rejection, repair, uncertain stop, possible publication or source outside the writable paths.
+
+1. Prepare private JSON pins from independently checked evidence. Use absolute paths for all arguments.
+   Set `task`, `revision`, `run` (original UUID), `launch` (SHA-256 of launch.json) and `sha256` (patch SHA-256).
+   Set full Git IDs for `target` (unchanged remote base), `head` (held checkout commit) and `tree` (approved source tree).
+   An empty patch requires the exact target commit and tree.
+2. Run `bun run pressure:continue LAUNCH CONFIG PINS --dry-run` from the reviewed engine.
+   Inspect the HOLD plan. The preview grants no retry. Keep the original pinned workflow available.
+3. Pause the dispatcher for admission. Run `bun run pressure:continue LAUNCH CONFIG PINS --continue DIGEST` in a dedicated terminal.
+   The command checks the gate, capacity, original evidence and live authority under the dispatcher lock.
+   It reserves one attempt and moves the original checkout into the private launch directory on the same filesystem.
+   It saves the original launch bytes in `pressure-continuation/original.json` before updating the active launch.
+4. Keep the foreground worker running. Resume dispatch when the worker occupies its slot.
+   The worker checks the archived source, live holder and remote refs again before starting a new native workflow.
+   It uses the original claim and delivery branch. It restores the pinned tree in a fresh clone.
+   Only the normal successful workflow can proceed to delivery.
+5. On refusal or interruption, inspect the launch, original journal and `pressure-continuation` directory.
+   Keep the reservation, archived checkout and all receipts. Do not retry or remove the assignment.

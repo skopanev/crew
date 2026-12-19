@@ -28,7 +28,7 @@ function checkSource(config, run, task, expected) {
   need(!exists(inputFile(config, task.address)) && !task.document.data.crew_overtime?.requeued &&
     !exists(path.join(config.stateDir, 'overtime-recovery', run.executionId)), 'another recovery is present');
 }
-function verifyMerge(tmp, repo, input, ticket, repair, expected, strict) {
+export function verifyMerge(tmp, repo, input, ticket, repair, expected, strict) {
   const env = {PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
     GIT_OPTIONAL_LOCKS: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1',
     GIT_INDEX_FILE: path.join(tmp, 'index')};

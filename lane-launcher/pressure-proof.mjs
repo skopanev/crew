@@ -1,0 +1,100 @@
+// Only a single, proven pressure stop before review can continue under its original claim.
+import fs from 'node:fs';
+import path from 'node:path';
+import {isDeepStrictEqual as equal} from 'node:util';
+import {bytes, directory, exists, json, marker, need, policy, policyFor, sha} from './host-pressure.mjs';
+import {hostWriterGone} from './host-cleanup.mjs';
+import {pressureEvidence} from './pressure-invocation.mjs';
+import {overtimeContexts} from './overtime-policy.mjs';
+import {alive} from './runtime.mjs';
+import {checkoutPath, laneGit} from './retained-checkout.mjs';
+import {laneAssignee} from './claim-files.mjs';
+import {executionId} from './joppa-common.mjs';
+import {workflowDigest, workflowTreeDigest, supportsOvertimeRecovery} from './workflow-config.mjs';
+
+function history(run, record) {
+  const root = directory(run.runFolder), names = fs.readdirSync(root);
+  need(root === path.join(directory(run.hostStartup.control), 'runs') && names.length === 1,
+    'expected one native run');
+  const folder = directory(path.join(root, names[0])), artifacts = directory(path.join(folder, 'artifacts'));
+  const journal = bytes(path.join(folder, 'journal.jsonl')), outcome = bytes(path.join(folder, 'outcome.json'));
+  const terminal = JSON.parse(outcome), origin = json(path.join(artifacts, 'origin.json'));
+  const rows = journal.toString().trim().split('\n').map(line => JSON.parse(line));
+  const route = [['prepare', 'READY'], ['create_worktree', 'READY'], ['implement_code', 'HOLD']];
+  if (rows.length === 5) route.splice(2, 1, ['implement_code', 'OK'], ['prepare_review', 'HOLD']);
+  route.push(['notify_failure', '__default__']);
+  const steps = route.map(([node], i) => String(i + 1).padStart(3, '0') + '-' + node);
+  const binding = record.stops[0].binding, index = route.length - 2;
+  need(terminal.outcome === 'failed' && terminal.exit_code === run.result.code &&
+    terminal.error?.code === 'SIGNAL_FAIL' && terminal.error.node === 'notify_failure' &&
+    equal(rows.map(row => [row.node, row.signal]), route) &&
+    rows.every((row, i) => row.step === i + 1 && row.attempts === 1 && row.fallback === false && !row.inputs_total) &&
+    equal(fs.readdirSync(directory(path.join(folder, 'steps'))).sort(), steps) &&
+    !binding.seat && binding.folder === folder && binding.step === index + 1 &&
+    binding.attempt === String(index + 1).padStart(3, '0') + '.p1' && binding.node === route[index][0] &&
+    origin.node === binding.node && origin.signal === 'HOLD' && !origin.previous &&
+    !['landing.txt', 'tester-offer.json', 'verification.txt'].some(name => exists(path.join(artifacts, name))) &&
+    record.snapshot.patch === path.join(artifacts, 'recovery.patch'), 'ambiguous history, retry or publication');
+  return {journal: sha(journal), outcome: sha(outcome), origin: sha(JSON.stringify(origin))};
+}
+
+function source(run, checkout, pins) {
+  const owner = run.discardCheckout, saved = run.hostCheckout, proof = json(saved.file);
+  const stat = fs.lstatSync(directory(checkout)), dot = directory(path.join(checkout, '.git'));
+  const gitStat = fs.lstatSync(dot);
+  need(owner.path === checkoutPath(run) && !owner.removed && !owner.discardedPath &&
+    saved.checkout === owner.path && saved.sha256 === sha(bytes(saved.file)) &&
+    proof.checkout === owner.path && proof.executionId === run.executionId && proof.source === run.repository.path &&
+    [owner, saved, proof].every(s => s.dev === stat.dev && s.ino === stat.ino) &&
+    proof.git.dev === gitStat.dev && proof.git.ino === gitStat.ino, 'checkout identity changed');
+  const env = {PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+    GIT_OPTIONAL_LOCKS: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1'};
+  const git = laneGit(checkout, {env});
+  need(sha(git('remote', 'get-url', 'origin')) === proof.origin &&
+    git('symbolic-ref', '-q', 'HEAD') === 'refs/heads/ticket-' + run.executionId &&
+    git('rev-parse', '--verify', 'HEAD^{commit}') === pins.head &&
+    git('rev-parse', '--verify', 'HEAD^{tree}') === pins.tree &&
+    bytes(path.join(dot, 'lane-base')).toString().trim() === pins.target &&
+    !git('status', '--porcelain', '--untracked-files=all', '--ignored') &&
+    !git('ls-files', '-v').split('\n').some(row => /^[a-zS] /.test(row)) &&
+    !git('for-each-ref', '--format=%(refname)', 'refs/stash', 'refs/replace'), 'branch, tree or checkout changed');
+  git('merge-base', '--is-ancestor', pins.target, pins.head);
+  return {index: sha(bytes(path.join(dot, 'index'))), gitConfig: sha(bytes(path.join(dot, 'config'))), origin: proof.origin};
+}
+
+export function proveHold(run, dir, pins, checkout) {
+  const {claim, result, workflow, pressureHold: hold, config} = run, ticket = claim.ticket;
+  need(result?.status === 'held' && result.reasonCode === 'HOST_PRESSURE' && result.held === true &&
+    result.released === false && result.blocked === false && result.completed === false &&
+    result.code === 2 && Number.isFinite(Date.parse(result.finishedAt)) && !result.signal &&
+    !result.publicationUncertain && !result.cleanupError && !result.handoffPending && !result.postLandWarning &&
+    !run.pressureContinuation && !run.repairDelivery && !run.retained && !run.resume && !run.finalizeOnly &&
+    !run.recovery && !run.deferredOutcome && !run.interruptedRecovery && !run.outcomeRecovery &&
+    !Object.keys(run).some(key => key !== 'claimRequest' && /Request$|Confirmed$/.test(key)) &&
+    run.hostStartup.holdProtocol === 1 && !hold.error && !alive(run.worker.pid) && hostWriterGone(run) &&
+    !marker(config.sharedLockDir), 'expected a stopped, confirmed host hold');
+  need(claim.runId === pins.run && path.basename(dir) === pins.run && claim.assignee === laneAssignee(pins.run) &&
+    claim.workspace === run.workspace && claim.actor === run.joppaWorker.actor && claim.status === 'in_progress' &&
+    claim.address === pins.task && run.task === pins.task && claim.id === executionId(pins.task) &&
+    run.executionId === claim.id && claim.revision === pins.revision && claim.tasks[0].revision === pins.revision &&
+    ticket.address === pins.task && ticket.revision === pins.revision && equal(ticket, {...claim.tasks[0].ticket, bindingNodeLimit: ticket.bindingNodeLimit}) &&
+    !ticket.tasks && !ticket.integrationRepair && !ticket.recovery && !ticket.readyBranch && !ticket.overtimeRecovery &&
+    run.deliveryBranch === 'ticket-' + claim.id + '-' + pins.run && run.recoveryBase === pins.target &&
+    path.dirname(run.hostStartup.control) === dir && run.hostCheckout.file === path.join(dir, 'host-checkout.json'),
+  'expected one original source claim');
+  need(workflow.digest === workflowDigest(workflow.file) && workflow.digest === workflowDigest(workflow.source) &&
+    workflow.treeDigest === workflowTreeDigest(workflow.root) && supportsOvertimeRecovery(workflow.file) &&
+    config.workflow === workflow.file, 'pinned workflow changed');
+  const root = run.hostStartup.control, stops = pressureEvidence(root);
+  need(stops.length === 1 && equal(policy(root), policyFor(run)), 'stop or original policy changed');
+  const episode = stops[0].source.episode;
+  need(hold.receipt === path.join(config.stateDir, 'pressure-holds', claim.id, episode + '.json'), 'wrong hold receipt');
+  const receipt = bytes(hold.receipt), record = JSON.parse(receipt);
+  need(equal(record, {schema: 1, claim: policyFor(run), episode, stops, snapshot: hold.snapshot,
+    contexts: overtimeContexts(claim.contexts), repository: run.repository.id}), 'hold receipt changed');
+  const historyProof = history(run, record), patch = bytes(hold.snapshot.patch);
+  need(hold.snapshot.base === pins.target && hold.snapshot.tree === pins.tree &&
+    hold.snapshot.sha256 === pins.sha256 && pins.sha256 === sha(patch) &&
+    (patch.length > 0 || pins.head === pins.target), 'different saved source');
+  return {...historyProof, ...source(run, checkout, pins), receipt: sha(receipt), size: patch.length};
+}

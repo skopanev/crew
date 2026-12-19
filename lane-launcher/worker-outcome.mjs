@@ -35,7 +35,7 @@ export function cleanupWorkerResources({run, result, child, secrets, folders, an
     }
   }
   try {
-    if (fs.existsSync(path.join(checkout, '.git')) && fs.lstatSync(path.join(checkout, '.git')).isDirectory() && writerGone(run, checkout)) {
+    if (!run.pressureContinuation && fs.existsSync(path.join(checkout, '.git')) && fs.lstatSync(path.join(checkout, '.git')).isDirectory() && writerGone(run, checkout)) {
       // Preserve source and recovery evidence. Remove only ignored build output of this stopped lane.
       const removed = laneGit(checkout, {allowInProgress:true, allowAlternates:true})('clean', '-fdX', '--',
         ':(glob)**/node_modules', ':(glob)**/dist', ':(glob)**/*.tsbuildinfo');

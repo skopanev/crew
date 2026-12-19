@@ -63,8 +63,19 @@ function restoreSource({artifacts, ticket, recovery, checkout, cleanEnv, git, he
     need(isDeepStrictEqual(record, adoption) && adoption.digest === proof.pressure.digest &&
       claim.claimed && claim.runId === adoption.run && claim.assignee === adoption.assignee &&
       claim.tasks.length === 1 && claim.tasks[0].address === ticket.address && claim.tasks[0].revision === adoption.revision &&
-      isDeepStrictEqual(claim.ticket, ticket) && head === proof.pressure.target && bytes.length > 0,
+      isDeepStrictEqual(claim.ticket, ticket) && head === proof.pressure.target &&
+      (bytes.length > 0 || proof.pressure.empty === true && proof.base === head),
     'pressure claim or target differs');
+    if (!bytes.length) {
+      const merged = git('rev-parse', '--verify', 'HEAD^{tree}');
+      need(merged === proof.pressure.tree && !git('status', '--porcelain', '--untracked-files=all', '--ignored'),
+        'expected an unchanged target tree');
+      for (const name of ['attempt.json', 'restored.json'])
+        fs.writeFileSync(path.join(directory, name), JSON.stringify({...adoption, head, merged}),
+          {flag: 'wx', mode: 0o600, flush: true});
+      report.mergedTree = merged;
+      return true;
+    }
   }
   if (!bytes.length) return false;
   git('merge-base', '--is-ancestor', proof.base, head);

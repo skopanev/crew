@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {admitContinuation, beforeContinuation, holdContinuation} from './pressure-continue.mjs';
 import {scheduleRetention} from './run-retention.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,7 +35,6 @@ import {cleanupTerminalScratch} from './terminal-scratch.mjs';
 
 const stateFile = path.resolve(process.argv[2]);
 const dir = path.dirname(stateFile);
-// The worker owns this state after dispatch. The launcher must not change it while the worker lives.
 const lock = path.join(dir, 'worker.lock');
 try { fs.mkdirSync(lock); }
 catch (error) {
@@ -47,7 +47,8 @@ let run = read(stateFile);
 requireLaneRuntimeReady(run.config);
 const host = run.config.laneRuntime === 'host';
 if (host && (run.resume || run.finalizeOnly)) throw new Error('HOST_RUNTIME: native resume is unsupported; no Task was claimed');
-if (run.worker || run.claimRequest || run.result) {
+if (process.argv[5] === '--continue') run = await admitContinuation(stateFile, ...process.argv.slice(3));
+else if (run.worker || run.claimRequest || run.result || run.pressureContinuation) {
   console.error('Joppa run already started. Inspect its claim and publication before retrying.');
   process.exit(2);
 }
@@ -124,16 +125,16 @@ try {
   save(stateFile, run);
   fs.mkdirSync(run.runFolder, {recursive: true});
   await checkStartupPressure(run, () => save(stateFile, run));
-  // A retained checkout of this Task runs only after validation. Otherwise run.sh refuses it with exit 73.
-  const reuseHead = run.claim.ticket.readyBranch ? '' : await prepareReuse(run, dir, announce, () => save(stateFile, run));
+  const reuseHead = run.pressureContinuation || run.claim.ticket.readyBranch ? '' : await prepareReuse(run, dir, announce, () => save(stateFile, run));
   if (run.config.discardFailedWorktree === true) {
     run.recoveryBase = await repositoryGit(run.config, run.repository,
       ['rev-parse', '--verify', `refs/remotes/origin/${run.repository.targetBranch}^{commit}`]);
     save(stateFile, run);
   }
-  await clearPreviousCheckout(run, dir, () => save(stateFile, run), announce);
+  if (!run.pressureContinuation) await clearPreviousCheckout(run, dir, () => save(stateFile, run), announce);
   await guardTaskClaims(run, () => save(stateFile, run));
   const ownedCheckout = prepareDiscardCheckout(run, () => save(stateFile, run));
+  if (run.pressureContinuation && !ownedCheckout) throw new Error('Continuation checkout already exists');
   const claimFile = writeLaunchClaim(run, dir);
   readerDir = host ? '' : prepareClaimReader(run);
   {
@@ -143,11 +144,11 @@ try {
     hooksDir = hooks.dir;
     hooksFile = hooks.settingsFile;
   }
-  // Dedicated process group lets a stopped worker stop all of its shell children.
   const started = Date.now();
   const native = host ? await prepareNativeLane(run, dir, {claimFile, reuseHead, ownedCheckout, hooksFile,
     signal: claimAbort.signal, trustedSecrets}) : null;
   if (native) { run.args = native.args; save(stateFile, run); }
+  if (run.pressureContinuation) await beforeContinuation(run, native);
   child = spawn(native?.command ?? 'bash', native?.args ?? [script, ...run.args], {cwd: native?.cwd ?? path.dirname(path.dirname(script)),
     env: native?.env ?? {...process.env, ...laneOptionsEnv(run.config), LANE_RUNS_FOLDER: run.runFolder,
       LANE_DEFERRED_ARTIFACT: run.config.deferredOutcome?.artifact || '',
@@ -193,9 +194,8 @@ try {
   if (result.status !== 'exited') {
     artifacts = failureDetails(run, announce);
   }
-  const pressureHeld = pressureOutcome(run, result, announce);
+  const pressureHeld = pressureOutcome(run, result, announce) || holdContinuation(run, result);
   if (pressureHeld) {
-    // Keep the claim and checkout until an operator verifies the saved source.
     save(stateFile, run);
   } else if (run.startupPressure) {
     const released = run.releaseConfirmed === true;
@@ -213,13 +213,12 @@ try {
   } else {
     ({result, artifacts} = await recordTaskOutcome({run, stateFile, result, artifacts, announce}));
   }
-  if (!pressureHeld && !run.startupPressure && !run.parentReleaseUnconfirmed) await releaseHeldClaim({run, stateFile, result, announce, child});
+  if (!run.pressureContinuation && !pressureHeld && !run.startupPressure && !run.parentReleaseUnconfirmed) await releaseHeldClaim({run, stateFile, result, announce, child});
   // Record completion first: closing this pane can terminate this process immediately.
   run.result = {...result, finishedAt: new Date().toISOString()};
   process.exitCode = result.code || (result.status === 'exited' || branchOutcome(run, result) ? 0 : 2);
   save(stateFile, run);
-  // Opt-in test evidence after the completed result is durable. It never changes that result.
-  if (!pressureHeld) {
+  if (!pressureHeld && !(run.pressureContinuation && result.held)) {
     removeEmptyDiscardCheckout(run, announce);
     if (run.discardCheckout?.removed) save(stateFile, run);
     if (!result.handoffPending) discardFailedCheckout(run, stateFile, announce, artifacts);
@@ -235,7 +234,6 @@ try {
       announce('[lane] Notification sent to channel');
     }
   } catch (error) {
-    // Notification delivery does not change the ticket outcome or occupy a lane slot.
     save(path.join(dir, 'notification-error.json'), {error: error.message});
     announce(`[lane] Notification failed: ${error.message}`);
   }

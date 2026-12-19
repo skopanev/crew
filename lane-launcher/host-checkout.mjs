@@ -36,7 +36,7 @@ export async function prepareHostCheckout(run, directory, {reuseHead, ownedCheck
   const proof = {schema: 1, executionId: run.executionId, checkout, source, ...identity,
     git: metadata(dotGit), head: git('rev-parse', 'HEAD'), origin: hash(origin),
     config: hash(fs.readFileSync(path.join(dotGit, 'config')))};
-  const file = path.join(fs.realpathSync(directory), 'host-checkout.json');
+  const file = path.join(fs.realpathSync(directory), run.pressureContinuation ? 'continued-checkout.json' : 'host-checkout.json');
   fs.writeFileSync(file, JSON.stringify(proof), {flag: 'wx', mode: 0o600});
   run.hostCheckout = {file, sha256: hash(fs.readFileSync(file)), checkout, dev: identity.dev, ino: identity.ino};
   return file;

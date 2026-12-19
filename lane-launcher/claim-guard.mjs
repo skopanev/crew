@@ -93,6 +93,7 @@ export async function guardTaskClaims(run, persist) {
 }
 
 export async function releaseTaskClaims(run, persist, reason) {
+  require(!run.pressureContinuation, 'Pressure continuation cannot release an existing claim');
   const objects = [];
   for (const claim of claimTasks(run)) {
     const object = await read(run, claim.address, CONTRACT_FIELDS);

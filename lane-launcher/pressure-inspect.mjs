@@ -1,0 +1,95 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import {fileURLToPath} from 'node:url';
+import {isDeepStrictEqual as equal} from 'node:util';
+import {bytes, directory, exists, json, need, sha} from './host-pressure.mjs';
+import {proveHold} from './pressure-proof.mjs';
+import {api, contractDigest} from './joppa-common.mjs';
+import {guardTaskClaims, heldBy} from './claim-guard.mjs';
+import {claimReads} from './dependencies.mjs';
+import {excludedData} from './dispatch-exclusions.mjs';
+import {nodeAssignee, excludedNodeTag} from './joppa-nodes.mjs';
+import {configFrom} from './launcher-config.mjs';
+import {command} from './runtime.mjs';
+import {checkoutPath} from './retained-checkout.mjs';
+import {repositoryGit} from './publication-guard.mjs';
+import {checkOtherInputs, pressureDirectory} from './pressure-input.mjs';
+import {verifyMerge} from './pressure-import.mjs';
+
+async function authority(run, pins, exclusions) {
+  const {claim, config} = run;
+  const read = (tool, args) => api(config, run.joppaWorker, tool, {workspace: run.workspace, ...args});
+  const {object, dependencies} = claimReads(read, [...claim.tasks, ...claim.contexts], ['parent_changed', 'blocked']);
+  const task = await object(run.task), data = task.document.data;
+  need(task.current_revision === pins.revision && task.address === run.task && heldBy(run, task) &&
+    contractDigest(task) === claim.tasks[0].digest && !task.parent_changed && task.blocked === false &&
+    data.stage === 'to_implement' && !data.delivery && !data.commit && !data.tester && !data.hold &&
+    !data.crew_overtime?.requeued && !excludedData(data, exclusions) &&
+    !excludedNodeTag(task, config.joppa.excludeTags) && (await dependencies(task.address)).ready &&
+    claim.contexts.some(row => row.address === task.document.parent), 'Task, holder or dependencies changed');
+  for (const context of claim.contexts) {
+    const node = await object(context.address);
+    need(!node.parent_changed && !node.blocked && !nodeAssignee(node), 'context unavailable');
+  }
+  // The normal guard also checks parent contracts. Its release path is disabled for this operation.
+  await guardTaskClaims({...run, pressureContinuation: true}, () => {});
+  return sha(JSON.stringify(data));
+}
+
+function patchCheck(run, pins, size) {
+  if (!size) return 0;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'held-source-'));
+  try {
+    const input = {base: pins.target, sourcePatch: run.pressureHold.snapshot.patch};
+    const result = verifyMerge(tmp, run.repository, input, run.claim.ticket, null, pins, true);
+    need(result.tree === pins.tree, 'saved tree changed');
+    return result.files;
+  } finally { fs.rmSync(tmp, {recursive: true, force: true}); }
+}
+
+export function continuationEngine() {
+  const root = fs.realpathSync(fileURLToPath(new URL('../', import.meta.url)));
+  const commit = command('git', ['-C', root, 'rev-parse', '--verify', 'HEAD^{commit}']);
+  need(!command('git', ['-C', root, 'status', '--porcelain', '--untracked-files=no']), 'engine has local changes');
+  return {root, commit, version: commit.slice(0, 7)};
+}
+
+// The second inspection uses the archived bytes and inode. It never trusts a synthetic released claim.
+export async function inspectPressure(launch, file, pinFile, {archived = false, exclusions = {}} = {}) {
+  const raw = bytes(file), config = configFrom(file, process.env, {bytes: raw});
+  const pins = json(pinFile), dir = directory(path.dirname(launch)), area = path.join(dir, 'pressure-continuation');
+  need(path.isAbsolute(launch) && path.basename(launch) === 'launch.json' &&
+    path.dirname(dir) === path.join(directory(config.stateDir), 'runs') && exists(area) === archived,
+  'wrong launch or continuation already reserved');
+  const source = archived ? path.join(directory(area), 'original.json') : launch;
+  const original = bytes(source), run = JSON.parse(original);
+  if (JSON.parse(raw).hooks === undefined) {
+    need(bytes(config.hooks).equals(bytes(run.config.hooks)), 'engine hooks changed');
+    config.hooks = run.config.hooks;
+  }
+  need(sha(original) === pins.launch && /^[a-f0-9]{40}$/.test(pins.target) && /^[a-f0-9]{40}$/.test(pins.head) &&
+    /^[a-f0-9]{40}$/.test(pins.tree) && config.laneRuntime === 'host' && config.delivery === 'branch' &&
+    config.discardFailedWorktree === true && config.lanes === 'headless' && config.launchLanes === true &&
+    config.workspace === run.workspace && config.workflow === run.workflow.source &&
+    equal(JSON.parse(JSON.stringify({...config, workflow: run.workflow.file, engine: run.config.engine})), run.config) &&
+    config.joppa.workers.some(worker => equal(worker, run.joppaWorker)) &&
+    equal(config.repositories.find(repo => repo.id === run.repositoryId), run.repository) &&
+    equal(run.repository.paths || ['.'], run.claim.ticket.paths), 'launch, engine inputs or configuration changed');
+  const engine = continuationEngine(), checkout = archived ? path.join(area, 'checkout') : checkoutPath(run);
+  const proof = proveHold(run, dir, pins, checkout);
+  const files = patchCheck(run, pins, proof.size);
+  const ref = 'refs/heads/' + run.repository.targetBranch;
+  const git = (...args) => repositoryGit(config, run.repository, args);
+  need(sha(await git('remote', 'get-url', 'origin')) === proof.origin &&
+    await git('rev-parse', '--verify', 'refs/remotes/origin/' + run.repository.targetBranch + '^{commit}') === pins.target &&
+    await git('ls-remote', '--exit-code', 'origin', ref, 'refs/heads/' + run.deliveryBranch) === pins.target + '\t' + ref,
+  'repository, target or delivery branch changed');
+  const identity = await authority(run, pins, exclusions);
+  checkOtherInputs(config, run.task, pins.run);
+  need(!exists(pressureDirectory(config, run.task)) && !exists(path.join(dir, 'deferred-cleanup.json')) &&
+    equal(proof, proveHold(run, dir, pins, checkout)) && bytes(file).equals(raw) && bytes(source).equals(original) &&
+    equal(json(pinFile), pins), 'evidence changed or another recovery exists');
+  const plan = {pins, config: sha(raw), engine, proof, files, identity};
+  return {run, original, area, plan, digest: sha(JSON.stringify(plan))};
+}

@@ -25,8 +25,13 @@ export async function verifyTarget(config, repo, target) {
 }
 
 export function checkCompetingWork(config, task, self) {
+  need(!exists(path.join(config.worktreeRoot, executionId(task))), 'existing checkout');
+  checkOtherInputs(config, task, self);
+}
+
+export function checkOtherInputs(config, task, self) {
   const id = executionId(task), root = directory(config.stateDir);
-  need(!marker(config.sharedLockDir) && !exists(path.join(config.worktreeRoot, id)) &&
+  need(!marker(config.sharedLockDir) &&
     !exists(inputFile(config, task)) && !exists(path.join(root, 'overtime-recovery', id)), 'competing work or host pressure');
   const manual = path.join(config.sourceRoot, '.medulla', 'manual-fixes');
   need(!exists(manual) || !fs.readdirSync(directory(manual)).some(name => name.startsWith(task.replace(':', '-') + '.')),

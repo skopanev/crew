@@ -22,6 +22,7 @@
     "repair:admission": "bun lane-launcher/admission-return.mjs",
     "repair:last": "bun lane-launcher/last-member.mjs",
     "repair:group": "bun lane-launcher/group-return.mjs",
+    "pressure:continue": "bun lane-launcher/pressure-cli.mjs",
     "pressure:import": "bun lane-launcher/pressure-stage.mjs",
     "infra:recover": "bun lane-launcher/infra-rearm.mjs",
     "auditor:context": "bun ac-auditor/context.mjs",
