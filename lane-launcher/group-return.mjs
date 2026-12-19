@@ -15,6 +15,30 @@ import {taskRepositoryChoice} from './task-contract.mjs';
 import {configFrom} from './launcher-config.mjs';
 import {groupFolder, hash, need, plain, verifyPins} from './group-repair.mjs';
 
+// Validate the full merge chain and original gate evidence after checkout cleanup.
+export function verifyPrepush(root, state, repo, pins) {
+  const check = state.checked, proof = check.prepushFailure;
+  let head = state.base;
+  const merged = new Set();
+  for (const step of state.mergeOrder) {
+    need(step.before === head && pins.some(pin => pin.branch === step.branch && pin.head === step.head) &&
+      !merged.has(step.head), 'Invalid merge history');
+    merged.add(step.head);
+    head = step.after;
+  }
+  need(merged.size === pins.length && head === check.commit, 'Incomplete group merge history');
+  const receiptFile = path.resolve(check.receipt), folder = path.dirname(receiptFile);
+  need(folder.startsWith(path.join(root, 'checks') + path.sep) && path.basename(receiptFile) === 'receipt.json' &&
+    path.dirname(proof.log) === folder, 'The receipt or log leaves the original gate');
+  const receipt = plain(receiptFile), log = plain(proof.log);
+  const candidate = {commit: check.commit, tree: check.tree, heads: pins};
+  need(check.attempt.startsWith(path.join(root, 'checks') + path.sep) &&
+    hash(receipt) === proof.receiptHash && hash(log) === proof.logHash &&
+    equal(recordedPrepushProof(state, repo, candidate, check.attempt, receiptFile, JSON.parse(receipt)), proof),
+  'The prepush receipt or log does not match the retained proof');
+  return {receipt, log};
+}
+
 async function groupProof(lander, run, task) {
   need(/^[A-Za-z0-9_-]+$/.test(run), 'Use the full run folder name');
   const root = path.join(lander.runs_folder, run, 'artifacts');
@@ -34,24 +58,7 @@ async function groupProof(lander, run, task) {
   need(selected && new Set(heads).size === pins.length &&
     new Set(pins.map(pin => pin.address)).size === pins.length &&
     equal(cachedPrepush(repo, state.base, heads), proof), 'The selected group lacks a matching cached refusal');
-  let head = state.base;
-  const merged = new Set();
-  for (const step of state.mergeOrder) {
-    need(step.before === head && pins.some(pin => pin.branch === step.branch && pin.head === step.head) &&
-      !merged.has(step.head), 'Invalid merge history');
-    merged.add(step.head);
-    head = step.after;
-  }
-  need(merged.size === pins.length && head === check.commit, 'Incomplete group merge history');
-  const receiptFile = path.resolve(check.receipt), folder = path.dirname(receiptFile);
-  need(folder.startsWith(path.join(root, 'checks') + path.sep) && path.basename(receiptFile) === 'receipt.json' &&
-    path.dirname(proof.log) === folder, 'The receipt or log leaves the original gate');
-  const receipt = plain(receiptFile), log = plain(proof.log);
-  const candidate = {commit: check.commit, tree: check.tree, heads: pins};
-  need(check.attempt.startsWith(path.join(root, 'checks') + path.sep) &&
-    hash(receipt) === proof.receiptHash && hash(log) === proof.logHash &&
-    equal(recordedPrepushProof(state, repo, candidate, check.attempt, receiptFile, JSON.parse(receipt)), proof),
-  'The prepush receipt or log does not match the retained proof');
+  const {receipt, log} = verifyPrepush(root, state, repo, pins);
   let sizeRefusal;
   // Determine participation from the entire original merge, before narrowing any live revision guards.
   if (proof.early === true && repo.prepushFailure.early?.phase === 'early-max-lines') {

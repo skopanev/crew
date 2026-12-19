@@ -38,6 +38,7 @@
     "test-author": "bun test-author-joppa/preview.mjs",
     "environment": "bun lane-launcher/environment.mjs",
     "lander:status": "bun lander/status.mjs",
+    "lander:recover-prepush": "bun lander/recover-prepush.mjs",
     "lander:stage": "bun lander/lander.mjs",
     "lander:complete-ac": "bun lander/ac-completion.mjs",
     "mcp": "bun planning-joppa/mcp-main.mjs",

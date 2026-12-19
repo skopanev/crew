@@ -1,5 +1,20 @@
 # Lander
 
+## Release a stopped prepush batch
+
+Use this recovery only for a finished batch that stopped at publication because an owning AC was unavailable.
+The first full check must have a verified prepush refusal for every original head in one candidate.
+The command refuses partial landings, rebuilds, changed heads, changed ownership, different revisions and earlier publication or release attempts.
+
+1. Use the original host and the full native run directory name.
+2. Run `bun run lander:recover-prepush LANDER.json RUN --dry-run`.
+3. Compare the owner and every Task revision with the confirmed claim. Review the digest before release.
+4. Run `bun run lander:recover-prepush LANDER.json RUN --apply DIGEST` only after approval.
+5. Check `artifacts/release.json` and `artifacts/result.json`. If confirmation fails, inspect the saved request before further action.
+
+The command locks the stopped run and repeats the checks. One revision-guarded batch clears only Task assignees.
+It preserves the failed outcome, AC stop, delivery data, stages and counters. It does not publish a landing.
+
 ## Use the full gate evidence
 
 Set each repository's `failureReviewFolder` to a persistent absolute directory outside the repository and the run folders.
