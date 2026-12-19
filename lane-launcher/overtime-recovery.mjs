@@ -14,6 +14,12 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const plain = file => fs.lstatSync(file).isFile() && fs.realpathSync(file) === file;
 const identity = run => JSON.stringify([run.workspace, run.config.joppa.url, run.repository.id,
   run.repository.path, run.repository.targetBranch]);
+// Queue priority does not change the work in a saved patch.
+function recoveryContract(object) {
+  const data = {...object.document.data};
+  delete data.priority;
+  return contractDigest({...object, document: {...object.document, data}});
+}
 function sync(file) {
   const fd = fs.openSync(file, 'r');
   try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
@@ -35,7 +41,7 @@ export function preserveOvertimeWork(run, stateFile, artifacts, object) {
   need(plain(patch) && digest(fs.readFileSync(patch)) === snapshot.sha256, 'Saved recovery patch differs');
   sync(patch);
   const proof = {patch, sha256: snapshot.sha256, bytes: bytes.length, base: snapshot.base,
-    task: object.address, contract: contractDigest(object), contexts: overtimeContexts(run.claim.contexts),
+    task: object.address, contract: recoveryContract(object), contexts: overtimeContexts(run.claim.contexts),
     identity: identity(run)};
   const manifest = path.join(directory, 'recovery.json');
   if (fs.existsSync(manifest)) need(plain(manifest) &&
@@ -58,7 +64,9 @@ export function savedRecoveryInput(config, object, contexts, repository, proof) 
   need(fs.realpathSync(directory) === directory && plain(manifest) &&
     isDeepStrictEqual(JSON.parse(fs.readFileSync(manifest, 'utf8')), proof), 'Task recovery differs from its host manifest');
   const expected = JSON.stringify([config.workspace, config.joppa.url, repository.id, repository.path, repository.targetBranch]);
-  need(proof.task === object.address && proof.contract === contractDigest(object) && proof.identity === expected,
+  // Old manifests include priority. Keep exact matching for those manifests.
+  need(proof.task === object.address && proof.identity === expected &&
+    (proof.contract === contractDigest(object) || proof.contract === recoveryContract(object)),
     'Task or repository changed');
   if (Array.isArray(contexts) && proof.contexts !== overtimeContexts(contexts)) {
     throw Object.assign(new Error('OVERTIME_RECOVERY: Acceptance context changed; return this Task to planning'),
