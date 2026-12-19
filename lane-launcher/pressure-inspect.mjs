@@ -4,7 +4,7 @@ import os from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {bytes, directory, exists, json, need, sha} from './host-pressure.mjs';
-import {proveHold} from './pressure-proof.mjs';
+import {heldSource, proveHold} from './pressure-proof.mjs';
 import {api, contractDigest} from './joppa-common.mjs';
 import {guardTaskClaims, heldBy} from './claim-guard.mjs';
 import {claimReads} from './dependencies.mjs';
@@ -17,9 +17,26 @@ import {repositoryGit} from './publication-guard.mjs';
 import {checkOtherInputs, pressureDirectory} from './pressure-input.mjs';
 import {verifyMerge} from './pressure-import.mjs';
 
-async function authority(run, pins, exclusions) {
+const oid = value => /^[a-f0-9]{40}$/.test(value ?? '');
+// A held Task can wait while the owner changes selection scope or labels. Other inputs stay exact.
+function comparable(config, moved) {
+  const copy = JSON.parse(JSON.stringify(config));
+  if (!moved) return copy;
+  for (const key of ['urgent_in_scope', 'urgent_tag', 'idle_reason_labels']) delete copy[key];
+  if (copy.joppa?.filter) delete copy.joppa.filter.parent;
+  return copy;
+}
+
+async function authority(run, pins, exclusions, scope) {
   const {claim, config} = run;
   const read = (tool, args) => api(config, run.joppaWorker, tool, {workspace: run.workspace, ...args});
+  if (scope) {
+    // The current selection scope must still contain this holder and Task.
+    const listed = await read('joppa_objects', {...scope, kind: 'task',
+      data: {...scope.data, assignee: claim.assignee}, fields: ['revision']});
+    need(listed.items?.length === 1 && listed.items[0].address === run.task && !listed.next_cursor,
+      'Task left the current selection scope');
+  }
   const {object, dependencies} = claimReads(read, [...claim.tasks, ...claim.contexts], ['parent_changed', 'blocked']);
   const task = await object(run.task), data = task.document.data;
   need(task.current_revision === pins.revision && task.address === run.task && heldBy(run, task) &&
@@ -41,9 +58,9 @@ function patchCheck(run, pins, size) {
   if (!size) return 0;
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'held-source-'));
   try {
-    const input = {base: pins.target, sourcePatch: run.pressureHold.snapshot.patch};
+    const input = {base: heldSource(pins).base, sourcePatch: run.pressureHold.snapshot.patch};
     const result = verifyMerge(tmp, run.repository, input, run.claim.ticket, null, pins, true);
-    need(result.tree === pins.tree, 'saved tree changed');
+    need(result.tree === heldSource(pins).tree, 'saved tree changed');
     return result.files;
   } finally { fs.rmSync(tmp, {recursive: true, force: true}); }
 }
@@ -63,7 +80,9 @@ export async function inspectPressure(launch, file, pinFile, {archived = false, 
     path.dirname(dir) === path.join(directory(config.stateDir), 'runs') && exists(area) === archived,
   'wrong launch or continuation already reserved');
   const source = archived ? path.join(directory(area), 'original.json') : launch;
-  const original = bytes(source), run = JSON.parse(original);
+  const original = bytes(source), run = JSON.parse(original), moved = pins.base !== undefined;
+  need(moved ? oid(pins.base) && oid(pins.held) && pins.base !== pins.target : pins.held === undefined,
+    'invalid moved target pins');
   if (JSON.parse(raw).hooks === undefined) {
     need(bytes(config.hooks).equals(bytes(run.config.hooks)), 'engine hooks changed');
     config.hooks = run.config.hooks;
@@ -72,7 +91,7 @@ export async function inspectPressure(launch, file, pinFile, {archived = false, 
     /^[a-f0-9]{40}$/.test(pins.tree) && config.laneRuntime === 'host' && config.delivery === 'branch' &&
     config.discardFailedWorktree === true && config.lanes === 'headless' && config.launchLanes === true &&
     config.workspace === run.workspace && config.workflow === run.workflow.source &&
-    equal(JSON.parse(JSON.stringify({...config, workflow: run.workflow.file, engine: run.config.engine})), run.config) &&
+    equal(comparable({...config, workflow: run.workflow.file, engine: run.config.engine}, moved), comparable(run.config, moved)) &&
     config.joppa.workers.some(worker => equal(worker, run.joppaWorker)) &&
     equal(config.repositories.find(repo => repo.id === run.repositoryId), run.repository) &&
     equal(run.repository.paths || ['.'], run.claim.ticket.paths), 'launch, engine inputs or configuration changed');
@@ -85,7 +104,7 @@ export async function inspectPressure(launch, file, pinFile, {archived = false, 
     await git('rev-parse', '--verify', 'refs/remotes/origin/' + run.repository.targetBranch + '^{commit}') === pins.target &&
     await git('ls-remote', '--exit-code', 'origin', ref, 'refs/heads/' + run.deliveryBranch) === pins.target + '\t' + ref,
   'repository, target or delivery branch changed');
-  const identity = await authority(run, pins, exclusions);
+  const identity = await authority(run, pins, exclusions, moved && config.joppa.filter);
   checkOtherInputs(config, run.task, pins.run);
   need(!exists(pressureDirectory(config, run.task)) && !exists(path.join(dir, 'deferred-cleanup.json')) &&
     equal(proof, proveHold(run, dir, pins, checkout)) && bytes(file).equals(raw) && bytes(source).equals(original) &&

@@ -38,7 +38,11 @@ function history(run, record) {
   return {journal: sha(journal), outcome: sha(outcome), origin: sha(JSON.stringify(origin))};
 }
 
+// Without pins.base the held source and the continuation share one target.
+export const heldSource = pins => pins.base === undefined ? {base: pins.target, tree: pins.tree} : {base: pins.base, tree: pins.held};
+
 function source(run, checkout, pins) {
+  const held = heldSource(pins);
   const owner = run.discardCheckout, saved = run.hostCheckout, proof = json(saved.file);
   const stat = fs.lstatSync(directory(checkout)), dot = directory(path.join(checkout, '.git'));
   const gitStat = fs.lstatSync(dot);
@@ -53,17 +57,17 @@ function source(run, checkout, pins) {
   need(sha(git('remote', 'get-url', 'origin')) === proof.origin &&
     git('symbolic-ref', '-q', 'HEAD') === 'refs/heads/ticket-' + run.executionId &&
     git('rev-parse', '--verify', 'HEAD^{commit}') === pins.head &&
-    git('rev-parse', '--verify', 'HEAD^{tree}') === pins.tree &&
-    bytes(path.join(dot, 'lane-base')).toString().trim() === pins.target &&
+    git('rev-parse', '--verify', 'HEAD^{tree}') === held.tree &&
+    bytes(path.join(dot, 'lane-base')).toString().trim() === held.base &&
     !git('status', '--porcelain', '--untracked-files=all', '--ignored') &&
     !git('ls-files', '-v').split('\n').some(row => /^[a-zS] /.test(row)) &&
     !git('for-each-ref', '--format=%(refname)', 'refs/stash', 'refs/replace'), 'branch, tree or checkout changed');
-  git('merge-base', '--is-ancestor', pins.target, pins.head);
+  git('merge-base', '--is-ancestor', held.base, pins.head);
   return {index: sha(bytes(path.join(dot, 'index'))), gitConfig: sha(bytes(path.join(dot, 'config'))), origin: proof.origin};
 }
 
 export function proveHold(run, dir, pins, checkout) {
-  const {claim, result, workflow, pressureHold: hold, config} = run, ticket = claim.ticket;
+  const {claim, result, workflow, pressureHold: hold, config} = run, ticket = claim.ticket, held = heldSource(pins);
   need(result?.status === 'held' && result.reasonCode === 'HOST_PRESSURE' && result.held === true &&
     result.released === false && result.blocked === false && result.completed === false &&
     result.code === 2 && Number.isFinite(Date.parse(result.finishedAt)) && !result.signal &&
@@ -79,7 +83,7 @@ export function proveHold(run, dir, pins, checkout) {
     run.executionId === claim.id && claim.revision === pins.revision && claim.tasks[0].revision === pins.revision &&
     ticket.address === pins.task && ticket.revision === pins.revision && equal(ticket, {...claim.tasks[0].ticket, bindingNodeLimit: ticket.bindingNodeLimit}) &&
     !ticket.tasks && !ticket.integrationRepair && !ticket.recovery && !ticket.readyBranch && !ticket.overtimeRecovery &&
-    run.deliveryBranch === 'ticket-' + claim.id + '-' + pins.run && run.recoveryBase === pins.target &&
+    run.deliveryBranch === 'ticket-' + claim.id + '-' + pins.run && run.recoveryBase === held.base &&
     path.dirname(run.hostStartup.control) === dir && run.hostCheckout.file === path.join(dir, 'host-checkout.json'),
   'expected one original source claim');
   need(workflow.digest === workflowDigest(workflow.file) && workflow.digest === workflowDigest(workflow.source) &&
@@ -93,8 +97,8 @@ export function proveHold(run, dir, pins, checkout) {
   need(equal(record, {schema: 1, claim: policyFor(run), episode, stops, snapshot: hold.snapshot,
     contexts: overtimeContexts(claim.contexts), repository: run.repository.id}), 'hold receipt changed');
   const historyProof = history(run, record), patch = bytes(hold.snapshot.patch);
-  need(hold.snapshot.base === pins.target && hold.snapshot.tree === pins.tree &&
+  need(hold.snapshot.base === held.base && hold.snapshot.tree === held.tree &&
     hold.snapshot.sha256 === pins.sha256 && pins.sha256 === sha(patch) &&
-    (patch.length > 0 || pins.head === pins.target), 'different saved source');
+    (patch.length > 0 || pins.base === undefined && pins.head === pins.target), 'different saved source');
   return {...historyProof, ...source(run, checkout, pins), receipt: sha(receipt), size: patch.length};
 }

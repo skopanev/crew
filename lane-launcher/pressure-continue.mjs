@@ -14,7 +14,8 @@ function restoreInput(state) {
   const {run, area, plan: {pins, proof}, digest} = state;
   const adoption = {digest, run: pins.run, assignee: run.claim.assignee, revision: pins.revision};
   const patch = path.join(area, 'recovery.patch');
-  const manifest = {task: pins.task, patch, base: pins.target, sha256: pins.sha256, bytes: proof.size,
+  // The restore applies the saved patch to its own base, then merges it with the current target.
+  const manifest = {task: pins.task, patch, base: pins.base ?? pins.target, sha256: pins.sha256, bytes: proof.size,
     pressure: {digest, target: pins.target, tree: pins.tree, empty: !proof.size}};
   return {...manifest, sourcePatch: patch, hostDirectory: area, adoption};
 }
