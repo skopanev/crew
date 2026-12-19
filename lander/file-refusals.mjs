@@ -15,7 +15,7 @@ const plain = file => {
 };
 
 // Match only complete diagnostics from the verified early phase. The marker counts checked files, not violations.
-function diagnostics(repo, proof, strict) {
+export function diagnostics(repo, proof, strict) {
   const {log, base, heads, commit, tree} = proof;
   if (!oid(commit) || !oid(tree) || path.basename(log) !== '1.log') return [];
   const file = path.join(path.dirname(log), 'receipt.json');
@@ -80,7 +80,7 @@ function baseFits(text, limit, name, policy) {
 }
 
 // Memoize by the pinned base and head only within one queue read. Git never fetches missing objects.
-export function sizeAttribution(repo, signal) {
+export function sizeAttribution(repo, signal, checkedTarget) {
   const changes = new Map(), baselines = new Map();
   const git = async (...args) => {
     const {stdout} = await exec('git', ['--no-replace-objects', '-C', repo.path, ...args],
@@ -104,7 +104,10 @@ export function sizeAttribution(repo, signal) {
     const entry = await git('ls-tree', '-z', base, '--', ':(literal)' + name);
     if (!entry) return '';
     const blob = entry.split('\t', 1)[0].match(/^100(?:644|755) blob ([a-f0-9]+)$/)?.[1];
-    if (oid(blob) && baseFits(await git('cat-file', 'blob', blob), limit, name, repo.prepushFailure)) return entry;
+    if (!oid(blob)) return;
+    // A strict replay can prove the exact target blob and limit with ESLint.
+    if (checkedTarget?.base === base && equal(checkedTarget.files.get(name), {blob, limit})) return entry;
+    if (baseFits(await git('cat-file', 'blob', blob), limit, name, repo.prepushFailure)) return entry;
   };
   const entryAt = (base, name, limit) => {
     const id = JSON.stringify([base, name, limit]);

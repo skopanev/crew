@@ -13,11 +13,19 @@ const fs = require('node:fs');
 (async () => {
   const engine = new ESLint({overrideConfigFile: 'eslint.max-lines.config.mjs'});
   const results = [];
-  for (const {filePath, source} of JSON.parse(fs.readFileSync(0, 'utf8'))) {
+  for (const {filePath, source, replay} of JSON.parse(fs.readFileSync(0, 'utf8'))) {
     const rows = await engine.lintText(source, {filePath, warnIgnored: false});
     if (rows.length !== 1) throw Error('Expected one checked file: ' + filePath);
     const {messages, errorCount, fatalErrorCount} = rows[0];
-    results.push({filePath, messages, errorCount, fatalErrorCount});
+    const row = {filePath, messages, errorCount, fatalErrorCount};
+    if (replay) {
+      const rule = (await engine.calculateConfigForFile(filePath)).rules['max-lines'];
+      if (rule?.[0] !== 2 || rows[0].suppressedMessages?.some(m => m.ruleId === 'max-lines')) {
+        throw Error('Expected an active size rule for ' + filePath);
+      }
+      row.limit = rule[1]?.max ?? rule[1];
+    }
+    results.push(row);
   }
   console.log(JSON.stringify({version: ESLint.version, results}));
 })().catch(error => { console.error(error.message); process.exitCode = 1; });
@@ -25,6 +33,9 @@ const fs = require('node:fs');
 
 export async function checkSize(repo, prior, base) {
   const {head} = prior.delivery, policy = repo.prepushFailure;
+  const replay = base === prior.base;
+  if (replay) need(prior.proof.base === base && prior.proof.heads.includes(head) && prior.sizeRefusal.length,
+    'Missing original size diagnostics or head');
   need(policy?.version === 'max-lines-1' && policy.version === prior.proof.version && policy.exitCode === 2 &&
     policy.early?.phase === 'early-max-lines' && policy.early.marker === 'LANDER_EARLY_MAX_LINES_FAILED',
   'Expected the original early size policy');
@@ -62,7 +73,7 @@ export async function checkSize(repo, prior, base) {
         need(id, 'Expected a regular script file');
         const source = git('cat-file', 'blob', id).toString();
         need(!source.includes('\uFFFD'), 'Ambiguous script encoding');
-        inputs.push({filePath: name, source});
+        inputs.push({filePath: name, source, replay});
         return id;
       };
       files.push({name, original: blob(base), merged: blob(tree)});
@@ -72,18 +83,23 @@ export async function checkSize(repo, prior, base) {
     const {version, results} = JSON.parse(log);
     need(version && results.length === inputs.length, 'Incomplete lint results');
     const proof = {version: policy.version, early: true, base, heads: [head], tree, logHash: hash(log)};
-    const match = sizeAttribution(repo), sizeRefusal = [];
+    const checkedTarget = replay ? {base, files: new Map()} : undefined;
+    const match = sizeAttribution(repo, undefined, checkedTarget), sizeRefusal = [];
+    const group = replay ? prior.proof : proof;
     for (const {name, original, merged} of files) {
       for (const [phase, id] of [['target', original], ['merge', merged]]) {
         if (!id) continue;
         const row = results.shift();
         need(row.filePath === name && row.fatalErrorCount === 0 && row.errorCount === row.messages.length &&
           (phase === 'merge' || row.errorCount === 0), 'Target failed or lint result is ambiguous');
+        if (replay && phase === 'target') checkedTarget.files.set(name, {blob: id, limit: row.limit});
         for (const message of row.messages) {
           const values = /^File has too many lines \((\d+)\)\. Maximum allowed is (\d+)\.?$/.exec(message.message);
           need(message.ruleId === 'max-lines' && message.severity === 2 && values, 'Unexpected lint diagnostic');
           const count = Number(values[1]), limit = Number(values[2]);
-          const result = await match(proof, {name, count, limit}, base, [head]);
+          if (replay) need(row.limit === limit && (!original || checkedTarget.files.get(name)?.limit === limit) &&
+            prior.sizeRefusal.some(item => equal(item, {name, count, limit})), 'The recorded size or limit changed');
+          const result = await match(group, {name, count, limit}, base, group.heads);
           need(count > limit && limit > 0 && equal(result?.contributors, [head]) &&
             prior.sizeRefusal.some(item => item.name === name && item.limit === limit), 'Unconfirmed size contributor');
           sizeRefusal.push(result);

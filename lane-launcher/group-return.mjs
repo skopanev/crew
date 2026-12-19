@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual as equal} from 'node:util';
-import {recordedPrepushProof} from '../lander/prepush-failure.mjs';
-import {fileRefusals} from '../lander/file-refusals.mjs';
+import {evidence, verifyPrepush} from '../lander/prepush-evidence.mjs';
+import {checkSize} from './size-check.mjs';
+import {diagnostics, fileRefusals} from '../lander/file-refusals.mjs';
 import {cachedPrepush} from '../lander/candidate-policy.mjs';
 import {api, batchRequest, contractDigest, mutateTasks} from './joppa-common.mjs';
 import {closeJoppaClients} from './joppa-api.mjs';
@@ -15,40 +16,22 @@ import {taskRepositoryChoice} from './task-contract.mjs';
 import {configFrom} from './launcher-config.mjs';
 import {groupFolder, hash, need, plain, verifyPins} from './group-repair.mjs';
 
-// Validate the full merge chain and original gate evidence after checkout cleanup.
-export function verifyPrepush(root, state, repo, pins) {
-  const check = state.checked, proof = check.prepushFailure;
-  let head = state.base;
-  const merged = new Set();
-  for (const step of state.mergeOrder) {
-    need(step.before === head && pins.some(pin => pin.branch === step.branch && pin.head === step.head) &&
-      !merged.has(step.head), 'Invalid merge history');
-    merged.add(step.head);
-    head = step.after;
-  }
-  need(merged.size === pins.length && head === check.commit, 'Incomplete group merge history');
-  const receiptFile = path.resolve(check.receipt), folder = path.dirname(receiptFile);
-  need(folder.startsWith(path.join(root, 'checks') + path.sep) && path.basename(receiptFile) === 'receipt.json' &&
-    path.dirname(proof.log) === folder, 'The receipt or log leaves the original gate');
-  const receipt = plain(receiptFile), log = plain(proof.log);
-  const candidate = {commit: check.commit, tree: check.tree, heads: pins};
-  need(check.attempt.startsWith(path.join(root, 'checks') + path.sep) &&
-    hash(receipt) === proof.receiptHash && hash(log) === proof.logHash &&
-    equal(recordedPrepushProof(state, repo, candidate, check.attempt, receiptFile, JSON.parse(receipt)), proof),
-  'The prepush receipt or log does not match the retained proof');
-  return {receipt, log};
-}
+export {verifyPrepush};
 
-async function groupProof(lander, run, task) {
+async function groupProof({lander, config}, run, task) {
   need(/^[A-Za-z0-9_-]+$/.test(run), 'Use the full run folder name');
   const root = path.join(lander.runs_folder, run, 'artifacts');
   const read = name => JSON.parse(plain(path.join(root, name + '.json')));
-  const state = read('lander'), input = read('input'), result = read('result'), publication = read('publication');
+  const result = read('result');
+  const recovered = Object.hasOwn(result, 'prepush_recovery') ? evidence(lander, run, {released: true}) : null;
+  need(!recovered || equal(result, recovered.result), 'The recovered result changed');
+  const {state, input, release: releaseReceipt, recovery} = recovered ??
+    {state: read('lander'), input: read('input'), release: read('publication')};
   const repo = lander.repositories.find(item => item.id === state.repository);
   const check = state.checked, proof = check?.prepushFailure;
   need(input.workspace === lander.workspace && repo?.targetBranch === state.target &&
-    result.status === 'blocked' && result.reason_code === 'PREPUSH_FAILED' && result.claim_released === true &&
-    result.needs_recovery === false && !result.release_pending && publication.status === 'confirmed' &&
+    result.status === 'blocked' && (recovery || result.reason_code === 'PREPUSH_FAILED') && result.claim_released === true &&
+    result.needs_recovery === false && !result.release_pending && releaseReceipt.status === 'confirmed' &&
     state.pending === 'PREPUSH_FAILED' && !state.landed && !state.accepted?.length && check?.passed === false &&
     !check.skipped && proof && proof.commit === check.commit && proof.tree === check.tree,
   'Expected a released group refusal with a complete original check');
@@ -58,19 +41,27 @@ async function groupProof(lander, run, task) {
   need(selected && new Set(heads).size === pins.length &&
     new Set(pins.map(pin => pin.address)).size === pins.length &&
     equal(cachedPrepush(repo, state.base, heads), proof), 'The selected group lacks a matching cached refusal');
-  const {receipt, log} = verifyPrepush(root, state, repo, pins);
+  const {receipt, log} = recovered?.gate ?? verifyPrepush(root, state, repo, pins);
   let sizeRefusal;
   // Determine participation from the entire original merge, before narrowing any live revision guards.
   if (proof.early === true && repo.prepushFailure.early?.phase === 'early-max-lines') {
     need(proof.base === state.base && state.pins.filter(pin => pin.branch === selected.branch || pin.address === task || pin.head === selected.head).length === 1,
       'Expected one distinct delivery in a verified early size check');
-    const matches = await fileRefusals(repo, [proof], undefined, {requireAll: true})(state.base, heads);
+    let matches;
+    if (recovery) {
+      await verifyPins(config, repo, {base: state.base, target: state.target, pins: [selected]});
+      const prior = {base: state.base, delivery: selected, proof, sizeRefusal: diagnostics(repo, proof, true)};
+      const replay = await checkSize(repo, prior, state.base);
+      recovery.check = replay.check;
+      recovery.logHash = replay.proof.logHash;
+      matches = replay.sizeRefusal;
+    } else matches = await fileRefusals(repo, [proof], undefined, {requireAll: true})(state.base, heads);
     need(matches.length && matches.every(row => equal(row.contributors, [selected.head])),
       'No verified size refusal for this delivery alone');
     sizeRefusal = matches;
   }
   need(pins.length > 1 || sizeRefusal, 'No verified size refusal for this delivery');
-  return {state, input, result, publication, pins, selected, repo, proof, receipt, log, sizeRefusal};
+  return {state, input, result, releaseReceipt, recovery, pins, selected, repo, proof, receipt, log, sizeRefusal};
 }
 
 export function returnSettings(file) {
@@ -90,16 +81,16 @@ export function returnSettings(file) {
 
 export async function inspectGroup(file, run, task) {
   const settings = returnSettings(file);
-  const {config, worker, lander} = settings;
-  const {state, input, result, publication, pins: checkedPins, selected, repo, proof, receipt, log, sizeRefusal} = await groupProof(lander, run, task);
+  const {config, worker} = settings;
+  const {state, input, result, releaseReceipt, recovery, pins: checkedPins, selected, repo, proof, receipt, log, sizeRefusal} = await groupProof(settings, run, task);
   const read = address => api(config, worker, 'joppa_objects', {workspace: config.workspace, address, fields: PARENT_DETAIL_FIELDS});
   const pins = sizeRefusal ? [selected] : checkedPins;
   const members = [];
   for (const pin of pins) {
     const original = input.items.find(item => item.address === pin.address);
-    const index = publication.arguments.operations.findIndex(({command: c}) => c.op === 'save_object' &&
+    const index = releaseReceipt.arguments.operations.findIndex(({command: c}) => c.op === 'save_object' &&
       c.kind + ':' + c.id === pin.address);
-    const release = publication.arguments.operations[index]?.command, saved = publication.result.results[index]?.object;
+    const release = releaseReceipt.arguments.operations[index]?.command, saved = releaseReceipt.result.results[index]?.object;
     const node = await read(pin.address), data = node.document.data;
     if (sizeRefusal) need(nodeAssignee(node) === null && Number.isSafeInteger(original?.current_revision) &&
       original.current_revision > 0 && saved?.revision === original.current_revision + 1 &&
@@ -118,7 +109,7 @@ export async function inspectGroup(file, run, task) {
     'The release, contract, delivery or holder changed for ' + pin.address);
     members.push(node);
   }
-  return prepareReturn(settings, {members, task, run, repo, proof, receipt, log, pins, checkedPins, sizeRefusal, base: state.base, target: state.target});
+  return prepareReturn(settings, {members, task, run, repo, proof, receipt, log, pins, recovery, checkedPins, sizeRefusal, base: state.base, target: state.target});
 }
 
 export async function prepareReturn(settings, evidence) {
@@ -149,6 +140,7 @@ export async function prepareReturn(settings, evidence) {
     delivery, repairContract: repairContract(node, policy), target, base, pins, proof,
     guards: [...members, parent].map(item => [item.address, item.current_revision]), changes,
     configHash, landerHash, ...(last ? {last} : {}), ...(admission ? {admission} : {})};
+  if (evidence.recovery) plan.recovery = evidence.recovery;
   if (evidence.sizeRefusal) {
     need(config.deferredOutcome?.module && config.deferredOutcome.artifact === 'tester-offer.json',
       'A size repair requires the lane handoff to Tester');

@@ -17,6 +17,13 @@ It rejects shared branches, changed inputs, active leases, exhausted repairs, he
 The original gate receipt and log must match the cached refusal and the recorded merge order.
 An unrelated merge conflict stays outside the group.
 
+After `lander:recover-prepush`, use the same command. Keep the claim, parent hold, journal and confirmed `release.json`.
+The command checks that no branch landed and that the release only cleared the original assignments.
+It checks each revision and binds the release evidence to the plan digest.
+For a recovered size refusal, it runs the target's ESLint check on the target and a clean merge of the selected branch.
+The file, limit and measured size must match the original log. Only the selected branch can contribute to each violation.
+A changed or excluded parent still blocks the return.
+
 ## Apply an approved plan
 
 1. Confirm that the dispatcher uses this engine. Run the preview again after a configuration change.
