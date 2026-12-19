@@ -102,7 +102,7 @@ export async function filteredTasks(config, read, wanted, current) {
   const nodes = current.filter(node => wanted.includes(node.address));
   if (nodes.length !== wanted.length || new Set(nodes.map(node => node.address)).size !== wanted.length)
     throw new Error('TASK_FILTER_INVALID: claim membership lacks selected current Tasks');
-  const scope = {workspace: config.workspace, selection: {...filter, kind: 'task'}, urgent_tag: config.urgent_tag};
+  const scope = {workspace: config.workspace, selection: {...filter, kind: 'task'}, urgent_tag: config.urgent_tag, urgent_in_scope: config.urgent_in_scope};
   for (const node of nodes) if (!await selectedMatches({call: read}, scope, node)) return new Map();
   // Verify only the selected parents. Do not search the remaining work queue during a claim.
   const parents = [...new Set(nodes.map(node => node.document.parent))];

@@ -4,11 +4,22 @@ import {NODE_TONES, nodePages} from '../lane-launcher/joppa-nodes.mjs';
 import {parentOrderedPages} from './parent-order.mjs';
 // The server tiers put the configured tag before the normal selection scope.
 export function urgentTag(config) {
+  if (config.urgent_in_scope !== undefined && typeof config.urgent_in_scope !== 'boolean')
+    throw new Error('urgent_in_scope must be a boolean');
   const tag = config.urgent_tag;
   if (tag === undefined) return undefined;
   if (typeof tag !== 'string' || !tag || tag.trim() !== tag || /[\x00-\x1f\x7f]/.test(tag))
     throw new Error('urgent_tag must be a nonempty single-line tag without surrounding spaces');
   return tag;
+}
+
+// Opt in per dispatcher. An urgent tag then changes order only within the configured roots.
+export function urgentScope(config, selection = config.selection) {
+  if (!config.urgent_in_scope) return {parent: '*'};
+  const {parent, depth} = selection, roots = [parent].flat();
+  if (!roots.length || roots.some(root => typeof root !== 'string' || !root.trim() || root.trim() !== root || root === '*'))
+    throw new Error('urgent_in_scope requires explicit selection parents');
+  return {parent, ...(depth === undefined ? {} : {depth})};
 }
 
 // Compatible stage inputs share one query with ordered stage tiers.
@@ -27,6 +38,7 @@ export function normalizeUrgent(config) {
 
 export function selectionQuery(config, selection, {fields, excludeTags = [], order, dataNone = {}, limit = 1, candidate = false}) {
   const tag = urgentTag(config), {parent, depth, ...filter} = selection;
+  const scope = urgentScope(config, selection);
   if (Array.isArray(parent) && (!parent.length || parent.some(value => typeof value !== 'string' ||
       !value || value.trim() !== value || value === '*')))
     throw new Error('selection.parent must contain nonempty addresses without wildcard parents');
@@ -43,17 +55,17 @@ export function selectionQuery(config, selection, {fields, excludeTags = [], ord
   if (tag === undefined) return {...selection, parent: parent ?? '*', assignee: '', fields, limit,
     ...(Object.keys(excluded).length ? {data_none: excluded} : {}),
     ...(candidate ? {blocked: false} : {}), order: order?.length ? order : ['age asc']};
-  return {...filter, parent: '*', assignee: '', fields, limit,
+  return {...filter, ...scope, assignee: '', fields, limit,
     ...(Object.keys(excluded).length ? {data_none: excluded} : {}),
     ...(candidate ? {blocked: false} : {}),
-    tiers: profiles.map(profile => ({data_any: {tags: [tag]}, ...profile}))
+    tiers: profiles.map(profile => ({...(config.urgent_in_scope ? scope : {}), data_any: {tags: [tag]}, ...profile}))
       .concat(scopes.flatMap(scope => profiles.map(profile => ({...scope, ...profile})))), order: order?.length ? order : ['age asc']};
 }
 
 // Claim saves check these current fields again. The write still pins the full object revision.
 export function urgentMatches(config, node) {
   const tag = urgentTag(config), filter = config.joppa?.filter;
-  if (tag === undefined || !node.document?.data?.tags?.includes(tag)) return false;
+  if (config.urgent_in_scope || tag === undefined || !node.document?.data?.tags?.includes(tag)) return false;
   const data = node.document.data;
   const contains = (actual, expected) => Array.isArray(expected) ? Array.isArray(actual) ?
     expected.every(value => actual.some(item => contains(item, value))) : false :

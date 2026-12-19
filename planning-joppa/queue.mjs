@@ -1,5 +1,5 @@
 // Select configured work through the native Joppa filters.
-import {urgentTag, selectionQuery, normalizeUrgent, selectionPages, selectionUnits} from './urgent.mjs';
+import {urgentTag, urgentScope, selectionQuery, normalizeUrgent, selectionPages, selectionUnits} from './urgent.mjs';
 import {api} from '../lane-launcher/joppa.mjs';
 import {urgentBatchSettings, urgentParents, busyUrgentGroups} from './urgent-batch.mjs';
 import {validateNodeFilter} from '../lane-launcher/task-filter.mjs';
@@ -128,9 +128,9 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
     return page;
   }, prepare ? await prepare(query) : query, {config, repository, paginate: true, snapshot, partial: partial && !batch, signal,
     selectionIssues: partial || flow.order.some(item => item.field === 'parent.dependents') ? (stats.selectionIssues ??= []) : undefined});
-  const membership = {...flow.selection, parent:'*',assignee:'',fields,
+  const membership = {...flow.selection, ...urgentScope(config, flow.selection),assignee:'',fields,
     ...(config.exclude_tags?.length ? {data_none:{tags:config.exclude_tags}} : {})};
-  delete membership.depth;
+  if (!config.urgent_in_scope) delete membership.depth;
   const atomic = Boolean(batch?.unit_field);
   const windows = async function* () {
     if (atomic) yield* selectionUnits(read,pages,membership,batch.unit_field);
@@ -146,7 +146,7 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
   const waitUrgent = batch?.wait_for_urgent && priorityTag, mixUrgent = batchMixesUrgent(batch) && priorityTag;
   const refusals = new Map();
   const ready = async full => {
-    const parents = mixUrgent && eligible.length ? await urgentParents(read, priorityTag) : undefined;
+    const parents = mixUrgent && eligible.length ? await urgentParents(read, priorityTag, config) : undefined;
     const ordered = parents ? [...eligible.filter(row => batchUrgent(row, priorityTag, parents)),
       ...eligible.filter(row => !batchUrgent(row, priorityTag, parents))] : eligible;
     let busy, fallback;

@@ -155,3 +155,11 @@ Dry-run validates configuration without MCP calls, claims, agents, or writes.
 
 `run-files.lock` holds a process OS mutex through a pipe. The OS releases it when the dispatcher exits or dies.
 Lock files can remain after a crash. Keep them in place so all processes lock the same inode.
+
+## Restrict urgent work to selected roots
+
+Set `"urgent_in_scope": true` next to `urgent_tag` in the dispatcher configuration.
+Set `selection.parent` in each Flow input or `joppa.filter.parent` in the Task dispatcher.
+Use an address or a nonempty list of addresses. Set `depth` in the same filter if needed.
+Urgent work keeps its priority inside these roots. A wildcard or missing parent fails selection.
+The default keeps the global urgent tier. Existing claims retain their original configuration.

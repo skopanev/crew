@@ -39,7 +39,7 @@ export async function authorize({config, assignment, rows}, read) {
   const scopeRoots = () => scopePromise ??= (async () => {
     const scope = config.selection.parent;
     if (!scope || scope === '*') return null;
-    if (config.urgent_tag && (data(selected).tags || []).includes(config.urgent_tag)) {
+    if (!config.urgent_in_scope && config.urgent_tag && (data(selected).tags || []).includes(config.urgent_tag)) {
       let root = await fresh(parent(selected));
       const ancestors = new Set();
       while (parent(root)) {

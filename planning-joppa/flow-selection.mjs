@@ -7,7 +7,7 @@ import * as claims from './planning-claims.mjs';
 import {busyUrgentGroups} from './urgent-batch.mjs';
 import {childQuery} from './child-query.mjs';
 import {beforeClaim} from './refused-batch.mjs';
-import {selectionUnits as nativeUnits, selectionPages, selectionQuery} from './urgent.mjs';
+import {selectionUnits as nativeUnits, selectionPages, selectionQuery, urgentScope} from './urgent.mjs';
 
 export async function* selectionRows(api, config, fields) {
   const read = (tool, args) => api.call(tool, {...args, workspace: config.workspace});
@@ -20,7 +20,7 @@ export async function* selectionRows(api, config, fields) {
 
 export async function* selectionUnits(api, config, fields, anchor) {
   const {parent, depth, ...selection} = config.selection;
-  const membership = {...selection, parent: '*', assignee: '', fields,
+  const membership = {...selection, ...urgentScope(config), assignee: '', fields,
     ...(config.exclude_tags?.length ? {data_none: {tags: config.exclude_tags}} : {})};
   async function* candidates() {
     yield {items: [{...anchor, revision: anchor.current_revision}]};
@@ -44,7 +44,8 @@ export async function selectedMatches(api, config, selected, assignee = null) {
   if (!kinds.includes(selected.kind) || (selection.owner ?? data.owner) !== data.owner) return false;
   const status = selected.status?.tone ?? selected.status;
   if (selection.status !== undefined && ![selection.status].flat().includes(status)) return false;
-  if (config.urgent_tag && data.tags?.includes(config.urgent_tag)) return true;
+  if (config.urgent_in_scope) urgentScope(config);
+  if (!config.urgent_in_scope && config.urgent_tag && data.tags?.includes(config.urgent_tag)) return true;
   if (!Object.hasOwn(selection, 'parent') && !Object.hasOwn(selection, 'depth')) return true;
   let parent = selected.document.parent, depth = 1;
   const seen = new Set([selected.address]);
@@ -96,7 +97,7 @@ export async function load(api, config, address) {
   }
   const batch = batchApi.settings(config), urgentTag = config.urgent_tag, urgentParents = new Set();
   if (batchApi.mixesUrgent(batch) && urgentTag) {
-    for await (const row of pages(api, workspace, {parent: '*', data_any: {tags: [urgentTag]}, fields: ['data.tags']})) urgentParents.add(row.address);
+    for await (const row of pages(api, workspace, {...urgentScope(config), data_any: {tags: [urgentTag]}, fields: ['data.tags']})) urgentParents.add(row.address);
   }
   const anchor = {...selected, revision: selected.current_revision, parent: selected.document.parent};
   if (!claim && !(await admittedRows(config, [anchor])).length) return skipped('configured admission rejected the selected object');
@@ -179,6 +180,8 @@ export async function load(api, config, address) {
   const items = [];
   for (const candidate of packed) {
     const item = candidate.address === address ? selected : await objectRead(api, workspace, candidate.address);
+    if (config.urgent_in_scope) require(await selectedMatches(api, config, item, claim ? claims.claimed(claim)[item.address][0] : null),
+      'Batch member outside the configured selection');
     require(matchesData(item.document.data, config.selection), 'batch object data differs from the configured filter');
     require(item.current_revision === candidate.revision, 'batch item changed during selection');
     require(!batch.by || batchApi.field(item, batch.by) === group, 'batch grouping changed during selection');

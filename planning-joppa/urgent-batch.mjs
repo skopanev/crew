@@ -1,7 +1,7 @@
 // Urgency orders a normal batch and holds its group while urgent work remains active.
 import {validateNodeFilter} from '../lane-launcher/task-filter.mjs';
 import {batchField} from './flow-batch.mjs';
-import {selectionPages} from './urgent.mjs';
+import {selectionPages, urgentScope} from './urgent.mjs';
 
 export function urgentBatchSettings(config) {
   const batch = config.batch;
@@ -12,21 +12,21 @@ export function urgentBatchSettings(config) {
     throw new Error('batch.wait_for_urgent requires urgent_tag, batch.by and a native batch.urgent_in_progress filter');
   validateNodeFilter(batch.urgent_in_progress, 'batch.urgent_in_progress');
 }
-export async function urgentParents(read, tag) {
+export async function urgentParents(read, tag, config = {}) {
   const parents = new Set();
   for await (const page of selectionPages(read, {
-    parent: '*', data_any: {tags: [tag]}, fields: ['data.tags'], limit: 25,
+    ...urgentScope(config), data_any: {tags: [tag]}, fields: ['data.tags'], limit: 25,
   })) for (const row of page.items) parents.add(row.address);
   return parents;
 }
 export function urgentWorkQueries(config, ignoreAssignee) {
   urgentBatchSettings(config);
   const {batch, urgent_tag: tag} = config;
-  const base = {kind: config.selection.kind, parent: '*', group_by: [batch.by],
+  const base = {kind: config.selection.kind, ...urgentScope(config), group_by: [batch.by],
     ...(ignoreAssignee ? {not_data: {assignee: ignoreAssignee}} : {}),
     ...(config.exclude_tags?.length ? {data_none: {tags: config.exclude_tags}} : {}),
     tiers: [{data_all: {tags: [tag]}}, {has_parent: {data_any: {tags: [tag]}}}]};
-  return [{...base, filled: ['assignee']}, {...base, ...batch.urgent_in_progress}];
+  return [{...base, filled: ['assignee']}, {...base, ...batch.urgent_in_progress, ...(config.urgent_in_scope ? urgentScope(config) : {})}];
 }
 export function heldGroups(config, replies) {
   const busy = new Set(), field = config.batch.by;
