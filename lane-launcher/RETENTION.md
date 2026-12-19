@@ -86,6 +86,8 @@ Keep the original checkout and its run. This command never issues a cleanup rece
 The command verifies the recorded claim, clone proof, directory identities, Git origin and stopped writers.
 An initial clone preview requires one confirmed infrastructure release and the original target at the recorded base.
 Only the private Git directory can remain. The clone must have no index, setup marker or extra local branch.
+Only this preview accepts an empty `config.worktree` in the source repository with `extensions.worktreeConfig` enabled.
+It checks ownership, permissions and the configuration fingerprint twice. The checkout must have no worktree configuration.
 Keep the checkout and the dispatch exclusion until the operator verifies the next action.
 
 Two other cases permit a backup.

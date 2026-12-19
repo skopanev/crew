@@ -8,6 +8,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {api, claimTasks, executionId} from './joppa-common.mjs';
 import {closeJoppaClients} from './joppa-api.mjs';
 import {checkoutPath, laneGit} from './retained-checkout.mjs';
+import {readInitialSource} from './checkout-git.mjs';
 import {verifyHostCheckout} from './host-checkout.mjs';
 import {hostWriterGone} from './host-cleanup.mjs';
 import {processStarts} from './retention-record.mjs';
@@ -32,11 +33,14 @@ function identity(dir, saved) {
   need(Number.isSafeInteger(saved?.dev) && Number.isSafeInteger(saved?.ino) &&
     s.dev === saved.dev && s.ino === saved.ino, 'directory identity changed');
 }
-function gitFor(dir, options = {}) {
+function gitEnvironment() {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
   Object.assign(env, {GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_NO_REPLACE_OBJECTS: '1',
     GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0'});
-  return laneGit(dir, {env, ...options});
+  return env;
+}
+function gitFor(dir, options = {}) {
+  return laneGit(dir, {env: gitEnvironment(), ...options});
 }
 
 function workerStopped(run) {
@@ -74,9 +78,16 @@ function verifyOwner(run, dir) {
   owned(source, true);
   need(!stat(path.join(dir, 'worker.lock')) && !stat(path.join(dir, 'deferred-cleanup.json')) &&
     workerStopped(run) && hostWriterGone(run), 'worker, receipt or writer state prevents recovery');
-  const git = gitFor(checkout), repo = gitFor(source);
-  need(hash(git('remote', 'get-url', 'origin')) === proof.origin &&
-    hash(repo('remote', 'get-url', 'origin')) === proof.origin, 'repository origin differs');
+  const git = gitFor(checkout);
+  need(hash(git('remote', 'get-url', 'origin')) === proof.origin, 'checkout origin differs');
+  if (run.result.status === 'failed' && stat(path.join(source, '.git/config.worktree')) &&
+      git('rev-parse', '--verify', 'HEAD^{commit}') === proof.head) {
+    const {origin, sourceBase, fingerprint} = readInitialSource(source, proof.head, gitEnvironment());
+    need(hash(origin) === proof.origin, 'source origin differs');
+    return {checkout, git, sourceBase, sourceConfig: fingerprint};
+  }
+  const repo = gitFor(source);
+  need(hash(repo('remote', 'get-url', 'origin')) === proof.origin, 'repository origin differs');
   return {checkout, git, repo};
 }
 
@@ -118,20 +129,20 @@ async function inspect(file) {
     !result.signal && !result.held && !result.handoffPending && !result.publicationUncertain &&
     !result.cleanupError && !result.postLandWarning && !run.resume && !run.finalizeOnly && !run.retained &&
     !run.interruptedRecovery && !run.outcomeRecovery && !run.deferredCheckout, 'unresolved or retained run');
-  const {checkout, git, repo} = verifyOwner(run, dir);
+  const {checkout, git, repo, sourceBase, sourceConfig} = verifyOwner(run, dir);
   const head = git('rev-parse', '--verify', 'HEAD^{commit}'), base = run.recoveryBase;
   const branch = git('symbolic-ref', '-q', 'HEAD'), marker = path.join(checkout, '.git/lane-base');
   const target = run.repository.targetBranch;
   if (head === base) {
-    need(branch === 'refs/heads/' + target && repo('rev-parse', '--verify', base + '^{commit}') === base,
+    need(branch === 'refs/heads/' + target && (sourceBase ?? repo('rev-parse', '--verify', base + '^{commit}')) === base,
       'unexpected branch or source base');
     checkInitialClone(run, checkout, git);
-    const plan = {schema: 1, kind: 'initial-clone', previewOnly: true, run: path.basename(dir),
+    const plan = {schema: 1, kind: 'initial-clone', previewOnly: true, run: path.basename(dir), sourceConfig,
       tasks: [run.task], launch: hash(bytes), proof: run.hostCheckout.sha256, checkout,
       dev: run.discardCheckout.dev, ino: run.discardCheckout.ino, branch, head, base};
     const verified = verifyOwner(run, dir);
     checkInitialClone(run, verified.checkout, verified.git);
-    need(privateFile(file).equals(bytes), 'launch changed during inspection');
+    need(verified.sourceConfig === sourceConfig && privateFile(file).equals(bytes), 'source or launch changed during inspection');
     return {plan, digest: hash(JSON.stringify(plan))};
   }
   need(sha.test(head) && !git('status', '--porcelain', '--untracked-files=all'),

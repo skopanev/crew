@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {command} from './runtime.mjs';
 
@@ -52,6 +53,36 @@ export const alternateSources = run => [path.join(run.repository.path, '.git', '
 
 // Git for an agent-written checkout. Refuse redirecting or executable configuration before any Git command.
 export function laneGit(checkout, options = {}) {
+  return checkedGit(checkout, options, false);
+}
+
+// Only the host source can use an empty per-worktree config. Never return a command runner for it.
+export function readInitialSource(source, base, env) {
+  require(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(base), 'invalid source base');
+  const dot = path.join(source, '.git'), file = path.join(dot, 'config'), local = path.join(dot, 'config.worktree');
+  const snapshot = () => {
+    const ids = [source, dot, file, local].map((item, index) => {
+      const s = fs.lstatSync(item);
+      require(fs.realpathSync(item) === item && s.uid === process.getuid() && !(s.mode & 0o022) &&
+        (index < 2 ? s.isDirectory() : s.isFile() && s.nlink === 1) && (item !== local || s.size === 0),
+      'expected an owned source with a plain empty config.worktree');
+      return [s.dev, s.ino, index < 2 ? null : s.ctimeMs, s.mode];
+    });
+    return createHash('sha256').update(JSON.stringify(ids)).update(fs.readFileSync(file)).digest('hex');
+  };
+  const fingerprint = snapshot();
+  const enabled = command('git', ['config', '--file', file, '--no-includes', '--type=bool',
+    '--get-all', 'extensions.worktreeConfig']);
+  require(enabled === 'true', 'the source needs one enabled worktreeConfig setting');
+  const git = checkedGit(source, {env}, true);
+  require(snapshot() === fingerprint, 'source configuration changed before inspection');
+  const origin = git('remote', 'get-url', 'origin');
+  const sourceBase = git('rev-parse', '--verify', base + '^{commit}');
+  require(sourceBase === base && snapshot() === fingerprint, 'source base or configuration changed');
+  return {origin, sourceBase, fingerprint};
+}
+
+function checkedGit(checkout, options, emptySourceConfig) {
   // Host recovery can preserve an unfinished operation. Retained reuse keeps the strict default.
   const {metadataOnly = false, allowInProgress = false, allowAlternates = false, ...executionOptions} = options;
   require(typeof metadataOnly === 'boolean', 'metadataOnly must be a boolean');
@@ -66,11 +97,12 @@ export function laneGit(checkout, options = {}) {
     require(metadataOnly && name === 'index.lock' || allowInProgress &&
       ['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'].includes(name) ||
       allowAlternates && name === 'objects/info/alternates' ||
-      !exists(path.join(dotGit, name)), `checkout has .git/${name}`);
+      emptySourceConfig && name === 'config.worktree' || !exists(path.join(dotGit, name)), `checkout has .git/${name}`);
   }
   // Agents can write .git/config. Read it as a plain file first: Git status would run a filter it names.
   const keys = command('git', ['config', '--file', path.join(dotGit, 'config'), '--no-includes', '--list', '--name-only'])
-    .split('\n').filter(key => /^(filter|include|includeif)\.|^extensions\.worktreeconfig$/i.test(key));
+    .split('\n').filter(key => /^(filter|include|includeif)\./i.test(key) ||
+      (emptySourceConfig ? /^(core\.worktree|url\..*\.insteadof)$/i : /^extensions\.worktreeconfig$/i).test(key));
   require(!keys.length, `checkout .git/config sets ${keys.join(', ')}`);
   // Explicit paths: a local core.worktree or hook setting written by an agent must not steer host Git.
   return (...args) => {
