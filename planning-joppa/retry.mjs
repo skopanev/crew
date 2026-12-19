@@ -19,6 +19,29 @@ export function retryPolicy(config) {
   return policy;
 }
 
+// Rebuild the per-AC decision from confirmed releases. Keep the original result and notes intact.
+// A claim and its release each add one revision. A different gap breaks the sequence.
+export function markRepeatedInvalid(rows, results) {
+  const prior = new Map();
+  for (let index = rows.length - 1; index >= 0; index--) {
+    const row = rows[index], address = row.ac;
+    if (row.active || !address?.startsWith('ac:')) continue;
+    const result = results.get(row.runFolder);
+    const previous = prior.get(address);
+    prior.delete(address);
+    if (row.reasonCode !== 'FLOW_FAILED' || result?.reason_code !== 'FLOW_FAILED' ||
+        result.claim_released !== true || result.needs_recovery || result.release_pending ||
+        typeof result.reason !== 'string' || !/^INVALID:\s*\S/.test(result.reason) ||
+        Object.keys(result.item_revisions ?? {}).length !== 1) continue;
+    const revision = result.item_revisions[address];
+    if (!Number.isSafeInteger(revision) || revision < 3 || revision !== result.selected_revision) continue;
+    if (previous?.revision + 2 === revision && previous.reason === result.reason) {
+      row.reasonCode = row.displayStatus = row.stage = 'REPEATED_INVALID';
+    }
+    prior.set(address, {revision, reason: result.reason});
+  }
+}
+
 export function retryFilter(config, rows, attempted, cooldowns) {
   const policy = retryPolicy(config), revisions = new Map(), outcomes = new Map();
   for (const key of [...attempted, ...rows.flatMap(row => row.attemptKeys || [row.attemptKey]).filter(Boolean)]) {
@@ -38,6 +61,10 @@ export function retryFilter(config, rows, attempted, cooldowns) {
   return (row, detail = {}) => {
     const outcome = outcomes.get(row.address), reason = outcome?.reasonCode;
     const selected = Object.hasOwn(config.retry_by_reason || {}, reason) ? config.retry_by_reason[reason] : policy;
+    if (reason === 'REPEATED_INVALID' && selected === 'on_revision') {
+      detail.reason = reason;
+      return outcome.revision >= row.revision;
+    }
     const delay = Object.hasOwn(config.retry_delay_seconds_by_reason || {}, reason) ? config.retry_delay_seconds_by_reason[reason] : 0;
     const until = delay && outcome?.time ? outcome.time + delay * 1000 : 0;
     detail.reason = selected === 'always' ? 'COOLDOWN' : selected === 'never' ? 'RETRY_NEVER' : 'RETRY_ON_REVISION';

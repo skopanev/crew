@@ -1,4 +1,5 @@
 // Planner run rows read from existing run folders. No history store.
+import {markRepeatedInvalid} from './retry.mjs';
 import {readLanderInput} from './lander-input.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -43,6 +44,7 @@ export function plannerSnapshot(root, pool, scope) {
 
 export function plannerRows(root, current = null, limit = 30, scope = null, files = readFolders(root)) {
   if (!files) return [];
+  const invalid = scope?.retry_by_reason?.REPEATED_INVALID === 'on_revision' ? new Map() : null;
   const {folders, launches} = files;
   const readJson = file => json(file);
   const tracked = new Map((Array.isArray(current) ? current : [current]).filter(Boolean).map(run => [run.folder, run]));
@@ -58,6 +60,7 @@ export function plannerRows(root, current = null, limit = 30, scope = null, file
       const artifacts = path.join(recordFolder, 'artifacts');
       const input = readLanderInput(artifacts)?.assignment;
       const result = readJson(path.join(artifacts, 'result.json'));
+      if (invalid && result) invalid.set(folder, result);
       const landing = landingPace(input, readJson(path.join(artifacts, 'lander.json')), result);
       let vars = '';
       try { vars = fs.readFileSync(path.join(recordFolder, 'vars.yaml'), 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -150,8 +153,15 @@ export function plannerRows(root, current = null, limit = 30, scope = null, file
   const history = readHistory(scope?.history_folder || root + '-history', true);
   const archived = plannerHistoryRows(history.retained, present, scope);
   for (const row of archived) present.add(path.basename(row.runFolder));
-  return [...rows, ...archived, ...historyRows(root, present, scope, history.lander)]
-    .sort((a, b) => Number(b.active) - Number(a.active) || Date.parse(b.start) - Date.parse(a.start)).slice(0, limit);
+  if (invalid) for (const record of history.retained) {
+    if (record.source === 'planner' && !invalid.has(record.folder) &&
+        (!scope.workspace || record.workspace === scope.workspace) && (!scope.url || record.server === scope.url))
+      invalid.set(record.folder, record.result);
+  }
+  const combined = [...rows, ...archived, ...historyRows(root, present, scope, history.lander)]
+    .sort((a, b) => Number(b.active) - Number(a.active) || Date.parse(b.start) - Date.parse(a.start));
+  if (invalid) markRepeatedInvalid(combined, invalid);
+  return combined.slice(0, limit);
 }
 
 export function titleCell(row, width) {

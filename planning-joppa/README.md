@@ -21,6 +21,16 @@ The current planner and Lander configs do not request this filter.
 
 The dispatcher starts the first available items within its free capacity.
 Local run history prevents duplicate starts.
+
+For a workflow that retries failures, set `retry_by_reason.REPEATED_INVALID` to `on_revision` to limit repeated format errors.
+The first confirmed `FLOW_FAILED` result keeps the configured retry policy.
+Two consecutive single-AC releases with the same exact `INVALID:` message stop automatic selection of that AC.
+The second release must be two revisions after the first. The claim and release account for those revisions.
+A later AC revision permits selection again. A change to a related object alone does not change the AC revision.
+The dispatcher reconstructs the reason from run results and retained history on restart.
+Keep both results in the same workflow history. The rule does not write counters or tags.
+
+
 Each pass starts without a cursor. Rejected or reserved rows do not consume free capacity.
 A changed snapshot restarts paging within the same pass.
 A full pool does not discover candidates.
