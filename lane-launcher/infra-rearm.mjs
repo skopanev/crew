@@ -1,3 +1,4 @@
+import {confirmedHold, contextExcluded} from './confirmed-hold.mjs';
 // Inspect one confirmed infrastructure hold. Rearming grants one attempt and keeps every counter.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -74,7 +75,7 @@ export async function inspectInfraRearm(file, configFile, fixCommit) {
   const tree = await read('joppa_tree', {});
   await read('joppa_help', {});
   const {object, dependencies} = claimReads((tool, args) => tool === 'joppa_tree' ? tree : read(tool, args),
-    [...claims, ...(run.claim.contexts ?? [])], ['parent_changed', 'blocked']);
+    [...claims, ...(run.claim.contexts ?? [])], ['parent_changed', 'blocked', 'comments']);
   const task = await object(claims[0].address);
   const changes = run.blockRequest?.operations?.find(({command: c}) =>
     c.op === 'save_object' && c.kind + ':' + c.id === task.address)?.command.data;
@@ -85,17 +86,16 @@ export async function inspectInfraRearm(file, configFile, fixCommit) {
   const data = task.document.data;
   need(changes && Number.isSafeInteger(changes.infra_failures) && changes.infra_failures >= 3 &&
     data.infra_failures === changes.infra_failures && nodeStage(task) === changes.stage &&
-    isDeepStrictEqual(data.tags, changes.tags) && data.tags.includes(tag) &&
     !excludedNodeTag(task, config.joppa.excludeTags.filter(value => value !== tag)) &&
     !data.commit && !data.delivery && !data.tester, 'The confirmed hold provenance changed or contains source delivery');
   const parent = await object(task.document.parent);
-  need(live(parent) && !nodeAssignee(parent) && parent.blocked !== true &&
-    !excludedNodeTag(parent, config.joppa.excludeTags), 'Acceptance parent is unavailable or held');
+  const hold = await confirmedHold(run, task, parent, tag, read);
+  need(!contextExcluded(parent, config, hold, tag), 'Acceptance parent is unavailable or held');
   const contexts = [];
   for (const context of run.claim.contexts ?? []) {
     const node = await object(context.address);
     need(live(node) && !nodeAssignee(node) && node.blocked !== true &&
-      !excludedNodeTag(node, config.joppa.excludeTags) && sameContext(node, context, run.claim),
+      !contextExcluded(node, config, hold, tag) && sameContext(node, context, run.claim),
     'Frozen acceptance context changed, is excluded or is blocked');
     contexts.push({address: node.address, revision: node.current_revision});
   }
@@ -105,9 +105,10 @@ export async function inspectInfraRearm(file, configFile, fixCommit) {
     writerGone(run, checkoutPath(run)), 'Run, dispatcher config or writers changed during inspection');
   const plan = {schema: 1, run: path.basename(dir), runHash, configHash, task: task.address,
     revision: task.current_revision, stage: nodeStage(task), infra_failures: data.infra_failures,
-    tags: data.tags, nextTags: data.tags.filter(value => value !== tag), contexts, fixCommit, engineCommit};
+    tags: data.tags, nextTags: hold ? hold.tags : data.tags.filter(value => value !== tag),
+    ...(hold && {hold}), contexts, fixCommit, engineCommit};
   const planDigest = hash(JSON.stringify(plan));
-  return {file, configFile, config, run, task, plan, planDigest, engineHasFix,
+  return {file, configFile, config, run, task, parent, plan, planDigest, engineHasFix,
     preview: {dryRun: true, planDigest, plan, eligible: engineHasFix,
       blockers: engineHasFix ? [] : ['Current pinned engine does not contain the declared fix'],
       unchanged: ['stage', 'infra_failures', 'source', 'old outcome evidence'], probe: 'Current MCP route read succeeded'}};
@@ -117,7 +118,9 @@ export async function rearmInfrastructure(file, configFile, fixCommit, {expected
   const inspected = await inspectInfraRearm(file, configFile, fixCommit);
   if (!expectedDigest) return inspected.preview;
   need(inspected.engineHasFix && expectedDigest === inspected.planDigest, 'Fix is absent or reviewed preview changed');
-  const request = batchRequest(inspected.run, [saveNode(inspected.task, {tags: inspected.plan.nextTags},
+  const {hold} = inspected.plan;
+  const checks = hold ? [saveNode(inspected.task, {stage: inspected.plan.stage}, 'Check the Task revision before resuming the AC.')] : [];
+  const request = batchRequest(inspected.run, [...checks, saveNode(hold ? inspected.parent : inspected.task, {tags: inspected.plan.nextTags},
     `One infrastructure retry after fix ${fixCommit}. Prior run: ${inspected.plan.run}. ` +
     `Preserve infrastructure count ${inspected.plan.infra_failures}. Audit: ${expectedDigest}.`)]);
   request.request_id = 'infra-rearm-' + expectedDigest;
@@ -130,8 +133,15 @@ export async function rearmInfrastructure(file, configFile, fixCommit, {expected
         fields: ['revision', 'present', 'computed', 'data.assignee', 'data.stage', 'data.infra_failures', 'data.tags']});
     need(live(saved) && !nodeAssignee(saved) && nodeStage(saved) === current.plan.stage &&
       saved.document.data.infra_failures === current.plan.infra_failures &&
-      isDeepStrictEqual(saved.document.data.tags, current.plan.nextTags),
+      isDeepStrictEqual(saved.document.data.tags, hold ? current.plan.tags : current.plan.nextTags),
     'Rearm write needs receipt reconciliation; current state differs');
+    if (hold) {
+      const parent = await api(current.config, current.run.joppaWorker, 'joppa_objects',
+        {workspace: current.run.workspace, address: hold.address, fields: ['revision', 'present', 'data.tags', 'data.assignee']});
+      need(live(parent) && parent.address === hold.address && !nodeAssignee(parent) &&
+        parent.current_revision === hold.revision + 1 && isDeepStrictEqual(parent.document.data.tags ?? [], hold.tags),
+      'The AC release needs receipt reconciliation');
+    }
   });
 }
 

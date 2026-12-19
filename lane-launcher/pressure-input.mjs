@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {bytes, directory, exists, json, marker, need, once, sha} from './host-pressure.mjs';
-import {contractDigest, executionId} from './joppa-common.mjs';
+import {api, contractDigest, executionId} from './joppa-common.mjs';
 import {repositoryGit} from './publication-guard.mjs';
 import {inputFile} from './interrupted-work.mjs';
 import {overtimeContexts} from './overtime-policy.mjs';
@@ -124,7 +124,19 @@ async function bind(run, task, count, repo, runId, claim, dir) {
   const data = task.document.data;
   need(config.infrastructureHoldTag === plan.tag || !config.infrastructureHoldTag && plan.tag === 'infra-hold',
     'hold policy changed');
-  need(count === 1 && task.current_revision === plan.revision + (claim ? 2 : 1) &&
+  if (plan.hold) {
+    const {address, revision, tags} = plan.hold;
+    need(task.document.parent === address && Number.isSafeInteger(revision) && Array.isArray(tags) &&
+      !tags.includes(plan.tag), 'invalid pressure parent');
+    const parent = await api(config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address,
+      fields: ['revision', 'present', 'data.tags', 'data.assignee']});
+    need(parent.address === address && parent.kind === 'ac' && parent.historical === false &&
+      parent.document.present && !parent.document.data.assignee && parent.current_revision === revision + 1 &&
+      equal(parent.document.data.tags ?? [], tags) && (!claim || claim.tasks[0].parent?.revision === revision + 1),
+    'expected the exact AC hold release');
+  }
+  const released = plan.revision + (plan.hold ? 0 : 1);
+  need(count === 1 && task.current_revision === released + (claim ? 1 : 0) &&
     !data.tags?.includes(plan.tag) && !data.crew_overtime?.requeued && !data.delivery &&
     taskIdentity(task, plan.tag) === plan.identity && !task.parent_changed && !task.blocked &&
     (claim ? data.assignee === claim.assignee : !data.assignee), 'unexpected Task revision or hold release');

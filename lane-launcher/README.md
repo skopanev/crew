@@ -291,7 +291,10 @@ Use `bun run infra:recover LAUNCH.json CONFIG.json FIX_COMMIT` for a confirmed i
 The default inspection performs current reads and writes nothing. It refuses any existing checkout, changed contract or current owner.
 The preview pins the Task revision, unchanged counters, original outcome and current dispatcher configuration.
 The current pinned engine must contain the declared fix before rearming.
-After operator review, `--apply PLAN_DIGEST` removes only the configured infrastructure hold tag through a revision-checked save.
+Check the AC address in `plan.hold`. Resuming the AC allows selection of all eligible child Tasks.
+After operator review, `--apply PLAN_DIGEST` checks the Task revision and removes the AC tag in one batch.
+An earlier receipt can authorize removal of the recorded Task tag only.
+For a staged pressure patch, follow [the separate release procedure](HOST_HOLD.md#stage-a-reviewed-patch).
 It preserves the stage, counters and old evidence. Another infrastructure failure adds the hold again.
 The command saves an audit request before writing. An uncertain reply requires receipt reconciliation, never a blind second apply.
 

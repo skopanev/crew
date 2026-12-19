@@ -71,7 +71,9 @@ A separate operator decision and a fresh claim are required before any live impo
 ## Stage a reviewed patch
 
 Use this command for a single released infrastructure hold with a verified host pressure receipt.
-The Task must still carry the hold tag. A delivery repair needs its own review.
+Keep the hold on the owning AC until the operator approves release.
+The preview checks the Task revision, the AC revision, the stop command and the recorded comment.
+Only an earlier receipt can identify a hold on the Task. A delivery repair needs its own review.
 
 1. Prepare a private JSON file with `task`, `revision`, `launch`, `sha256`, `base`, `target` and `tree`.
    Use the held revision and the SHA-256 digests of the original launch and patch.
@@ -81,8 +83,10 @@ The Task must still carry the hold tag. A delivery repair needs its own review.
 3. Run `bun run pressure:import LAUNCH CONFIG PINS --stage DIGEST` with the digest of that plan.
    This command saves a private copy under `pressure-import` in the dispatcher state directory.
    It leaves Joppa, the source files and the original run unchanged.
-4. Verify that the dispatcher runs this engine. Remove only the hold tag in one separate, authorized revision.
-   Keep the counters and all other fields. A fresh claim must take the next revision.
+4. Verify that the dispatcher runs this engine. Check the address and revision in `plan.hold`.
+   Remove only the hold tag from that AC in one authorized revision.
+   Keep the Task revision unchanged until the new claim. Do not run `infra:recover` for a staged patch.
+   For an earlier plan without `hold`, remove only the recorded Task tag in one authorized revision.
 5. Check `adopted.json` for the new claim and `restored.json` for the verified tree.
    The restore requires a clean checkout at the pinned target and records one attempt before applying.
    If a check fails, keep the patch and receipts for inspection. Do not retry a recorded attempt.
@@ -93,8 +97,8 @@ The Task must still carry the hold tag. A delivery repair needs its own review.
 ## Inspect a stopped import
 
 If the target changed before the claim, the dispatcher skips this Task and continues selection.
-Restore the hold tag through an authorized edit. Keep the reservation and the original source for review.
-Do not reset the revision or replace the staged plan. A new target needs a new review.
+Restore the hold tag on the owning AC through an authorized edit. Keep the reservation and the original source for review.
+Keep the old plan only as evidence. A restored hold or a new target requires a new review and plan.
 If the claim or restore fails after assignment, inspect the current holder and launch before any release.
 `PRESSURE_IMPORT_HELD` retains the claim. It does not attempt another write.
 An adoption without a restore receipt can also mean the worker stopped before it saved the claim.

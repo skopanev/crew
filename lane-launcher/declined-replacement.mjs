@@ -4,7 +4,8 @@ import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {hash, need} from './group-repair.mjs';
 import {contractDigest, executionId} from './joppa-common.mjs';
-import {nodeAssignee} from './joppa-nodes.mjs';
+import {CONTRACT_FIELDS} from './joppa-detail.mjs';
+import {excludedNodeTag, nodeAssignee} from './joppa-nodes.mjs';
 import {laneRunFolder} from './scope.mjs';
 import {laneAssignee} from './claim-files.mjs';
 import {alive, liveRunDirectories} from './runtime.mjs';
@@ -51,7 +52,31 @@ function stopped(config, run, artifacts, checkout) {
   }
 }
 
-function released(config, run, node, at, nonce) {
+// Bind the original claim, the AC stop and its exact reversal before a replacement can proceed.
+async function releaseParent(query, config, held, tag, native, note) {
+  const {address, revision, digest} = held.parent;
+  need(address.startsWith('ac:') && Number.isSafeInteger(revision) && revision > 0, 'Missing parent claim');
+  const at = r => query('joppa_objects', {address, revision: r, fields: [...CONTRACT_FIELDS, 'current_revision']});
+  const current = await query('joppa_objects', {address, fields: [...CONTRACT_FIELDS, 'comments']});
+  const valid = parent => parent.address === address && parent.kind === 'ac' && parent.document.present &&
+    !nodeAssignee(parent) && contractDigest(parent) === digest;
+  need(valid(current) && current.historical === false && !excludedNodeTag(current, config.joppa.excludeTags) &&
+    current.current_revision === revision + (native ? 2 : 0), 'The owning AC is held or changed');
+  if (!native) return;
+  const before = await at(revision), stopped = await at(revision + 1);
+  const tags = before.document.data.tags ?? [], comment = current.annotations?.comments?.[note.id];
+  need([before, stopped].every(parent => valid(parent) && parent.historical === true &&
+    parent.current_revision === current.current_revision) && before.document.revision === revision &&
+    stopped.document.revision === revision + 1 && Array.isArray(tags) && !tags.includes(tag) &&
+    comment?.text === note.text && !comment.withdrawn, 'Missing declined parent stop');
+  const next = [...new Set([...tags, tag])];
+  need(equal(stopped.document.data, {...before.document.data, tags: next}) &&
+    equal({...current.document.data, tags: current.document.data.tags ?? []}, {...before.document.data, tags}),
+  'Unexpected changes during the parent stop');
+  return {op: 'save_object', kind: 'ac', id: address.slice(3), revision, data: {tags: next}, reason: note.text};
+}
+
+async function released(config, run, node, at, nonce, query) {
   const {task, claim, result, deferredOutcome: {receipt, receiptSha256}} = run;
   const held = claim.tasks[0], revision = held.revision + 1, tag = config.infrastructureHoldTag;
   const save = run.claimRequest.operations[0].command;
@@ -61,27 +86,36 @@ function released(config, run, node, at, nonce) {
     equal(save.data, {assignee: claim.assignee}) && at.address === task && at.historical === true &&
     at.current_revision === revision && at.revision === held.revision && at.document.revision === held.revision &&
     at.document.present === true && nodeAssignee(at) === claim.assignee && contractDigest(at) === held.digest &&
-    !at.document.data.tags.includes(tag), 'Missing original held revision');
-  const tags = [...at.document.data.tags, tag], data = {...at.document.data, tags};
-  delete data.assignee;
-  need(node.address === task && node.kind === 'task' && node.historical === false && !nodeAssignee(node) &&
-    node.current_revision === revision && node.revision === revision && !node.blocked && !node.parent_changed &&
-    equal(node.document, {...at.document, revision, data}) && contractDigest(node) === held.digest &&
-    equal(result.tasks, [{address: task, revision, status: 'infra_hold'}]), 'The released Task changed');
+    at.document.parent === held.parent.address && !(at.document.data.tags ?? []).includes(tag), 'Missing original held revision');
   const file = digest({claim, execution: run.executionId, nonce}) + '.release.json';
   need(receipt.startsWith(config.sourceRoot + path.sep) && path.basename(path.dirname(receipt)) === 'declined-holds' &&
     path.basename(receipt) === file, 'Different decline receipt');
   const raw = read(receipt, 0o077), {status, arguments: args, result: reply} = JSON.parse(raw);
   const {workspace, alias, operations} = args, text = result.error;
-  const note = {op: 'note', target: task, id: 'tester-declined-' + digest([receipt, task]).slice(0, 32), text};
-  const command = {op: 'save_object', kind: 'task', id: task.slice(5), revision: held.revision, data: {assignee: null, tags}, reason: text};
-  const [saved, recorded] = reply.results;
+  need(typeof text === 'string' && text.trim() && Array.isArray(operations) && [2, 3].includes(operations.length) &&
+    equal(Object.keys(args).sort(), ['alias', 'operations', 'request_id', 'workspace']), 'Invalid decline arguments');
+  const native = operations.length === 3, target = native ? held.parent.address : task;
+  const note = {op: 'note', target, id: 'tester-declined-' + digest([receipt, target]).slice(0, 32), text};
+  const parent = await releaseParent(query, config, held, tag, native, note);
+  const changes = native ? {assignee: null} : {assignee: null, tags: [...(at.document.data.tags ?? []), tag]};
+  const command = {op: 'save_object', kind: 'task', id: task.slice(5), revision: held.revision, data: changes, reason: text};
+  const data = {...at.document.data, ...changes};
+  delete data.assignee;
+  need(node.address === task && node.kind === 'task' && node.historical === false && !nodeAssignee(node) &&
+    node.current_revision === revision && node.revision === revision && !node.blocked && !node.parent_changed &&
+    equal(node.document, {...at.document, revision, data}) && contractDigest(node) === held.digest &&
+    equal(result.tasks, [{address: task, revision, status: 'infra_hold'}]), 'The released Task changed');
+  const expected = native ? [command, parent, note] : [command, note];
+  const saved = reply.results[0], recorded = reply.results.at(-1), stopped = reply.results[1];
   need(hash(raw) === receiptSha256 && status === 'confirmed' && workspace === config.workspace && alias === 'crew/tester' &&
-    args.request_id === 'tester-' + digest({workspace, alias, operations}) && equal(operations, [{command}, {command: note}]) &&
-    reply.results.length === 2 && saved.command.op === 'save_object' && saved.object.address === task &&
+    args.request_id === 'tester-' + digest({workspace, alias, operations}) && equal(operations, expected.map(command => ({command}))) &&
+    reply.results.length === expected.length && saved.command.op === 'save_object' && saved.object.address === task &&
     saved.object.revision === revision && saved.object.parent_revision === held.parent.revision &&
-    recorded.command.op === 'note' && recorded.command.target === task && recorded.command.id === note.id,
+    (!native || stopped.command.op === 'save_object' && stopped.object.address === target &&
+      stopped.object.revision === held.parent.revision + 1) &&
+    recorded.command.op === 'note' && recorded.command.target === target && recorded.command.id === note.id,
   'Unconfirmed release or different release operations');
+  return {address: held.parent.address, revision: held.parent.revision + (native ? 2 : 0)};
 }
 
 function reviewed(run, artifacts, checkout) {
@@ -146,11 +180,14 @@ export async function declinedProof(config, node, query, run, artifacts, checkou
   const proof = reviewed(run, artifacts, checkout);
   const address = run.task, claimRevision = run.claim.tasks[0].revision;
   const at = await query('joppa_objects', {address, revision: claimRevision});
-  released(config, run, node, at, proof.nonce);
+  const parent = await released(config, run, node, at, proof.nonce, query);
   restored(run, artifacts, checkout, proof);
   const current = await query('joppa_objects', {address});
   need(equal(current.document, node.document) && current.historical === false && current.address === address &&
     current.current_revision === node.current_revision && !nodeAssignee(current), 'The release is stale');
+  const ac = await query('joppa_objects', {address: parent.address, fields: ['revision', 'present', 'data.tags']});
+  need(ac.address === parent.address && ac.historical === false && ac.document.present &&
+    ac.current_revision === parent.revision, 'The parent changed during recovery');
   return {claimed: {...at, historical: false, current_revision: claimRevision},
-    proof: {revision: node.current_revision, claimRevision, ...proof}};
+    proof: {revision: node.current_revision, claimRevision, parent, ...proof}};
 }
