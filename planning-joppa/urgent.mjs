@@ -79,6 +79,7 @@ export async function* selectionPages(read, query, {selectionIssues = [], pagina
     return;
   }
   const fields = [...new Set([...(query.fields ?? []), ...[query.order ?? []].flat().map(value => value.split(' ')[0])])];
+  if (config?.return_filters && !fields.includes('revision')) fields.push('revision');
   const checkedRead = async (tool, args) => {
     if (paginate && limit === 1) args = {...args, limit: 1};
     else if (snapshot && paginate) args = {...args, limit: 100};

@@ -28,6 +28,7 @@ function narrow(tier, filter) {
 
 function compare(a, b, order) {
   for (const [key, direction] of order) {
+    if (key === 'age' || key === 'created') return 0;
     const x = batchField(a, key), y = batchField(b, key);
     if (x === y || x == null && y == null) continue;
     if (x == null) return 1;
@@ -35,6 +36,32 @@ function compare(a, b, order) {
     return (x < y ? -1 : 1) * (direction === 'desc' ? -1 : 1);
   }
   return a.address.localeCompare(b.address);
+}
+
+// The server orders by creation position. A field named age can be unrelated user data.
+// Use one lazy, unranked list for ties. Only the original filtered heads can become candidates.
+function nativeTie(read, query, signal) {
+  const {tiers, ...scope} = query;
+  const pages = nodePages(read, {...scope, fields: ['revision']}, {initialLimit: 1, maxRestarts: 0});
+  const positions = new Map();
+  return async items => {
+    const wanted = new Map(items.map(item => [item.address, item]));
+    if (wanted.size === 1) return items[0];
+    for (;;) {
+      signal?.throwIfAborted();
+      let first, index = Infinity;
+      for (const [address, item] of wanted) {
+        const saved = positions.get(address);
+        if (!saved) continue;
+        if (saved.revision !== item.revision) throw new Error('object list changed, start again without cursor');
+        if (saved.index < index) { first = item; index = saved.index; }
+      }
+      if (first) return first;
+      const page = await pages.next();
+      if (page.done) throw new Error('object list changed, start again without cursor');
+      for (const row of page.value.items) positions.set(row.address, {index: positions.size, revision: row.revision});
+    }
+  };
 }
 
 export async function* returnPages(read, query, config, repository, signal) {
@@ -49,6 +76,7 @@ export async function* returnPages(read, query, config, repository, signal) {
   const urgent = tiers.filter(tier => tag && tier.data_any?.tags?.includes(tag));
   const ordinary = tiers.filter(tier => !urgent.includes(tier));
   const order = [query.order ?? []].flat().map(item => item.trim().split(/\s+/));
+  const resolveTie = nativeTie(read, query, signal);
   const seen = new Map();
   async function* rows(tier) {
     for await (const page of nodePages(read, {...query, tiers: [tier]}, {initialLimit: 1, maxRestarts: 0})) {
@@ -63,7 +91,10 @@ export async function* returnPages(read, query, config, repository, signal) {
     const heads = await Promise.all(streams.map(stream => stream.next()));
     while (heads.some(head => !head.done)) {
       signal?.throwIfAborted();
-      const item = heads.filter(head => !head.done).map(head => head.value).sort((a,b) => compare(a, b, order))[0];
+      const candidates = heads.filter(head => !head.done).map(head => head.value);
+      const best = candidates.sort((a, b) => compare(a, b, order))[0];
+      const item = candidates.find(row => seen.has(row.address)) ??
+        await resolveTie(candidates.filter(row => compare(row, best, order) === 0));
       if (heads.some(head => !head.done && head.value.address === item.address && head.value.revision !== item.revision) ||
           seen.has(item.address) && seen.get(item.address) !== item.revision)
         throw new Error('object list changed, start again without cursor');

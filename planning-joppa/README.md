@@ -39,6 +39,8 @@ For example, use `[{"filled":["feedback"]},{"range":{"revisions":{"gt":0}}}]`.
 Use the native order `data.priority asc`, `dependents desc`, `age asc` within each group.
 Pass the same configuration to `selectionQuery` and `selectionPages(read, query, {paginate:true, config})`.
 The iterator compares one row per matching clause and removes duplicate addresses.
+For a tie before `age` or `created`, it reads the native order without tiers until the first tied address.
+This extra list supplies positions only. It cannot admit an item. The iterator reuses positions within the pass.
 Each candidate request reads one row, including cursor retries. A single pass can fill multiple free slots.
 The dispatcher counts the original union. Branch membership reads and claim checks keep their separate limits.
 The first matching input owns admission. A later input cannot bypass its child exclusions.
