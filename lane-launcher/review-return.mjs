@@ -116,5 +116,5 @@ export function rejectionProof(settings, launch, node, prior, repo, reportHash) 
     Object.values(reviews).some(r => r.verdict === 'REJECT' && r.tree === candidate.tree), 'Unconfirmed review rejection');
   const packet = JSON.stringify({manifest: raw.toString(), report: report.toString(), bundle: bytes.toString('base64')});
   const rejection = {...proof, previous, base, reportHash, packet: hash(packet), field, attempt: data[field]};
-  return {repair, saved, rejection, packet};
+  return {repair, saved, rejection, packet, roots: run.claim.ticket.paths};
 }

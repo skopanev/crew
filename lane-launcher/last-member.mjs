@@ -55,7 +55,7 @@ export async function confirmLast(config, node, group, query) {
   }
 }
 
-function correction(repo, prior, task, base, fix, bundle, expectedTree) {
+function correction(repo, prior, task, base, fix, bundle, expectedTree, first, roots) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'last-member-'));
   const env = {PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
     GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0'};
@@ -76,14 +76,35 @@ function correction(repo, prior, task, base, fix, bundle, expectedTree) {
     fs.writeFileSync(file, bytes, {flag: 'wx', mode: 0o600});
     git('bundle', 'verify', file);
     const ref = git('bundle', 'unbundle', file);
-    need(!ref.includes('\n') && ref.startsWith(fix + ' refs/heads/') && git('show', '-s', '--format=%P', fix) === head,
+    const parents = commit => git('show', '-s', '--format=%P', commit);
+    need(!ref.includes('\n') && ref.startsWith(fix + ' refs/heads/') && parents(fix) === (first ? first + ' ' + base : head),
       'Expected one correction directly on the remaining branch');
     const before = git('merge-tree', '--write-tree', base, head);
     const merged = git('merge-tree', '--write-tree', base, fix);
     need(merged === expectedTree && merged !== before && merged !== git('rev-parse', base + '^{tree}') &&
       hash(plain(bundle)) === hash(bytes), 'The correction or reviewed tree changed');
+    if (first) {
+      git('check-ref-format', ref.slice(fix.length + 1));
+      need(oid(first) && parents(first) === head && git('rev-parse', fix + '^{tree}') === merged &&
+        git('merge-tree', '--write-tree', fix, base) === merged, 'Wrong conflict parents or resolution tree');
+      const files = (a, b) => git('diff', '--no-renames', '--name-only', '-z', a, b).split('\0').filter(Boolean);
+      const changed = files(head, first);
+      need(changed.length && equal(changed, files(before, merged)) && changed.every(name => !/[\s\\\uFFFD]/.test(name) &&
+        roots.some(root => root === '.' || root === name || name.startsWith(root + '/'))), 'Unexpected resolution paths');
+      for (const pair of [[base, first], [first, base]]) {
+        let conflict;
+        try { git('merge-tree', '--write-tree', '--name-only', '-z', ...pair); }
+        catch (error) { if (error.status !== 1 || error.signal || error.stderr) throw error; conflict = error.stdout; }
+        need(conflict, 'Expected a real merge conflict');
+        const [tree, ...paths] = conflict.split('\0\0')[0].split('\0');
+        need(oid(tree) && paths.length && paths.every(name => changed.includes(name)) &&
+          equal(paths.sort(), files(tree, merged).sort()), 'Resolution changed a non-conflicting file');
+      }
+      git('diff', '--check', head, first);
+      git('diff', '--check', before, merged);
+    }
     git('diff', '--check', base, merged);
-    return {fix, bundleHash: hash(bytes), tree: git('rev-parse', fix + '^{tree}'), before, merged};
+    return {...(first ? {first} : {}), fix, bundleHash: hash(bytes), tree: git('rev-parse', fix + '^{tree}'), before, merged};
   } finally { fs.rmSync(tmp, {recursive: true, force: true}); }
 }
 
@@ -143,14 +164,14 @@ async function inspect(file, launch, task, revision, previousDigest, base, fix, 
   const {pins, target} = prior;
   if (review) {
     const {rejectionProof} = await import('./review-return.mjs');
-    const {repair, saved, rejection, packet} = rejectionProof(settings, launch, node, prior, repo, review.report);
+    const {repair, saved, rejection, packet, roots} = rejectionProof(settings, launch, node, prior, repo, review.report);
     const old = prior.last.correction;
     need([base, fix, tree, review.tree].every(oid) && base === prior.base && fix !== old.fix &&
       tree !== old.merged && review.tree !== old.tree && review.bundle !== old.bundleHash &&
       lander.repositories.some(r => r.id === repo.id && r.path === repo.path && r.targetBranch === target),
     'Require a new correction and reviewed trees on the same target');
     await confirmLast(config, saved, repair.group, query);
-    const revised = correction(repo, prior, task, base, fix, bundle, tree);
+    const revised = correction(repo, prior, task, base, fix, bundle, tree, review.first, roots);
     need(revised.bundleHash === review.bundle && revised.tree === review.tree, 'Replacement bundle or fix tree changed');
     const last = {...prior.last, rejection, correction: revised, dispatcher: dispatcher(config, lander.repair_budget)};
     delete last.attempt;
@@ -221,11 +242,15 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       const [, report, bundle, tree] = tail.splice(0, 4);
       need([report, bundle].every(v => /^[a-f0-9]{64}$/.test(v)) && oid(tree), 'Supply REPORT_SHA256 BUNDLE_SHA256 FIX_TREE');
       review = {report, bundle, tree};
+      if (tail[0] === '--conflict-parent') {
+        [, review.first] = tail.splice(0, 2);
+        need(oid(review.first), 'Supply the reviewed first parent');
+      }
     }
     const [mode, expected, ...extra] = tail;
     need(tree && !extra.length && /^[a-f0-9]{64}$/.test(previous) &&
       (mode === '--dry-run' && expected === undefined || mode === '--apply' && /^[a-f0-9]{64}$/.test(expected ?? '')),
-    'Use repair:last LANDER LAUNCH TASK REVISION PRIOR_DIGEST BASE FIX BUNDLE TREE [--after-reject REPORT_SHA256 BUNDLE_SHA256 FIX_TREE] (--dry-run | --apply DIGEST)');
+    'Use repair:last LANDER LAUNCH TASK REVISION PRIOR_DIGEST BASE FIX BUNDLE TREE [--after-reject REPORT_SHA256 BUNDLE_SHA256 FIX_TREE [--conflict-parent FIRST]] (--dry-run | --apply DIGEST)');
     const args = [file, path.resolve(launch), task, Number(revision), previous, base, fix, path.resolve(bundle), tree, review];
     console.log(JSON.stringify(await returnLast(args, expected), null, 2));
   } catch (error) { console.error(error.message); process.exitCode = 2; }

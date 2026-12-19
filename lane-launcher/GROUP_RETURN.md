@@ -70,3 +70,7 @@ bun run repair:last LANDER LAUNCH TASK REVISION PRIOR_DIGEST BASE FIX BUNDLE MER
 The receipt retains the old reservation, report and bundle. The command keeps the six archived deliveries.
 It removes the exhausted tag and clears only the configured repair count. It preserves the infrastructure count.
 Use the original manifest base. The claim and import require the replacement. A second code rejection stops this route.
+
+Only for a verified conflict, append `--conflict-parent FIRST` before the mode. Pin the reviewed first parent.
+The fix must merge that direct child with the unchanged target in that order. Both merge orders must conflict.
+Compare the resolved tree with the independent review. Only the conflicting files can differ from the automatic merge.
