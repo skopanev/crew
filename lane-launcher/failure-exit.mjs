@@ -39,7 +39,7 @@ export function infrastructureSave(object, code, reason, tag = INFRA_HOLD_TAG) {
 }
 
 // Persist this single request before sending it. Replays use its request ID and never increment a counter again.
-export async function failureRequest(run, objects, reason, {parent: defectParent, changes = {}, infrastructure = null, code = null, stop = null} = {}) {
+export async function failureRequest(run, objects, reason, {parent: defectParent, changes = {}, infrastructure = null, code = null, stop = null, countLane = true} = {}) {
   const operations = [], parents = new Map(), stops = [stop];
   const staleRecovery = code === OVERTIME_CONTEXT_CHANGED;
   for (const object of objects) {
@@ -70,7 +70,8 @@ export async function failureRequest(run, objects, reason, {parent: defectParent
     // A package can contain several Tasks of this AC. Count the lane only once.
     const update = {stage: defectParent ? run.config.repairDelivery.returnStage : 'to_decide'};
     // A final timeout can return the AC to planning without a retry.
-    if (!defectParent && !staleRecovery && !infrastructureFailure(code) && run.overtimeRecord?.requeued !== false) {
+    // A confirmed host stop is not a lane without a commit. It keeps the lane counter.
+    if (countLane && !defectParent && !staleRecovery && !infrastructureFailure(code) && run.overtimeRecord?.requeued !== false) {
       const previous = parent.document.data.lane_no_commit ?? 0;
       if (!Number.isSafeInteger(previous) || previous < 0 || !Number.isSafeInteger(previous + 1))
         throw new Error('Invalid lane failure count');

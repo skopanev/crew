@@ -38,7 +38,11 @@ function history(run, record) {
   return {journal: sha(journal), outcome: sha(outcome), origin: sha(JSON.stringify(origin))};
 }
 
+// Without pins.base the held source and the continuation share one target.
+export const heldSource = pins => pins.base === undefined ? {base: pins.target, tree: pins.tree} : {base: pins.base, tree: pins.held};
+
 function source(run, checkout, pins) {
+  const held = heldSource(pins);
   const owner = run.discardCheckout, saved = run.hostCheckout, proof = json(saved.file);
   const stat = fs.lstatSync(directory(checkout)), dot = directory(path.join(checkout, '.git'));
   const gitStat = fs.lstatSync(dot);
@@ -53,17 +57,18 @@ function source(run, checkout, pins) {
   need(sha(git('remote', 'get-url', 'origin')) === proof.origin &&
     git('symbolic-ref', '-q', 'HEAD') === 'refs/heads/ticket-' + run.executionId &&
     git('rev-parse', '--verify', 'HEAD^{commit}') === pins.head &&
-    git('rev-parse', '--verify', 'HEAD^{tree}') === pins.tree &&
-    bytes(path.join(dot, 'lane-base')).toString().trim() === pins.target &&
+    git('rev-parse', '--verify', 'HEAD^{tree}') === held.tree &&
+    bytes(path.join(dot, 'lane-base')).toString().trim() === held.base &&
     !git('status', '--porcelain', '--untracked-files=all', '--ignored') &&
     !git('ls-files', '-v').split('\n').some(row => /^[a-zS] /.test(row)) &&
     !git('for-each-ref', '--format=%(refname)', 'refs/stash', 'refs/replace'), 'branch, tree or checkout changed');
-  git('merge-base', '--is-ancestor', pins.target, pins.head);
+  git('merge-base', '--is-ancestor', held.base, pins.head);
   return {index: sha(bytes(path.join(dot, 'index'))), gitConfig: sha(bytes(path.join(dot, 'config'))), origin: proof.origin};
 }
 
-export function proveHold(run, dir, pins, checkout) {
-  const {claim, result, workflow, pressureHold: hold, config} = run, ticket = claim.ticket;
+// One confirmed host stop: stopped writers, the original policy and one matching receipt.
+export function confirmedStop(run) {
+  const {claim, result, pressureHold: hold, config} = run;
   need(result?.status === 'held' && result.reasonCode === 'HOST_PRESSURE' && result.held === true &&
     result.released === false && result.blocked === false && result.completed === false &&
     result.code === 2 && Number.isFinite(Date.parse(result.finishedAt)) && !result.signal &&
@@ -73,18 +78,6 @@ export function proveHold(run, dir, pins, checkout) {
     !Object.keys(run).some(key => key !== 'claimRequest' && /Request$|Confirmed$/.test(key)) &&
     run.hostStartup.holdProtocol === 1 && !hold.error && !alive(run.worker.pid) && hostWriterGone(run) &&
     !marker(config.sharedLockDir), 'expected a stopped, confirmed host hold');
-  need(claim.runId === pins.run && path.basename(dir) === pins.run && claim.assignee === laneAssignee(pins.run) &&
-    claim.workspace === run.workspace && claim.actor === run.joppaWorker.actor && claim.status === 'in_progress' &&
-    claim.address === pins.task && run.task === pins.task && claim.id === executionId(pins.task) &&
-    run.executionId === claim.id && claim.revision === pins.revision && claim.tasks[0].revision === pins.revision &&
-    ticket.address === pins.task && ticket.revision === pins.revision && equal(ticket, {...claim.tasks[0].ticket, bindingNodeLimit: ticket.bindingNodeLimit}) &&
-    !ticket.tasks && !ticket.integrationRepair && !ticket.recovery && !ticket.readyBranch && !ticket.overtimeRecovery &&
-    run.deliveryBranch === 'ticket-' + claim.id + '-' + pins.run && run.recoveryBase === pins.target &&
-    path.dirname(run.hostStartup.control) === dir && run.hostCheckout.file === path.join(dir, 'host-checkout.json'),
-  'expected one original source claim');
-  need(workflow.digest === workflowDigest(workflow.file) && workflow.digest === workflowDigest(workflow.source) &&
-    workflow.treeDigest === workflowTreeDigest(workflow.root) && supportsOvertimeRecovery(workflow.file) &&
-    config.workflow === workflow.file, 'pinned workflow changed');
   const root = run.hostStartup.control, stops = pressureEvidence(root);
   need(stops.length === 1 && equal(policy(root), policyFor(run)), 'stop or original policy changed');
   const episode = stops[0].source.episode;
@@ -92,9 +85,27 @@ export function proveHold(run, dir, pins, checkout) {
   const receipt = bytes(hold.receipt), record = JSON.parse(receipt);
   need(equal(record, {schema: 1, claim: policyFor(run), episode, stops, snapshot: hold.snapshot,
     contexts: overtimeContexts(claim.contexts), repository: run.repository.id}), 'hold receipt changed');
-  const historyProof = history(run, record), patch = bytes(hold.snapshot.patch);
-  need(hold.snapshot.base === pins.target && hold.snapshot.tree === pins.tree &&
+  return {record, receipt: sha(receipt)};
+}
+
+export function proveHold(run, dir, pins, checkout) {
+  const {claim, workflow, pressureHold: hold, config} = run, ticket = claim.ticket, held = heldSource(pins);
+  const stop = confirmedStop(run);
+  need(claim.runId === pins.run && path.basename(dir) === pins.run && claim.assignee === laneAssignee(pins.run) &&
+    claim.workspace === run.workspace && claim.actor === run.joppaWorker.actor && claim.status === 'in_progress' &&
+    claim.address === pins.task && run.task === pins.task && claim.id === executionId(pins.task) &&
+    run.executionId === claim.id && claim.revision === pins.revision && claim.tasks[0].revision === pins.revision &&
+    ticket.address === pins.task && ticket.revision === pins.revision && equal(ticket, {...claim.tasks[0].ticket, bindingNodeLimit: ticket.bindingNodeLimit}) &&
+    !ticket.tasks && !ticket.integrationRepair && !ticket.recovery && !ticket.readyBranch && !ticket.overtimeRecovery &&
+    run.deliveryBranch === 'ticket-' + claim.id + '-' + pins.run && run.recoveryBase === held.base &&
+    path.dirname(run.hostStartup.control) === dir && run.hostCheckout.file === path.join(dir, 'host-checkout.json'),
+  'expected one original source claim');
+  need(workflow.digest === workflowDigest(workflow.file) && workflow.digest === workflowDigest(workflow.source) &&
+    workflow.treeDigest === workflowTreeDigest(workflow.root) && supportsOvertimeRecovery(workflow.file) &&
+    config.workflow === workflow.file, 'pinned workflow changed');
+  const historyProof = history(run, stop.record), patch = bytes(hold.snapshot.patch);
+  need(hold.snapshot.base === held.base && hold.snapshot.tree === held.tree &&
     hold.snapshot.sha256 === pins.sha256 && pins.sha256 === sha(patch) &&
-    (patch.length > 0 || pins.head === pins.target), 'different saved source');
-  return {...historyProof, ...source(run, checkout, pins), receipt: sha(receipt), size: patch.length};
+    (patch.length > 0 || pins.base === undefined && pins.head === pins.target), 'different saved source');
+  return {...historyProof, ...source(run, checkout, pins), receipt: stop.receipt, size: patch.length};
 }

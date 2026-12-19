@@ -66,6 +66,33 @@ export async function pressureInput(run, objects, repo, runId, claim = null, per
   }
 }
 
+// A confirmed Tester transfer also delivers the restored source. The receipts must name this adoption.
+function handedOff(prior, task, adoption, plan) {
+  const outcome = prior.deferredOutcome, result = prior.result, file = outcome?.receipt;
+  if (!(prior.releaseConfirmed === true && outcome?.state === 'confirmed' && equal(outcome.tasks, [task.address]) &&
+    result.status === 'handed_off' && result.code === 0 && result.handedOff === true && result.handoffPending === false &&
+    result.pendingDelivery === false && typeof file === 'string' && path.isAbsolute(file) &&
+    path.basename(file) === 'accept.json' && exists(file))) return false;
+  let receipt, folder, metadata, candidate;
+  try {
+    receipt = json(file); folder = directory(path.dirname(file));
+    metadata = bytes(path.join(folder, 'candidate.json')); candidate = JSON.parse(metadata);
+  } catch { return false; }
+  const command = receipt.arguments?.operations?.length === 1 && receipt.arguments.operations[0].command;
+  const saved = receipt.result?.results?.length === 1 && receipt.result.results[0].object, data = command?.data;
+  return receipt.status === 'confirmed' && command.op === 'save_object' && command.kind + ':' + command.id === task.address &&
+    command.revision === adoption.revision && data?.stage === 'to_test' && data.assignee === null &&
+    /^[a-f0-9]{64}$/.test(data.tester?.key ?? '') && ['queued', 'stuck'].includes(data.tester.state) &&
+    data.tester.manifest_sha256 === sha(metadata) && candidate.repository === prior.repository?.id &&
+    saved?.address === task.address && saved.revision === adoption.revision + 1 &&
+    candidate.key === data.tester.key && path.basename(folder) === candidate.key &&
+    candidate.claim?.runId === adoption.run && candidate.claim.assignee === adoption.assignee &&
+    candidate.claim.address === task.address && candidate.claim.revision === adoption.revision &&
+    candidate.tasks?.length === 1 && candidate.tasks[0].address === task.address &&
+    candidate.tasks[0].revision === adoption.revision && candidate.branch === prior.deliveryBranch &&
+    candidate.base === plan.target;
+}
+
 async function bind(run, task, count, repo, runId, claim, dir) {
   const {config} = run;
   const {plan, digest, launch} = json(path.join(directory(dir), 'input.json'));
@@ -81,10 +108,10 @@ async function bind(run, task, count, repo, runId, claim, dir) {
     const command = prior.pendingDeliveryRequest?.operations?.[0]?.command;
     need(prior.task === task.address && prior.claim?.runId === adoption.run &&
       prior.claim.assignee === adoption.assignee && equal(prior.claim.ticket?.overtimeRecovery?.adoption, adoption) &&
-      prior.pendingDeliveryConfirmed === true && prior.result?.pendingDelivery === true && prior.result.finishedAt &&
-      !prior.result.held && !prior.result.publicationUncertain && command?.op === 'save_object' &&
+      prior.result?.finishedAt && !prior.result.held && !prior.result.publicationUncertain &&
+      (prior.pendingDeliveryConfirmed === true && prior.result.pendingDelivery === true && command?.op === 'save_object' &&
       command.kind + ':' + command.id === task.address && command.data.delivery?.state === 'pending' &&
-      command.data.delivery.head && command.data.delivery.head === command.data.commit,
+      command.data.delivery.head && command.data.delivery.head === command.data.commit || handedOff(prior, task, adoption, plan)),
     'pressure restore lacks a confirmed delivery. Preserve the patch for inspection');
     return;
   }
