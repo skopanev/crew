@@ -146,6 +146,10 @@ export async function validateRepairTask(config, object, read, expected) {
   const repair = repairEvidence(config, object);
   if (expected?.group || repair.group) {
     if (expected) need(expected.group?.digest === repair.group?.digest, 'the group return changed during the claim');
+    if (repair.group.last) {
+      const {confirmLast} = await import('./last-member.mjs');
+      await confirmLast(config, object, repair.group, read);
+    }
     if (repair.group.admission) {
       const {confirmAdmission} = await import('./admission-repair.mjs');
       await confirmAdmission(config, object, repair.group, read);

@@ -71,7 +71,8 @@ export async function guardTaskClaims(run, persist) {
     require(object?.address === claim.address && heldBy(run, object),
       'Task holder changed before lane startup; claims remain held for inspection');
     await guardParent(run, persist, object);
-    if (run.repairDelivery) await validateRepairTask(run.config, object, (_, args) => currentNode(args.address), run.repairDelivery);
+    if (run.repairDelivery) await validateRepairTask(run.config, object, (tool, args) => args.all_versions
+      ? api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}) : currentNode(args.address), run.repairDelivery);
     verifyRemoteDependencies(object);
     const dependency = await dependencies(claim.address);
     require(dependency.ready, `DEPENDENCY_NOT_READY: ${dependency.blocker}`);

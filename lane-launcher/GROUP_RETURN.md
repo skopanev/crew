@@ -42,3 +42,11 @@ The worker checks the release receipt and the current Task before it saves a pri
 Each record covers one exact claim and release. A retry requires the complete sequence of records.
 An infrastructure hold stops retries. Missing evidence or an unrelated edit also stops the claim.
 Keep the original plan. Check any external correction against the new claim revision before retrying.
+
+## Refresh the last of seven deliveries
+
+Keep the persistent exclusion and the original empty checkout. Confirm that the dispatcher loaded the exclusion.
+Run `bun run repair:last LANDER LAUNCH TASK REVISION PRIOR_DIGEST BASE FIX BUNDLE TREE --dry-run`.
+Review the six archived revisions, the initial timeout receipt, both counters and the merged tree.
+Only after separate approval and a pinned preview, replace `--dry-run` with `--apply DIGEST`.
+Read back the Task and its new contract. Keep the exclusion until separate checkout and correction reviews.

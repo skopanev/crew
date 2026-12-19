@@ -19,7 +19,7 @@ export function read(file, mask) {
   return fs.readFileSync(file);
 }
 
-function inventory(checkout) {
+export function inventory(checkout) {
   const entries = [];
   for (const name of fs.readdirSync(checkout, {recursive: true}).sort()) {
     const file = path.join(checkout, name);

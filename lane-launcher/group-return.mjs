@@ -99,13 +99,17 @@ export async function inspectGroup(file, run, task) {
 
 export async function prepareReturn(settings, evidence) {
   const {config, worker, policy, failed, configHash, landerHash} = settings;
-  const {members, task, run, repo, proof, receipt, log, pins, base, target, admission} = evidence;
+  const {members, task, run, repo, proof, receipt, log, pins, base, target, admission, last} = evidence;
   const node = members.find(item => item.address === task), data = node.document.data;
-  const refresh = Boolean(admission?.previous);
+  const refresh = Boolean(admission?.previous || last);
   const delivery = {...data.delivery};
-  if (refresh) {
+  if (admission?.previous) {
     need(equal(delivery.admission_return, admission.previous), 'The prior admission marker changed');
     delete delivery.admission_return;
+  }
+  if (last) {
+    need(!admission && equal(delivery.group_return, last.previous), 'The group reference changed');
+    delete delivery.group_return;
   }
   requireCurrentParent(node);
   const parent = await api(config, worker, 'joppa_objects', {workspace: config.workspace,
@@ -114,12 +118,12 @@ export async function prepareReturn(settings, evidence) {
     !nodeAssignee(parent) && repairParentReady(config, parent) && !excludedNodeTag(parent, config.joppa.excludeTags) &&
     !excludedNodeTag(node, config.joppa.excludeTags) && Boolean(data.tags?.includes(policy.redTag)) === refresh &&
     repairAttempts(config, node) < policy.maxAttempts, 'The selected Task or parent is held or the repair budget is exhausted');
-  const changes = {...failed, tags: [...new Set([...(data.tags ?? []), ...failed.tags])]};
+  const changes = last ? {stage: data.stage, tags: data.tags} : {...failed, tags: [...new Set([...(data.tags ?? []), ...failed.tags])]};
   if (admission) delete changes.priority;
   const plan = {schema: 1, workspace: config.workspace, server: config.joppa.url, run, task, revision: node.current_revision,
     delivery, repairContract: repairContract(node, policy), target, base, pins, proof,
     guards: [...members, parent].map(item => [item.address, item.current_revision]), changes,
-    configHash, landerHash, ...(admission ? {admission} : {})};
+    configHash, landerHash, ...(last ? {last} : {}), ...(admission ? {admission} : {})};
   const bytes = JSON.stringify(plan), digest = hash(bytes), folder = groupFolder(config, proof.receiptHash, admission);
   await verifyPins(config, repo, plan);
   return {config, worker, repo, plan, digest, folder, receipt, log, bytes, node, members, parent};
@@ -127,6 +131,12 @@ export async function prepareReturn(settings, evidence) {
 
 export async function returnGroup(file, run, task, expected) {
   return applyReturn(await inspectGroup(file, run, task), expected);
+}
+
+export function returnChanges(plan, digest) {
+  const {admission} = plan;
+  const key = admission ? 'admission_return' : 'group_return';
+  return {...(admission?.previous || plan.last ? {} : plan.changes), delivery: {...plan.delivery, [key]: {receipt: plan.proof.receiptHash, digest}}};
 }
 
 export async function applyReturn(info, expected) {
@@ -149,8 +159,7 @@ export async function applyReturn(info, expected) {
     catch (error) { if (error.code !== 'EEXIST') throw error; }
     need(plain(file).equals(Buffer.from(content)), 'The stored selection or evidence differs');
   }
-  const key = admission ? 'admission_return' : 'group_return';
-  const changes = {...(admission?.previous ? {} : plan.changes), delivery: {...plan.delivery, [key]: {receipt: plan.proof.receiptHash, digest}}};
+  const changes = returnChanges(plan, digest);
   const next = structuredClone(node);
   Object.assign(next.document.data, changes);
   next.current_revision++;
@@ -163,7 +172,7 @@ export async function applyReturn(info, expected) {
   commands.push(saveNode(node, changes, reason));
   const request = batchRequest(config, commands);
   request.request_id = (admission ? 'admission-return-' : 'group-return-') + digest;
-  if (admission) await info.recheck();
+  if (admission || plan.last) await info.recheck();
   await verifyPins(config, repo, plan);
   const reply = await mutateTasks({config, joppaWorker: worker}, request);
   const revision = reply.results.at(-1).object.revision;

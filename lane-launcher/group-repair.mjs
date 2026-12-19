@@ -100,5 +100,6 @@ export function groupEvidence(config, node, contract) {
     run: plan.run, evidence: config.laneRuntime === 'host' ? folder :
       path.join('/workspace', path.basename(config.sourceRoot), path.relative(config.sourceRoot, folder)),
     group: {base: plan.base, target: plan.target, pins: plan.pins, digest: marker.digest,
+      ...(plan.last ? {last: plan.last} : {}),
       ...(admission ? {admission, receipt: marker.receipt} : {})}};
 }

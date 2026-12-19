@@ -20,7 +20,7 @@ const digest = value => hash(JSON.stringify(value));
 const current = run => api(run.config, run.joppaWorker, 'joppa_objects',
   {workspace: run.workspace, address: run.task, fields: CONTRACT_FIELDS});
 
-function dispatcher(config, file) {
+export function dispatcher(config, file) {
   const mutex = path.join(config.stateDir, 'dispatcher.lock', 'mutex');
   const pid = command('lsof', ['-nP', '-t', mutex]);
   need(/^[1-9][0-9]*$/.test(pid), 'Expected one dispatcher mutex owner');
@@ -44,7 +44,7 @@ function checkTask(run, config, task, field) {
   } else need(!data.delivery && !repairCandidate(config, task), 'Unexpected delivery on an ordinary Task');
 }
 
-function checkRelease(task, confirmed, command) {
+export function checkRelease(task, confirmed, command) {
   const expected = {...task.document.data, ...command.data};
   const found = {...confirmed.document.data};
   delete expected.assignee;
