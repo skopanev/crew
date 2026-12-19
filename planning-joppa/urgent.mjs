@@ -80,16 +80,19 @@ export async function* selectionPages(read, query, {selectionIssues = [], pagina
   }
   const fields = [...new Set([...(query.fields ?? []), ...[query.order ?? []].flat().map(value => value.split(' ')[0])])];
   if (config?.return_filters && !fields.includes('revision')) fields.push('revision');
-  const checkedRead = async (tool, args) => {
-    if (paginate && limit === 1) args = {...args, limit: 1};
-    else if (snapshot && paginate) args = {...args, limit: 100};
+  const readPage = async (tool, args) => {
     const page = await read(tool, args);
     if (!Array.isArray(page?.items) || page.items.length > args.limit)
       throw new Error('Selection returned an invalid page');
     return page;
   };
+  const checkedRead = (tool, args) => {
+    if (paginate && limit === 1) args = {...args, limit: 1};
+    else if (snapshot && paginate) args = {...args, limit: 100};
+    return readPage(tool, args);
+  };
   if (!paginate) { yield await checkedRead('joppa_objects', {...first, fields, limit}); return; }
-  const pages = config?.return_filters ? returnPages(checkedRead, {...first, fields}, config, repository, signal) :
+  const pages = config?.return_filters ? returnPages(readPage, {...first, fields}, config, repository, signal) :
     nodePages(checkedRead, {...first, fields}, {initialLimit: limit, maxRestarts: 0});
   if (!snapshot) { yield* pages; return; }
   // A retry reads the native order before slow admission checks can invalidate its cursor.

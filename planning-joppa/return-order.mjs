@@ -42,7 +42,8 @@ function compare(a, b, order) {
 // Use one lazy, unranked list for ties. Only the original filtered heads can become candidates.
 function nativeTie(read, query, signal) {
   const {tiers, ...scope} = query;
-  const pages = nodePages(read, {...scope, fields: ['revision']}, {initialLimit: 1, maxRestarts: 0});
+  const positionsPage = (tool, args) => read(tool, {...args, limit: 100});
+  const pages = nodePages(positionsPage, {...scope, fields: ['revision']}, {maxRestarts: 0});
   const positions = new Map();
   return async items => {
     const wanted = new Map(items.map(item => [item.address, item]));
@@ -78,8 +79,9 @@ export async function* returnPages(read, query, config, repository, signal) {
   const order = [query.order ?? []].flat().map(item => item.trim().split(/\s+/));
   const resolveTie = nativeTie(read, query, signal);
   const seen = new Map();
+  const candidatePage = (tool, args) => read(tool, {...args, limit: 1});
   async function* rows(tier) {
-    for await (const page of nodePages(read, {...query, tiers: [tier]}, {initialLimit: 1, maxRestarts: 0})) {
+    for await (const page of nodePages(candidatePage, {...query, tiers: [tier]}, {maxRestarts: 0})) {
       for (const item of page.items) {
         if (repository === undefined || batchField(item, 'data.repository') === repository) yield item;
       }
