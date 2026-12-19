@@ -71,3 +71,48 @@ Keep the original manifest base. A second code rejection stops this route.
 Only for a verified conflict, append `--conflict-parent FIRST` before the mode. Pin the reviewed first parent.
 The fix must merge that direct child with the unchanged target in that order. Both merge orders must conflict.
 Compare the resolved tree with the independent review. Only the conflicting files can differ from the automatic merge.
+
+## Return a single delivery after an early size check
+
+Use the same preview and approval steps for a confirmed `early-max-lines` refusal with one contributor.
+Lander can check several deliveries together. The plan keeps the entire merge in `checkedPins`.
+Only the selected delivery can change any failing file. Every diagnostic must support that conclusion.
+Only then can unrelated deliveries advance independently. The selected delivery and its parent keep their revision guards.
+The retained log must identify a file that the delivery changed. The target file must fit the recorded limit.
+If a file has several contributors or the evidence is uncertain, stop the return.
+The command cannot fall back to group selection for `early-max-lines`.
+Lander can split the batch before a claim. A new check must identify one contributor before a repair.
+A scheduling hint on a newer target cannot authorize a return.
+
+Check the file, measured size, limit, head and base in `sizeRefusal`.
+The Task must still have the release revision and no assignee. Keep the delivery and repair count.
+The repair lane must send its new candidate to Tester through `tester-offer.json`.
+The return grants no test result. It cannot move the Task directly to the pending delivery stage.
+
+A successful repair requires a confirmed Tester transfer for a new commit on the same branch.
+If the offer or receipt is missing, keep the claim and inspect `HANDOFF_PENDING`.
+Preserve the original result, offer, candidate and receipt for recovery.
+A landing or verification report alone cannot complete this repair.
+
+## Refresh a size return
+
+Use this command only for an unassigned Task with a verified single-contributor size return.
+The delivery branch must still point to the original commit. The target must advance from the previous base.
+Keep the earlier plans, logs and receipts. Keep both commits in the local repository.
+
+1. Read the Task revision and the full digest in `delivery.group_return.digest`.
+2. Run `bun run repair:size LANDER TASK REVISION PRIOR_DIGEST --dry-run`.
+3. Check the target, branch head, merge tree, file names, limits, parent revision and remaining attempts.
+4. After approval, repeat the pinned preview. Use `--apply DIGEST` with that preview's digest.
+5. Read the Task again. Check the new marker, unchanged branch and unchanged repair count.
+
+The command reads both remote heads. It checks a clean merge in a temporary Git repository.
+It uses installed ESLint and the target's `eslint.max-lines.config.mjs` for the changed scripts.
+It sends the merged files to ESLint as text. It never loads a configuration from the delivery.
+The target must pass. The merge must reproduce the same size violations from this delivery alone.
+A conflict, ignored script, missing tool or different diagnostic stops the refresh.
+
+Apply repeats the check and verifies both heads before the revision-guarded batch.
+The batch updates only the delivery marker. A new private receipt links to the previous evidence.
+If a branch moves after the last remote read, the claim checks both heads again.
+The repair still requires a new candidate and a confirmed Tester transfer.

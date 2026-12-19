@@ -4,6 +4,8 @@ import path from 'node:path';
 import {createHash, randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 
+export const FLOW_OPERATION_MS = 30_000;
+
 export function require(condition, message) {
   if (!condition) throw new Error(message);
 }

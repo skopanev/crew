@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {decision, publishInvocation, stop} from './host-pressure.mjs';
+import {decision, once, publishInvocation, stop} from './host-pressure.mjs';
 import {beginAttempt, observeGuard} from './pressure-invocation.mjs';
+import {registerBuild, checkedStop, verifyEnvironment} from './host-build-recovery.mjs';
 import {spawn} from 'node:child_process';
 import {randomUUID, createHash} from 'node:crypto';
 
@@ -27,11 +28,16 @@ export async function executeHost(file, args) {
   need(fs.realpathSync(file) === file && fs.statSync(file).isFile() &&
     (fs.statSync(file).mode & 0o077) === 0, 'descriptor must be private and canonical');
   const config = JSON.parse(fs.readFileSync(file, 'utf8'));
-  const id = randomUUID(), root = path.dirname(file);
+  const reserved = process.env.CREW_HOST_BUILD_ID;
+  if (reserved !== undefined) need(config.name === 'crew-host-exec' &&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(reserved),
+  'invalid build reservation');
+  const id = reserved ?? randomUUID(), root = path.dirname(file);
   const receipt = path.join(root, config.name + '-guard-' + id + '.json');
   const intent = path.join(root, 'invocation-' + id + '.json');
   const expand = values => values.map(value => value === '{receipt}' ? receipt : value);
   const env = {...process.env, ...config.env};
+  delete env.CREW_HOST_BUILD_ID;
   const workflow = process.env.MEDULLA_WORKFLOW_DIR || process.env.WORKFLOW_ROOT;
   if (workflow) {
     const root = fs.realpathSync(workflow);
@@ -64,11 +70,18 @@ export async function executeHost(file, args) {
   }
   const guarded = config.holdProtocol === 1;
   const binding = guarded && beginAttempt(root, config.name, id, process.env);
-  if (guarded && (!binding || decision(root, process.env) !== 'CONTINUE')) return {code: 10, signal: null};
-  const link = binding ? {binding} : {};
+  if (guarded && (!binding || decision(root, process.env) !== 'CONTINUE')) {
+    if (reserved) once(path.join(root, 'build-hold-' + id + '.json'),
+      {schema: 1, id, wrapper: process.pid, owner: process.ppid, state: 'not-started', reason: 'HOST_HOLD'});
+    return {code: 10, signal: null};
+  }
+  const link = {...(binding ? {binding} : {}), ...(reserved ? {build: id} : {})};
   const initial = {schema: 1, state: 'running', receipt, ...link};
-  if (guarded) publishInvocation(intent, initial);
-  else fs.writeFileSync(intent, JSON.stringify(initial), {flag: 'wx', mode: 0o600});
+  const pending = reserved && registerBuild(root, id, initial);
+  if (!pending) {
+    if (guarded) publishInvocation(intent, initial);
+    else fs.writeFileSync(intent, JSON.stringify(initial), {flag: 'wx', mode: 0o600});
+  }
   try {
     return await runBody();
   } catch (error) {
@@ -78,20 +91,20 @@ export async function executeHost(file, args) {
   async function runBody() {
     const result = await child([...expand(config.prefix), ...body], env);
     const pressure = guarded && observeGuard(root, binding, result);
-    const verifyEnv = Object.fromEntries(['HOME', 'PATH', 'LANG', 'LC_ALL', 'TZ']
-      .filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
-    Object.assign(verifyEnv, config.env, {WORKFLOW_ROOT: env.WORKFLOW_ROOT,
-      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0'});
-    const checked = await child(config.verify, verifyEnv);
+    const checked = await child(config.verify, verifyEnvironment(config, env.WORKFLOW_ROOT));
     const finished = {schema: 1, state: 'finished', receipt, ...link, ...(pressure ? {pressure} : {}),
       sha256: createHash('sha256').update(fs.readFileSync(receipt)).digest('hex'),
       verified: checked.code === 0 && !checked.signal, code: result.code, signal: result.signal};
-    if (guarded) publishInvocation(intent, finished, true);
+    if (guarded || pending) publishInvocation(intent, finished, true);
     else {
       fs.writeFileSync(intent + '.tmp', JSON.stringify(finished), {flag: 'wx', mode: 0o600});
       fs.renameSync(intent + '.tmp', intent);
     }
     need(checked.code === 0 && !checked.signal, 'checkout verification failed after candidate execution');
+    if (pending) {
+      checkedStop(root, id, finished);
+      fs.unlinkSync(pending);
+    }
     return result;
   }
 }

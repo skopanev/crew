@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {createHash} from 'node:crypto';
+import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {createHash, randomUUID} from 'node:crypto';
 import {read, write} from './common.mjs';
 import {withFileLock} from './file-lock.mjs';
 import {validateSelectionNotify, reportSelectionIssues, closeSelectionClients} from '../lane-launcher/selection-notify.mjs';
@@ -12,8 +14,26 @@ function alert(first, next) {
       '. Runs ' + first.run_id + ' (' + (first.tree || 'unknown') + ') and ' + next.run_id + ' (' + (next.tree || 'unknown') + ').'};
 }
 
+// A warning survives a busy mutex. Fold its receipt into the normal pending list under that mutex.
+function restoreWarnings(file) {
+  const dir = path.dirname(file);
+  const receipts = fs.readdirSync(dir).filter(name => /^warning-[0-9a-f-]{36}\.json$/.test(name));
+  const state = fs.existsSync(file) ? read(file) : {};
+  if (receipts.length) {
+    state.pending ??= [];
+    for (const name of receipts) {
+      const issue = read(path.join(dir, name));
+      if (!state.pending.some(item => item.code === issue.code && item.task === issue.task && item.revision === issue.revision))
+        state.pending.unshift(issue);
+    }
+    write(file, state);
+    for (const name of receipts) fs.unlinkSync(path.join(dir, name));
+  }
+  return state.pending ?? [];
+}
+
 // Only the final summary after claim release counts. Keep one streak per destination branch.
-export async function notifyRepeat(config, summary) {
+export async function notifyRepeat(config, summary, issue) {
   const route = config.repeatNotify;
   if (!route || !summary?.repository || !summary.target || !summary.ended_at) return;
   validateSelectionNotify(route);
@@ -23,8 +43,9 @@ export async function notifyRepeat(config, summary) {
   fs.mkdirSync(dir, {recursive: true, mode: 0o700});
   const file = path.join(dir, 'streak.json'), mutex = path.join(dir, 'mutex');
   fs.closeSync(fs.openSync(mutex, 'a', 0o600));
-  await withFileLock(mutex, async () => {
-    let old = fs.existsSync(file) ? read(file) : {};
+  if (issue) write(path.join(dir, 'warning-' + randomUUID() + '.json'), issue);
+  const pending = await withFileLock(mutex, async () => {
+    const old = fs.existsSync(file) ? read(file) : {};
     if (old.last !== summary.run_id && (!old.ended || summary.ended_at >= old.ended)) {
       const zero = summary.publication_confirmed && summary.batch_size > 0 && summary.landed_count === 0 &&
         !summary.delivery?.head && summary.reason_code && !['LANDED', 'PARTIAL_LANDING'].includes(summary.reason_code);
@@ -36,13 +57,42 @@ export async function notifyRepeat(config, summary) {
         if (!old.repeated) next.pending.push(alert(old.first, summary));
       }
       write(file, next);
-      old = next;
     }
-    if (!old.pending?.length) return;
-    try {
-      await reportSelectionIssues({id: key, workspace: summary.workspace, stateDir: dir, selectionNotify: route},
-        old.pending, {terminal: true});
-      write(file, {...old, pending: []});
-    } finally { closeSelectionClients(); }
+    return restoreWarnings(file).length;
+  }, {localOnly: true, timeoutMs: 250}).catch(error => {
+    if (!issue || error.name !== 'AbortError' && error.name !== 'TimeoutError') throw error;
+    return true;
   });
+  if (!pending) return;
+  // The slot waits only for local persistence. Delivery can fail without losing the alert.
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--deliver'],
+    {detached: true, stdio: ['pipe', 'ignore', 'ignore']});
+  child.on('error', error => console.error('Repeat notification deferred', error.message));
+  child.stdin.on('error', () => {});
+  child.stdin.end(JSON.stringify({id: key, workspace: summary.workspace, stateDir: dir, selectionNotify: route}));
+  child.unref();
+}
+
+async function deliver(config) {
+  const dir = config.stateDir, file = path.join(dir, 'streak.json'), mutex = path.join(dir, 'mutex');
+  const delivery = path.join(dir, 'delivery.lock');
+  fs.closeSync(fs.openSync(delivery, 'a', 0o600));
+  // Serialize senders separately. Never hold the workflow lock during a network operation.
+  await withFileLock(delivery, async () => {
+    const pending = await withFileLock(mutex, async () => restoreWarnings(file), {localOnly: true});
+    if (!pending?.length) return;
+    try {
+      await reportSelectionIssues(config, pending, {terminal: true});
+      await withFileLock(mutex, async () => {
+        const current = read(file);
+        current.pending = current.pending.filter(item => !pending.some(sent =>
+          sent.code === item.code && sent.task === item.task && sent.revision === item.revision));
+        write(file, current);
+      }, {localOnly: true});
+    } finally { closeSelectionClients(); }
+  }, {localOnly: true});
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) && process.argv[2] === '--deliver') {
+  await deliver(JSON.parse(fs.readFileSync(0, 'utf8')));
 }

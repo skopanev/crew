@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {sizeRepair, sizeOffer, confirmSizeTransfer} from './size-handoff.mjs';
 import {save} from './runtime.mjs';
 import {claimTasks} from './joppa-common.mjs';
 import {writerGone, checkoutPath} from './retained-checkout.mjs';
@@ -15,7 +16,20 @@ const inside = (root, target) => {
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 };
 
-export async function deferredOutcome({run, stateFile, result, announce}) {
+export async function deferredOutcome(context) {
+  const {run, result} = context;
+  const required = sizeRepair(run) && (result.code === 0 || result.handoffPending);
+  try {
+    const outcome = await transfer(context);
+    if (!outcome && required && !(run.releaseConfirmed && result.code !== 0 && result.released)) throw Error('A size repair requires a confirmed Tester transfer');
+    return outcome;
+  } catch (error) {
+    if (!required) throw error;
+    return pendingTransfer(context, error);
+  }
+}
+
+async function transfer({run, stateFile, result, announce}) {
   const config = run.config.deferredOutcome;
   if (!config) return null;
   need(typeof config.module === 'string' && !path.isAbsolute(config.module) &&
@@ -37,13 +51,15 @@ export async function deferredOutcome({run, stateFile, result, announce}) {
     const cleanupPrepared = prepareNativeDeferredCleanup(run, stateFile, result, announce);
     const adapter = await import(pathToFileURL(module).href);
     need(typeof adapter.handoffOutcome === 'function', 'The host adapter needs handoffOutcome');
+    const offer = sizeRepair(run) && sizeOffer(run, file);
     const answer = await adapter.handoffOutcome({run, stateFile, result, artifact: file});
     if (answer?.state === 'none') return null;
     need(answer?.state === 'confirmed', answer?.reason || 'The transfer is still pending');
     const expected = claimTasks(run).map(row => row.address).sort();
     need(Array.isArray(answer.tasks) && JSON.stringify([...answer.tasks].sort()) === JSON.stringify(expected) &&
       typeof answer.receipt === 'string' && answer.receipt.trim().length > 0, 'The host transfer receipt does not cover this Task package');
-    run.deferredOutcome = {state: 'confirmed', tasks: expected, receipt: answer.receipt};
+    const proof = offer && confirmSizeTransfer(run, file, offer, answer.receipt);
+    run.deferredOutcome = {state: 'confirmed', tasks: expected, receipt: answer.receipt, ...(proof && {sizeRepair: proof})};
     run.releaseConfirmed = true;
     save(stateFile, run);
     if (cleanupPrepared) cleanupTransferredCheckout(run, stateFile, announce);
@@ -52,11 +68,15 @@ export async function deferredOutcome({run, stateFile, result, announce}) {
       held: false, blocked: false, reasonCode: 'HANDED_OFF',
       tasks: expected.map(address => ({address, status: 'handed_off'}))};
   } catch (error) {
-    if (!result.handoffPending) run.deferredOriginalResult = structuredClone(result);
-    run.deferredOutcome = {state: 'pending', error: error.message};
-    save(stateFile, run);
-    announce('[lane] HANDOFF_PENDING · ' + error.message);
-    return {...result, status: 'failed', code: 2, handedOff: false, handoffPending: true, held: true,
-      blocked: false, reasonCode: 'HANDOFF_PENDING', error: error.message};
+    return pendingTransfer({run, stateFile, result, announce}, error);
   }
+}
+
+function pendingTransfer({run, stateFile, result, announce}, error) {
+  if (!result.handoffPending) run.deferredOriginalResult = structuredClone(result);
+  run.deferredOutcome = {state: 'pending', error: error.message};
+  save(stateFile, run);
+  announce('[lane] HANDOFF_PENDING · ' + error.message);
+  return {...result, status: 'failed', code: 2, ...(sizeRepair(run) && {completed: false, pendingDelivery: false}), handedOff: false, handoffPending: true, held: true,
+    blocked: false, reasonCode: 'HANDOFF_PENDING', error: error.message};
 }

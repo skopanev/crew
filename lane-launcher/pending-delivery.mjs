@@ -1,4 +1,5 @@
 // A checked branch waits for target integration. It does not complete its Tasks.
+import {requireSizePublication} from './size-handoff.mjs';
 import {isDeepStrictEqual} from 'node:util';
 import {api, batchRequest} from './joppa-common.mjs';
 import {writeOutcome} from './outcome-write.mjs';
@@ -22,6 +23,7 @@ export function validatePendingDelivery(config) {
 
 export async function recordPendingDelivery({run, objects, sha, branch, runId, persist, result, refresh, resets = []}) {
   validatePendingDelivery(run.config);
+  requireSizePublication(run, objects, sha, branch);
   require(!run.completionRequest, 'An earlier branch completion request needs recovery before pending delivery');
   const saved = run.pendingDeliveryRequest?.operations[0]?.command.data.delivery;
   const delivery = {state: 'pending', branch, head: sha, target: run.repository.targetBranch, run: runId,
@@ -46,7 +48,10 @@ export async function recordPendingDelivery({run, objects, sha, branch, runId, p
       'Saved branch handoff differs from the checked publication; inspect its receipt');
   } else run.pendingDeliveryRequest = batchRequest(run, commands);
   persist();
-  await writeOutcome(run, 'pendingDeliveryRequest', persist, refresh, nodes => commandsFor(nodes).map(command => ({command})));
+  await writeOutcome(run, 'pendingDeliveryRequest', persist, refresh, nodes => {
+    requireSizePublication(run, nodes, sha, branch);
+    return commandsFor(nodes).map(command => ({command}));
+  });
   const tasks = [];
   for (const node of objects) {
     const current = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: node.address,

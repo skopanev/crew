@@ -4,7 +4,7 @@ import os from 'node:os';
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {read, require, run, write} from './common.mjs';
+import {FLOW_OPERATION_MS, read, require, run, write} from './common.mjs';
 import {Joppa, Maintenance} from './mcp.mjs';
 import {fail} from './flow-failure.mjs';
 import {observeRelease} from './flow-recovery.mjs';
@@ -32,7 +32,7 @@ export const transient = error => error instanceof Maintenance || error.name ===
   /transport failed|disconnected|timed out/.test(error.message);
 
 export async function releaseOnce(config, target, reason) {
-  const signal = AbortSignal.timeout(30_000), api = new Joppa(config.url, config.token_file, config.mcp_command, {signal});
+  const signal = AbortSignal.timeout(FLOW_OPERATION_MS), api = new Joppa(config.url, config.token_file, config.mcp_command, {signal});
   if (!await observeRelease(api, config, target)) await fail(api, config, target, reason);
 }
 
@@ -60,7 +60,7 @@ export async function release(config, folder, reason, stopped) {
   }
 }
 
-export async function execute(command, env, cwd, config) {
+export async function execute(command, env, cwd, config, snapshot) {
   let child, folder, timer, stopped, finished = false;
   const root = fs.realpathSync(config.runs_folder), selectedClaim = env.PLANNING_JOPPA_CLAIM;
   const send = signal => {
@@ -124,11 +124,26 @@ export async function execute(command, env, cwd, config) {
         const resultFile = path.join(folder, 'artifacts/result.json');
         write(resultFile, {...(fs.existsSync(resultFile) ? read(resultFile) : {}), ...diagnosis});
       }
-      let summary;
+      let summary, reported = false;
+      const report = async issue => {
+        if (issue) console.error(issue.code + ' ' + issue.message);
+        try { await notifyRepeat(config, summary, issue); }
+        catch (error) { console.error('Lander repeat notification failed: ' + error.message); }
+        reported = true;
+      };
       try { summary = recordHistory(config, folder, {finished: true}); }
       catch (error) { console.error('Workflow history could not be saved: ' + error.message); }
-      try { await notifyRepeat(config, summary); }
-      catch (error) { console.error('Lander repeat notification failed: ' + error.message); }
+      // Only the final release observation proves that this run no longer owns any Task.
+      if (snapshot && shutdownConfirmed && !stopped && !diagnosis && config.repair_budget &&
+          summary?.publication_confirmed && summary.reason_code === 'PREPUSH_FAILED') {
+        try {
+          const {returnReleasedSize} = await import('../lander/size-return.mjs');
+          await returnReleasedSize(snapshot, config, folder, report);
+        } catch (error) {
+          console.error(error.sizeReturnIssue ? 'Size return stopped.' : 'Size return apply did not start.', error.message);
+        }
+      }
+      if (!reported) await report();
       scheduleRetention(config);
     }
   }

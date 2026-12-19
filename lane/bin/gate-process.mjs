@@ -52,13 +52,18 @@ function oomKills() {
   } catch { return NaN; }
 }
 
-export async function execute(argv, log, seconds, {structured = false, sample = false, signal, resourceFile} = {}) {
+export async function execute(argv, log, seconds, {structured = false, sample = false, signal, resourceFile, build} = {}) {
   signal?.throwIfAborted();
   argv = candidateCommand(argv);
   const cap = Number(process.env.GATE_DEADLINE_MS || Infinity), start = Date.now();
   if (!(cap > start)) throw Object.assign(new Error('Gate budget exhausted'), {code: 124});
   const env = {...process.env};
   const host = env.LANE_RUNTIME === 'host';
+  delete env.CREW_HOST_BUILD_ID;
+  if (build) env.CREW_HOST_BUILD_ID = build.id;
+  delete env.GATE_ADMISSION_INDEX;
+  delete env.GATE_ADMISSION_KIND;
+  delete env.GATE_ADMISSION_DEADLINE_MS;
   delete env.CREW_GATE_RESOURCE_FILE;
   if (resourceFile) env.CREW_GATE_RESOURCE_FILE = resourceFile;
   if (structured) env.GIT_LITERAL_PATHSPECS = '1';
@@ -72,23 +77,37 @@ export async function execute(argv, log, seconds, {structured = false, sample = 
       env.GATE_COMMAND_DEADLINE_MS = seconds > 0 && Number.isFinite(end) ? String(Math.floor(end)) : '';
     }
     const before = oomKills();
+    signal?.throwIfAborted();
+    if (build && Date.now() >= build.deadline) throw Object.assign(new Error('Host grant expired before spawn'), {code: 125});
     const child = spawn(argv[0], argv.slice(1), {detached: !host, stdio: ['inherit', fd, errorFd ?? fd],
       env});
     const pid = child.pid;
-    let childExited = false;
+    if (build && pid) build.wrapper = pid;
+    let childExited = false, refuse;
     const exited = new Promise((resolve, reject) => {
+      refuse = reject;
       child.once('error', reject);
-      child.once('exit', (code, name) => { childExited = true; resolve(code ?? -constants.signals[name]); });
+      child.once('exit', (code, name) => {
+        childExited = true;
+        if (build) build.exit = code ?? -constants.signals[name];
+        resolve(code ?? -constants.signals[name]);
+      });
     });
     let stopping, timedOut = false;
     const stopHost = async () => {
       if (!childExited) child.kill('SIGTERM');
       const deadline = performance.now() + 10000;
       while (!childExited && performance.now() < deadline) await delay(50);
+      if (build && !childExited) {
+        // Keep the reservation. Recovery checks the wrapper, process group and supervisor receipt.
+        child.unref();
+        refuse(Object.assign(new Error('Host build stop unconfirmed'), {code: 125}));
+      }
       return childExited;
     };
     abort = () => { stopping ??= host ? stopHost() : stopGroup(pid); };
     signal?.addEventListener('abort', abort, {once: true});
+    if (signal?.aborted) abort();
     const deadline = performance.now() + seconds * 1000;
     let resource, invalid = false;
     const remainingTime = () => {

@@ -10,6 +10,8 @@ import {hash, need, plain, groupFolder} from './group-repair.mjs';
 import {hostWriterGone} from './host-cleanup.mjs';
 import {read} from './initial-evidence.mjs';
 import {exists} from './host-pressure.mjs';
+import {laneAssignee} from './claim-files.mjs';
+import {laneRunFolder} from './scope.mjs';
 import {alive, liveRunDirectories} from './runtime.mjs';
 
 function files(config, task) {
@@ -26,15 +28,55 @@ function manifest(config, node, revision, base, correction) {
     target: data.delivery.target, base, fix: correction.fix, tree: correction.tree, bundle_sha256: correction.bundleHash};
 }
 
-export function requireReplacement(config, node, group) {
+// Before import only the open manifest is valid. Tester must supply the trusted launch after import.
+export function requireReplacement(config, node, group, imported) {
   const {rejection, correction} = group.last, {previous, base} = rejection;
   const dir = groupFolder(config, previous.receipt, false), bytes = plain(path.join(dir, 'plan.json'));
   const prior = JSON.parse(bytes), revision = node.current_revision + (nodeAssignee(node) ? 0 : 1);
   const input = files(config, node.address);
   need(hash(bytes) === previous.digest && hash(plain(path.join(dir, 'receipt.json'))) === previous.receipt &&
-    hash(plain(path.join(dir, 'gate.log'))) === prior.proof.logHash && !input.reserved.length &&
-    equal(JSON.parse(read(input.open)), manifest(config, node, revision, base, correction)) &&
-    hash(read(input.bundle)) === correction.bundleHash, 'Expected the reviewed replacement for this claim');
+    hash(plain(path.join(dir, 'gate.log'))) === prior.proof.logHash &&
+    hash(read(input.bundle)) === correction.bundleHash, 'The replacement history or bundle changed');
+  const expected = manifest(config, node, revision, base, correction);
+  if (imported === undefined) {
+    need(!input.reserved.length && equal(JSON.parse(read(input.open)), expected),
+      'Expected the reviewed replacement for this claim');
+    return;
+  }
+  need(imported?.phase === 'imported' && !exists(input.open) && input.reserved.length === 1,
+    'Expected one imported replacement and no open manifest');
+  const {run, artifacts} = imported, claim = run.claim, task = node.address, id = claim.runId;
+  const held = claim.tasks[0], repair = run.repairDelivery;
+  need(config.laneRuntime === 'host' && run.config.laneRuntime === 'host' && run.workspace === config.workspace &&
+    run.config.id === config.id && run.config.joppa.url === config.joppa.url && run.task === task &&
+    node.document.present === true && node.revision === revision && claim.claimed === true && claim.workspace === config.workspace &&
+    claim.assignee === laneAssignee(id) && nodeAssignee(node) === claim.assignee &&
+    claim.tasks.length === 1 && held.address === task && held.revision === revision && held.digest === contractDigest(node) &&
+    run.repository.id === expected.repository && run.deliveryBranch === expected.branch && run.recoveryBase === group.base &&
+    repair.branch === expected.branch && repair.head === expected.source_head && repair.target === expected.target &&
+    equal(repair.group, group) && equal(claim.ticket.integrationRepair, repair), 'Different replacement claim');
+  const root = path.join(laneRunFolder(config.stateDir, config.id), 'runs', id);
+  const native = path.dirname(artifacts), name = path.basename(native), control = run.hostStartup.control;
+  const launch = JSON.parse(read(path.join(root, 'launch.json'), 0o077));
+  need(run.config.stateDir === path.dirname(path.dirname(root)) && run.config.sourceRoot === config.sourceRoot &&
+    equal(launch, run) && claim.address === task && claim.revision === revision && claim.digest === held.digest &&
+    node.document.revision === revision && node.historical === false &&
+    run.repository.path === taskRepositoryChoice(config, node.document.data, {required: true}).path &&
+    path.dirname(control) === root && path.basename(control).startsWith('host-control-') &&
+    run.runFolder === path.join(control, 'runs') && /^[\w-]+$/.test(name) &&
+    artifacts === path.join(run.runFolder, name, 'artifacts') && fs.realpathSync(artifacts) === artifacts &&
+    input.reserved[0] === input.key + '.reserved-' + name + '.json', 'Different replacement run');
+  const raw = read(path.join(input.dir, input.reserved[0]));
+  const artifact = file => read(path.join(artifacts, file));
+  const {run_dir, joppa_url, excluded_tags, ...saved} = JSON.parse(artifact('claim.json'));
+  const record = JSON.parse(artifact('manual-fix.json'));
+  need(equal(JSON.parse(raw), expected) && run_dir === native && joppa_url === config.joppa.url &&
+    equal(saved, claim) && equal(excluded_tags, run.config.joppa.excludeTags ?? []) &&
+    record.schema === 1 && record.run === name && record.reserved === input.reserved[0] && record.task === task &&
+    record.manifest_sha256 === hash(raw) && record.base === base && record.source_head === repair.head &&
+    record.target_branch === repair.target && record.target === group.base && record.fix === correction.fix &&
+    record.fix_tree === correction.tree && record.expected_tree === correction.merged &&
+    hash(artifact('manual-fix.bundle')) === correction.bundleHash, 'The imported replacement changed');
 }
 
 function stopped(config, launch, node, saved, repair, changes, repo) {

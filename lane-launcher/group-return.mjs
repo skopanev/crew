@@ -4,6 +4,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {recordedPrepushProof} from '../lander/prepush-failure.mjs';
+import {fileRefusals} from '../lander/file-refusals.mjs';
 import {cachedPrepush} from '../lander/candidate-policy.mjs';
 import {api, batchRequest, contractDigest, mutateTasks} from './joppa-common.mjs';
 import {closeJoppaClients} from './joppa-api.mjs';
@@ -14,7 +15,7 @@ import {taskRepositoryChoice} from './task-contract.mjs';
 import {configFrom} from './launcher-config.mjs';
 import {groupFolder, hash, need, plain, verifyPins} from './group-repair.mjs';
 
-function groupProof(lander, run, task) {
+async function groupProof(lander, run, task) {
   need(/^[A-Za-z0-9_-]+$/.test(run), 'Use the full run folder name');
   const root = path.join(lander.runs_folder, run, 'artifacts');
   const read = name => JSON.parse(plain(path.join(root, name + '.json')));
@@ -30,7 +31,7 @@ function groupProof(lander, run, task) {
   const pins = state.pins.filter(pin => !state.failed[pin.address] && !state.deferred?.some(d => d.address === pin.address));
   const selected = pins.find(pin => pin.address === task);
   const heads = pins.map(pin => pin.head);
-  need(selected && pins.length > 1 && new Set(heads).size === pins.length &&
+  need(selected && new Set(heads).size === pins.length &&
     new Set(pins.map(pin => pin.address)).size === pins.length &&
     equal(cachedPrepush(repo, state.base, heads), proof), 'The selected group lacks a matching cached refusal');
   let head = state.base;
@@ -51,7 +52,18 @@ function groupProof(lander, run, task) {
     hash(receipt) === proof.receiptHash && hash(log) === proof.logHash &&
     equal(recordedPrepushProof(state, repo, candidate, check.attempt, receiptFile, JSON.parse(receipt)), proof),
   'The prepush receipt or log does not match the retained proof');
-  return {state, input, result, publication, pins, selected, repo, proof, receipt, log};
+  let sizeRefusal;
+  // Determine participation from the entire original merge, before narrowing any live revision guards.
+  if (proof.early === true && repo.prepushFailure.early?.phase === 'early-max-lines') {
+    need(proof.base === state.base && state.pins.filter(pin => pin.branch === selected.branch || pin.address === task || pin.head === selected.head).length === 1,
+      'Expected one distinct delivery in a verified early size check');
+    const matches = await fileRefusals(repo, [proof], undefined, {requireAll: true})(state.base, heads);
+    need(matches.length && matches.every(row => equal(row.contributors, [selected.head])),
+      'No verified size refusal for this delivery alone');
+    sizeRefusal = matches;
+  }
+  need(pins.length > 1 || sizeRefusal, 'No verified size refusal for this delivery');
+  return {state, input, result, publication, pins, selected, repo, proof, receipt, log, sizeRefusal};
 }
 
 export function returnSettings(file) {
@@ -72,8 +84,9 @@ export function returnSettings(file) {
 export async function inspectGroup(file, run, task) {
   const settings = returnSettings(file);
   const {config, worker, lander} = settings;
-  const {state, input, result, publication, pins, repo, proof, receipt, log} = groupProof(lander, run, task);
+  const {state, input, result, publication, pins: checkedPins, selected, repo, proof, receipt, log, sizeRefusal} = await groupProof(lander, run, task);
   const read = address => api(config, worker, 'joppa_objects', {workspace: config.workspace, address, fields: PARENT_DETAIL_FIELDS});
+  const pins = sizeRefusal ? [selected] : checkedPins;
   const members = [];
   for (const pin of pins) {
     const original = input.items.find(item => item.address === pin.address);
@@ -81,6 +94,10 @@ export async function inspectGroup(file, run, task) {
       c.kind + ':' + c.id === pin.address);
     const release = publication.arguments.operations[index]?.command, saved = publication.result.results[index]?.object;
     const node = await read(pin.address), data = node.document.data;
+    if (sizeRefusal) need(nodeAssignee(node) === null && Number.isSafeInteger(original?.current_revision) &&
+      original.current_revision > 0 && saved?.revision === original.current_revision + 1 &&
+      input.items.filter(item => item.address === pin.address).length === 1,
+    'Expected the exact unassigned release revision for the size refusal');
     need(node.address === pin.address && node.historical === false && node.document.present && !nodeAssignee(node) &&
       original?.current_revision === release?.revision && equal(release.data, {assignee: null}) &&
       saved?.address === pin.address && saved.revision === result.item_revisions[pin.address] &&
@@ -94,21 +111,22 @@ export async function inspectGroup(file, run, task) {
     'The release, contract, delivery or holder changed for ' + pin.address);
     members.push(node);
   }
-  return prepareReturn(settings, {members, task, run, repo, proof, receipt, log, pins, base: state.base, target: state.target});
+  return prepareReturn(settings, {members, task, run, repo, proof, receipt, log, pins, checkedPins, sizeRefusal, base: state.base, target: state.target});
 }
 
 export async function prepareReturn(settings, evidence) {
   const {config, worker, policy, failed, configHash, landerHash} = settings;
-  const {members, task, run, repo, proof, receipt, log, pins, base, target, admission, last} = evidence;
+  const {members, task, run, repo, proof, receipt, log, pins, base, target, admission, last, sizeRefresh} = evidence;
   const node = members.find(item => item.address === task), data = node.document.data;
-  const refresh = Boolean(admission?.previous || last);
+  const refresh = Boolean(admission?.previous || last || sizeRefresh);
   const delivery = {...data.delivery};
   if (admission?.previous) {
     need(equal(delivery.admission_return, admission.previous), 'The prior admission marker changed');
     delete delivery.admission_return;
   }
-  if (last) {
-    need(!admission && equal(delivery.group_return, last.rejection?.previous ?? last.previous), 'The group reference changed');
+  if (last || sizeRefresh) {
+    const previous = sizeRefresh?.previous ?? last?.rejection?.previous ?? last?.previous;
+    need(!admission && equal(delivery.group_return, previous), 'The group reference changed');
     delete delivery.group_return;
   }
   requireCurrentParent(node);
@@ -124,6 +142,13 @@ export async function prepareReturn(settings, evidence) {
     delivery, repairContract: repairContract(node, policy), target, base, pins, proof,
     guards: [...members, parent].map(item => [item.address, item.current_revision]), changes,
     configHash, landerHash, ...(last ? {last} : {}), ...(admission ? {admission} : {})};
+  if (evidence.sizeRefusal) {
+    need(config.deferredOutcome?.module && config.deferredOutcome.artifact === 'tester-offer.json',
+      'A size repair requires the lane handoff to Tester');
+    plan.sizeRefusal = evidence.sizeRefusal;
+    plan.checkedPins = evidence.checkedPins;
+    if (sizeRefresh) plan.sizeRefresh = sizeRefresh;
+  }
   const bytes = JSON.stringify(plan), digest = hash(bytes), folder = groupFolder(config, proof.receiptHash, admission);
   await verifyPins(config, repo, plan);
   return {config, worker, repo, plan, digest, folder, receipt, log, bytes, node, members, parent};
@@ -137,7 +162,7 @@ export function returnChanges(plan, digest) {
   const {admission} = plan;
   const key = admission ? 'admission_return' : 'group_return';
   const reset = plan.last?.rejection;
-  const changes = reset ? {tags: plan.changes.tags, [reset.field]: undefined} : admission?.previous || plan.last ? {} : plan.changes;
+  const changes = reset ? {tags: plan.changes.tags, [reset.field]: undefined} : admission?.previous || plan.last || plan.sizeRefresh ? {} : plan.changes;
   return {...changes, delivery: {...plan.delivery, [key]: {receipt: plan.proof.receiptHash, digest}}};
 }
 
@@ -167,6 +192,8 @@ export async function applyReturn(info, expected) {
   next.current_revision++;
   repairEvidence(config, next);
   const reason = plan.last?.rejection ? 'Replace a rejected manual correction and reset its repair count. Plan ' + digest :
+    plan.sizeRefresh ? 'Refresh the size refusal on the current target. Require a fresh Tester run. Plan ' + digest :
+    plan.sizeRefusal ? 'Return the delivery for repair and a fresh Tester run after size refusal ' + run + '. Plan ' + digest :
     admission ? 'Return one delivery for review after admission refusal ' + admission.code + '. Plan ' + digest :
     'Return one group member for compatibility review after prepush refusal ' + run + '. Plan ' + digest;
   const commands = [...members.filter(item => item.address !== task), parent].map(item => ({
@@ -175,8 +202,9 @@ export async function applyReturn(info, expected) {
   commands.push(saveNode(node, changes, reason));
   const request = batchRequest(config, commands);
   request.request_id = (admission ? 'admission-return-' : 'group-return-') + digest;
-  if (admission || plan.last) await info.recheck();
+  if (admission || plan.last || plan.sizeRefresh) await info.recheck();
   await verifyPins(config, repo, plan);
+  if (plan.sizeRefresh) repairEvidence(config, next);
   const reply = await mutateTasks({config, joppaWorker: worker}, request);
   const revision = reply.results.at(-1).object.revision;
   need(revision === next.current_revision && reply.results.slice(0, -1).every((item, index) =>

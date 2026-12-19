@@ -6,6 +6,7 @@ import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {atomic, checkPath, digest, equal, file, git, identity, object, read, require, resolvePath, uuid, within} from './gate-files.mjs';
 import {acceptanceCheck, existing, shellJoin} from './gate-existing.mjs';
+import {admissionPlan, admitBuild} from './gate-admission.mjs';
 import {execute} from './gate-process.mjs';
 import * as resume from './gate-resume.mjs';
 import * as red from './no-new-red.mjs';
@@ -53,6 +54,7 @@ async function run(root, prior = null) {
   bindings.invalidate(root);
   const commands = plan(), timeout = env.gate_timeout_seconds ?? '900';
   require(/^[1-9][0-9]*$/.test(timeout), 'gate_timeout_seconds must be a positive integer');
+  const marked = admissionPlan(commands);
   const limits = resume.timeouts(commands, Number(timeout)), who = identity();
   const tree = git('write-tree'), base = git('rev-parse', 'HEAD');
   require(unchanged(tree), 'candidate has unstaged or untracked changes');
@@ -92,23 +94,32 @@ async function run(root, prior = null) {
         console.error('gate ' + (i + 1) + ': reused confirmed command from ' + source);
         continue;
       }
-      const log = path.join(folder, (i + 1) + '.log'), started = Date.now() / 1000;
+      const log = path.join(folder, (i + 1) + '.log');
       if (i === commands.length - 1) prepushReport = receipt.test_report?.sha256;
       const structured = object(command) && command;
       const argv = structured ? command.argv : ['bash', '-euo', 'pipefail', '-c', command];
       const resourceFile = env.GATE_RESOURCE_INDEX === String(i) ?
         path.join(state.directory, 'resource-' + uuid() + '.json') : undefined;
-      const result = await execute(argv, log, limits[i], {structured, signal: controller.signal, resourceFile})
+      const build = marked.has(i) ? await admitBuild(receipt, i, marked.get(i), stable, controller.signal) : null;
+      const started = Date.now() / 1000;
+      const result = await execute(argv, log, limits[i], {structured, signal: controller.signal, resourceFile, build})
         .catch(error => {
           const spawnError = error.syscall === 'spawn' || error.syscall?.startsWith('spawn ');
           error.gateStart = Boolean((error.gateStart || spawnError) &&
             (error.code !== 'ENOENT' || !argv[0].includes('/')));
           throw error;
-        });
+        }).finally(build?.release);
+      if (build?.held) result.exit_code = 10;
       receipt.checks.push({command, cwd: who.cwd, ...result, timeout_seconds: limits[i],
         started_at: started, finished_at: Date.now() / 1000, log, sha256: digest(log)});
       receipt.unchanged = stable();
       persist();
+      if (build?.held) console.error('HOST_HOLD', build.id);
+      if (build?.prepared) {
+        process.exitCode = 125;
+        console.error('Host build stopped before execution', build.id);
+        return;
+      }
       if (resourceFile && [0, 1].includes(result.exit_code)) {
         red.load(filename, {...receipt, commands: commands.slice(0, i + 1)});
         require(receipt.test_report.results.some(row => row.outcome !== 'skip'), 'no executed tests in resource report');
@@ -214,6 +225,6 @@ if (import.meta.main ?? (process.argv[1] && resolvePath(process.argv[1]) === fil
     if (mode === 'run' && prior) await run(root, prior);
   } catch (error) {
     console.error('gate refused: ' + error.message);
-    process.exitCode = error.code === 124 ? 124 : 1;
+    process.exitCode = [124, 125].includes(error.code) ? error.code : 1;
   }
 }

@@ -139,19 +139,38 @@ export function attachDeliveryRepair(run, object) {
   run.claim.ticket = {...run.claim.ticket, integrationRepair: repair};
 }
 
-export async function validateRepairTask(config, object, read, expected) {
+export async function validateRepairTask(config, object, read, expected, imported) {
+  if (imported !== undefined) need(!imported?.run?.releaseConfirmed && !['declined', 'confirmed'].includes(imported?.run?.deferredOutcome?.state),
+    'a released claim cannot authorize an import');
+  return validate(config, object, read, expected, imported);
+}
+
+// A declined offer can only prove the historical import. The caller must still check the live revision at admission.
+export async function validateDeclinedReplacement(config, node, read, {run, artifacts, checkout}) {
+  const {declinedProof} = await import('./declined-replacement.mjs');
+  const {claimed, proof} = await declinedProof(config, node, read, run, artifacts, checkout);
+  await validate(config, claimed, read, run.repairDelivery, {phase: 'imported', run, artifacts});
+  return proof;
+}
+
+async function validate(config, object, read, expected, imported) {
+  if (imported !== undefined) need(imported?.phase === 'imported' && expected?.group?.last?.rejection,
+    'an imported replacement requires the original repair');
   if (expected) need(repairCandidate(config, object) && object.document.data.delivery.branch === expected.branch &&
     object.document.data.delivery.head === expected.head, 'the frozen repair marker or branch changed');
   if (!repairCandidate(config, object)) return;
   const repair = repairEvidence(config, object);
+  if (imported) need(isDeepStrictEqual(expected, repair), 'the imported repair differs from the original claim');
   if (expected?.group || repair.group) {
     if (expected) need(expected.group?.digest === repair.group?.digest, 'the group return changed during the claim');
+    if (repair.group.sizeParent && expected) need(isDeepStrictEqual(expected.group, repair.group),
+      'the frozen size return changed during the claim');
     if (repair.group.last) {
       const {confirmLast} = await import('./last-member.mjs');
       await confirmLast(config, object, repair.group, read);
       if (repair.group.last.rejection) {
         const {requireReplacement} = await import('./review-return.mjs');
-        requireReplacement(config, object, repair.group);
+        requireReplacement(config, object, repair.group, imported);
       }
     }
     if (repair.group.admission) {
@@ -165,6 +184,8 @@ export async function validateRepairTask(config, object, read, expected) {
     await deferConflictingRepair(config, taskRepositoryChoice(config, data(object), {required: true}), repair);
   const parent = await read('joppa_objects', {address: object.document.parent,
     fields: ['revision', 'present', 'computed', 'data.assignee', 'data.stage']});
+  if (repair.group?.sizeParent) need(isDeepStrictEqual(repair.group.sizeParent, [parent?.address, parent?.current_revision]),
+    'the parent revision of the refreshed size return changed');
   need(parent?.address === object.document.parent && parent.historical === false &&
     parent.document?.present === true && !nodeAssignee(parent) && repairParentReady(config, parent),
   'the acceptance parent is not in its configured implementation stage or is held');

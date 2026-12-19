@@ -50,7 +50,7 @@ export async function launch(filename, raw, item, dryRun = false) {
       }
     }
     command.push('--var', 'AGY_PROFILE_HOME=' + agy);
-    const snapshot = path.join(memory, 'config.json');
+    const snapshot = path.join(fs.realpathSync(memory), 'config.json');
     fs.writeFileSync(snapshot, profiled ? JSON.stringify(config) : raw, {mode: 0o600});
     vars.PLANNING_JOPPA_CONFIG_SNAPSHOT = snapshot; vars.PLANNING_JOPPA_CONFIG = snapshot;
     for (const [name, value] of Object.entries(vars)) command.push('--var', name + '=' + (typeof value === 'string' ? value : JSON.stringify(value)));
@@ -59,7 +59,7 @@ export async function launch(filename, raw, item, dryRun = false) {
     const env = {...process.env, CREW_CONFIG_SNAPSHOT: filename, LANE_MEMORY_CONFIG: ''};
     if (config.context) { env.LANE_MEMORY_CONFIG = path.join(memory, 'context.json'); write(env.LANE_MEMORY_CONFIG, config.context); }
     started = true;
-    const code = await execute(command, env, working, config);
+    const code = await execute(command, env, working, config, snapshot);
     return code === 75 ? 1 : code;
   } finally {
     if (claim && !started) await release(config, path.dirname(path.dirname(claim)), 'Selected worker stopped before Medulla startup', true);

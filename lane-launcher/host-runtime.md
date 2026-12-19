@@ -215,3 +215,85 @@ The preview binds the launch, transfer proof, policy and sorted scratch inventor
 The command checks the plan again before removal. It never follows scratch links.
 It stops on an unexpected change. A failure during removal can leave a partial scratch tree.
 An interruption can leave `worker.lock`. Verify the worker state and both receipts before any manual recovery.
+
+## Optional host build admission
+
+The frozen workflow sets GATE_ADMISSION_KIND (fast or full), GATE_ADMISSION_INDEX
+(zero-based indices) and GATE_ADMISSION_DEADLINE_MS (absolute Unix milliseconds) together.
+Supply matching comma-separated lists in command order. Each deadline must leave time for that command,
+all later commands and publication. A reused command takes no reservation.
+The engine calls the pinned scripts/gate-admission.mjs before it starts a marked local build.
+The handler must match dolber-build to the plan digest and index. It must return
+a fresh local grant before the deadline. Failure stops the gate with exit 125.
+The engine checks HEAD and the tree before and after the wait. The approved command
+uses the existing sandbox and receipt. Resume skips confirmed commands.
+Mark a separate precommit command if it can run a local build. Its reservation ends before the next command.
+
+The engine sends one JSON request per operation. Both calls use the same plan, gate PID
+(`owner_pid`) and unique `reservation_id` (UUID v4). The workflow owns the shared CPU budget.
+It must check the budget and reserve capacity in one transaction on `acquire`.
+A valid grant echoes the reservation ID. A load sample alone cannot start the build.
+
+The trusted wrapper uses the reservation UUID for its invocation and supervisor report.
+It removes the UUID from the environment before it starts the body.
+After a confirmed stop, the engine calls `release` even after failure, cancellation or timeout.
+A missing or inconsistent supervisor report keeps the reservation for recovery.
+A dead owner or process group alone cannot prove that all descendants stopped.
+Release is idempotent. It also covers lost replies and has a separate cleanup timeout.
+The handler must accept a release after the grant deadline. Exit zero confirms that the handler processed the request.
+The shared ledger must recover dead owners and detect PID reuse.
+Do not mark cloud commands, Docker commands or other local checks for host admission.
+
+### Recover a host build after the wrapper exits
+
+Run `bun run lane-launcher/host-build-recovery.mjs "$CREW_RUN_DIR"` from the pinned engine in the periodic host maintenance hook.
+Use the dispatcher state directory that contains `runs`. The command does not require run retention.
+Allow 15 seconds per pass. Each checkout check has a five-second limit. Later passes retry deferred entries.
+The wrapper indexes each reserved invocation in `host-build-recovery` before it starts the body.
+The normal path removes the index entry after a confirmed stop.
+
+After the wrapper, owner and launch group exit, maintenance checks the private invocation and supervisor report.
+It checks the pinned workflow and original checkout identity before it runs the original checkout verifier again.
+A successful check records a recovered stop with no command result. The next ledger transaction reclaims the reservation.
+The check never reruns a build, publishes work or releases a claim.
+
+Missing evidence keeps the control directory and reservation. The first failure writes `<uuid>.warning`
+in the index and emits `HOST_BUILD_STOP_UNCONFIRMED` with that UUID to the maintenance log.
+Each later pass retries without repeating the warning. A late valid report permits recovery.
+A mismatched or failed final report requires inspection. Never create a substitute report.
+Exit 2 indicates a failure of the maintenance pass itself. An unresolved build leaves other work available.
+
+### Recheck a refused checkout
+
+A finished invocation with `verified: false` keeps its CPU reservation. The maintenance log warns once per UUID.
+The operator can inspect pending cases without starting a command in the checkout.
+
+1. Run `bun run lane-launcher/host-build-recovery.mjs "$CREW_RUN_DIR" --list` from the pinned engine.
+2. Select the original UUID. Check `stop_confirmed` and `checkout_verified` separately.
+3. For `checkout-refused`, inspect the original verifier failure. Correct its cause in the original checkout.
+4. Run `bun run lane-launcher/host-build-recovery.mjs "$CREW_RUN_DIR" --recheck "$UUID"`.
+5. Check the next ledger transaction and the next maintenance log for that UUID.
+
+Keep the control directory, verifier, invocation and guard report intact. Never edit the ledger.
+A missing stop proof blocks the verifier. A changed checkout identity, changed workflow or failed verifier keeps the case open.
+The operator command checks the stop proof again after verification.
+It writes a separate `build-recheck-<uuid>.json` in the control directory only after both checks pass.
+The file binds the original invocation, guard and verifier descriptor by SHA-256.
+The matching ledger must validate that file before it returns the CPU.
+Maintenance removes only the pending index entry. The warning file records the first alert.
+The failed command stays failed. This procedure grants no checkout removal, claim release or publication.
+
+### Distinguish an interrupted start from a missing report
+
+The wrapper records its PID, its parent and the start times of the processes and group leaders.
+Recovery checks these identities again. An uncertain identity keeps the reservation under review.
+A different start time alone cannot replace a supervisor report.
+
+A pressure hold before launch records a private hold receipt. The gate checks the wrapper exit and the receipt.
+It returns the unused capacity and records exit 10. The gate CLI reports a failed check so the workflow can handle the hold. A command that exits 10 after launch still needs a supervisor report.
+The wrapper moves the prepared record to the invocation path before it starts a supervisor.
+If the wrapper dies before this move, the private prepared record proves that the body did not start.
+A missing invocation alone grants no release. Keep all original control files.
+
+The engine forwards a handler line of the form `HOST_BUILD_HELD <uuid> ...` to the gate log.
+Check these IDs in the recovery list. Healthy running builds do not generate this alert.

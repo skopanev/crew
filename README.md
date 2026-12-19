@@ -37,6 +37,7 @@ Each panel reads its project, filters, repositories and limits from its configur
 | `bun run outcome:initial LAUNCH.json CONFIG.json FIELD --dry-run` | [Inspect a held timeout before the initial checkout](lane-launcher/INITIAL_TIMEOUT.md). |
 | `bun run outcome:recover /path/to/launch.json [--dry-run\|--apply]` | Inspect or retry the native outcome of one stopped, held lane. |
 | `bun run repair:admission LANDER.json TASK REVISION HEAD BASE REASON FIX BUNDLE --dry-run` | [Check one admission refusal](lane-launcher/ADMISSION_RETURN.md) against a prepared correction. |
+| `bun run repair:size LANDER TASK REVISION PRIOR_DIGEST --dry-run` | [Check a returned delivery on an advanced target](lane-launcher/GROUP_RETURN.md#refresh-a-size-return). |
 | `bun run repair:group LANDER.json RUN TASK [--dry-run\|--apply DIGEST]` | [Return one branch for compatibility review](lane-launcher/GROUP_RETURN.md) after a verified group refusal. |
 | `bun run pressure:continue LAUNCH CONFIG PINS --dry-run` | [Check one held host claim](lane-launcher/HOST_HOLD.md#continue-a-confirmed-host-hold) before continuation. |
 | `bun run pressure:import LAUNCH CONFIG PINS --dry-run` | [Check one saved host patch](lane-launcher/HOST_HOLD.md#stage-a-reviewed-patch) before a new claim. |

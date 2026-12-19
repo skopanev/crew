@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {checkedStop} from './host-build-recovery.mjs';
 import {createHash} from 'node:crypto';
 
 const plain = file => {
@@ -22,6 +23,10 @@ export function hostWriterGone(run) {
       if (entry.schema !== 1 || entry.state !== 'finished' || entry.verified !== true || path.dirname(entry.receipt ?? '') !== root ||
         !plain(entry.receipt) || createHash('sha256').update(fs.readFileSync(entry.receipt)).digest('hex') !== entry.sha256)
         return false;
+      if (entry.build !== undefined) {
+        if (name !== 'invocation-' + entry.build + '.json') return false;
+        checkedStop(root, entry.build, entry);
+      }
       const proof = JSON.parse(fs.readFileSync(entry.receipt, 'utf8'));
       if (proof.stop_confirmed !== true || proof.survivors_unknown === true ||
         !Array.isArray(proof.survivors) || proof.survivors.length !== 0) return false;

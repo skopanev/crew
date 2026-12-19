@@ -80,6 +80,23 @@ function confirmedRevision(config, node, folder, plan, marker) {
   return !plan.last || count === plan.last.infra;
 }
 
+// Follow each refresh to the first approved refusal. A new receipt cannot replace missing history.
+function checkSizeHistory(config, plan) {
+  while (plan.sizeRefresh) {
+    const {previous, tree} = plan.sizeRefresh;
+    const folder = groupFolder(config, previous.receipt, false);
+    const bytes = plain(path.join(folder, 'plan.json')), prior = JSON.parse(bytes);
+    need(plan.sizeRefusal && !plan.admission && !plan.last && tree === plan.proof.tree &&
+      isDeepStrictEqual(plan.checkedPins, plan.pins) && prior.sizeRefusal && !prior.admission && !prior.last &&
+      prior.revision < plan.revision && prior.base !== plan.base && hash(bytes) === previous.digest &&
+      prior.proof.receiptHash === previous.receipt && hash(plain(path.join(folder, 'receipt.json'))) === previous.receipt &&
+      hash(plain(path.join(folder, 'gate.log'))) === prior.proof.logHash &&
+      ['delivery', 'pins', 'task', 'target', 'repairContract', 'workspace', 'server'].every(key =>
+        isDeepStrictEqual(plan[key], prior[key])), 'The original size return or its evidence changed');
+    plan = prior;
+  }
+}
+
 export function groupEvidence(config, node, contract) {
   const {group_return, admission_return, ...delivery} = node.document.data.delivery;
   need(!Object.hasOwn(node.document.data.delivery, 'group_return') ||
@@ -90,6 +107,20 @@ export function groupEvidence(config, node, contract) {
   need(hash(bytes) === marker.digest, 'Reviewed plan changed');
   const plan = JSON.parse(bytes);
   const admission = plan.admission;
+  if (plan.sizeRefresh) {
+    checkSizeHistory(config, plan);
+    const policy = config.repairDelivery;
+    need(plan.sizeRefresh.limit === policy.maxAttempts &&
+      plan.sizeRefresh.used === (node.document.data[policy.attemptField]?.count ?? 0),
+    'The size repair budget changed');
+  }
+  if (plan.sizeRefusal) need(config.deferredOutcome?.module && config.deferredOutcome.artifact === 'tester-offer.json' &&
+    plan.pins.length === 1 && plan.pins[0].address === node.address && plan.pins[0].head === delivery.head &&
+    plan.pins[0].branch === delivery.branch && plan.proof.base === plan.base && plan.proof.early === true &&
+    plan.sizeRefusal.length && plan.sizeRefusal.every(row => row.base === plan.base && row.proofBase === plan.base &&
+      isDeepStrictEqual(row.contributors, [delivery.head])) &&
+    plan.checkedPins.some(pin => isDeepStrictEqual(pin, plan.pins[0])) &&
+    isDeepStrictEqual(plan.proof.heads, plan.checkedPins.map(pin => pin.head).sort()), 'The single delivery or its Tester handoff changed');
   need(Boolean(admission) === Boolean(admission_return) && plan.workspace === config.workspace && plan.server === config.joppa.url &&
     plan.task === node.address && plan.repairContract === contract && plan.revision > 0 &&
     confirmedRevision(config, node, folder, plan, marker) && isDeepStrictEqual(delivery, plan.delivery) &&
@@ -100,6 +131,8 @@ export function groupEvidence(config, node, contract) {
     run: plan.run, evidence: config.laneRuntime === 'host' ? folder :
       path.join('/workspace', path.basename(config.sourceRoot), path.relative(config.sourceRoot, folder)),
     group: {base: plan.base, target: plan.target, pins: plan.pins, digest: marker.digest,
+      ...(plan.sizeRefusal ? {sizeRefusal: true} : {}),
+      ...(plan.sizeRefresh ? {sizeParent: plan.guards[1]} : {}),
       ...(plan.last ? {last: plan.last} : {}),
       ...(admission ? {admission, receipt: marker.receipt} : {})}};
 }

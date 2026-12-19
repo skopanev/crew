@@ -6,7 +6,7 @@ import {execFileSync} from 'node:child_process';
 import {hostSettings, hostLayout, hostCommand} from './host-runtime.mjs';
 import {workflowDigest, workflowTreeDigest} from './workflow-config.mjs';
 import {captureHostSnapshots} from './host-snapshot.mjs';
-import {preparePressure} from './host-pressure.mjs';
+import {sha, preparePressure} from './host-pressure.mjs';
 import {brokerWrapper} from './host-broker.mjs';
 
 const need = (ok, text) => { if (!ok) throw new Error('HOST_STARTUP: ' + text); };
@@ -128,6 +128,9 @@ export async function prepareHostWorkerStartup(run, {checkout, controlRoot, vari
   for (const name of ['codex', 'claude', 'opencode', 'agy']) if (!binaries.some(([configured]) => configured === name))
     fs.writeFileSync(path.join(bin, name), '#!/bin/sh\necho HOST_UNCONFIGURED_AGENT >&2\nexit 2\n', {flag: 'wx', mode: 0o700});
   createWrapper('crew-host-exec', null);
+  run.hostStartup.buildDescriptor = sha(fs.readFileSync(path.join(control, 'crew-host-exec.json')));
+  const current = fs.lstatSync(checkout);
+  run.hostStartup.buildCheckout = {dev: current.dev, ino: current.ino};
   const vars = {...variables, LANE_RUNTIME: 'host', LANE_TMP: laneTmp, LANE_PATH: basePath,
     ...(snapshot ? {HOST_JOPPA_SNAPSHOT_DIR: snapshot.root} : {}),
     HOST_UNTRUSTED_COMMAND: path.join(bin, 'crew-host-exec'),
