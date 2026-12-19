@@ -2,6 +2,15 @@
 
 ## Release a stopped prepush batch
 
+After a failed workflow exits, Lander checks for an external parent hold and a prepush refusal.
+The finalizer uses the frozen configuration and the same checks as manual recovery.
+It releases only the original Task assignments after it confirms shutdown and verifies that no head landed.
+It keeps the failed result. It does not publish Task completion or return a Task for repair.
+An interruption, timeout, partial landing or uncertain release requires inspection.
+
+Check `artifacts/result.json` first. A confirmed release has `claim_released: true` and a `prepush_recovery` digest.
+If `artifacts/release.json` exists, inspect its receipt before any further action.
+
 Use this recovery only for a finished batch that stopped at publication because an owning AC was unavailable.
 The first full check must have a verified prepush refusal for every original head in one candidate.
 The command refuses partial landings, rebuilds, changed heads, changed ownership, different revisions and earlier publication or release attempts.

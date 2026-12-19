@@ -11,6 +11,7 @@ import {durable} from '../lane-launcher/interrupted-proof.mjs';
 import {closeJoppaClients} from '../lane-launcher/joppa-api.mjs';
 import {Joppa} from '../planning-joppa/mcp.mjs';
 import {withFileLock} from '../planning-joppa/file-lock.mjs';
+import {configuration} from '../planning-joppa/flow-config.mjs';
 import {claimed, currentOwned, marker, owned, saveCommand} from '../planning-joppa/planning-claims.mjs';
 import {mutate} from '../planning-joppa/publication.mjs';
 import {require as need} from '../planning-joppa/common.mjs';
@@ -94,6 +95,21 @@ async function inspect(file, run, api) {
   }
   need(evidence(file, run).digest === data.digest, 'The evidence changed during inspection');
   return data;
+}
+
+// Only the finalizer of this run may initiate recovery without an operator preview.
+export async function releaseHeldPrepush(file, config, folder) {
+  const run = path.basename(folder);
+  need(path.join(config.runs_folder, run) === folder && fs.realpathSync(folder) === folder,
+    'The completed run is outside the configured folder');
+  const target = path.join(folder, 'artifacts');
+  const result = JSON.parse(plain(path.join(target, 'result.json')));
+  if (result.claim_released !== false || result.needs_recovery !== true ||
+      JSON.parse(plain(path.join(target, 'lander.json'))).pending !== 'PREPUSH_FAILED') return;
+  const initial = evidence(file, run);
+  need(initial.target === target && equal(configuration(file, JSON.stringify(initial.config), config.input ?? 0), config),
+    'The Lander snapshot differs from the completed workflow');
+  return recoverPrepush(file, run, initial.digest);
 }
 
 export async function recoverPrepush(file, run, apply) {

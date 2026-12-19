@@ -110,6 +110,7 @@ export async function execute(command, env, cwd, config, snapshot) {
   } finally {
     clearTimeout(timer);
     for (const [signal, handler] of Object.entries(handlers)) process.off(signal, handler);
+    const nativeFolder = folder;
     folder ||= selectedClaim ? path.dirname(path.dirname(selectedClaim)) : null;
     if (folder) {
       const claimFile = path.join(folder, 'artifacts/claim.json');
@@ -120,6 +121,16 @@ export async function execute(command, env, cwd, config, snapshot) {
       catch (error) { console.error('Workflow history could not be saved before claim release: ' + error.message); }
       const shutdownConfirmed = !child?.pid || (child.exitCode !== null || child.signalCode !== null) && !groupAlive(child.pid);
       await release(config, folder, reason, shutdownConfirmed);
+      // A parent hold blocks normal release. Only a terminal refusal can prove that no push occurred.
+      if (nativeFolder && finished && child.exitCode > 0 && shutdownConfirmed && !stopped && !diagnosis &&
+          snapshot && config.repair_budget && fs.existsSync(path.join(folder, 'artifacts/parent-hold.json'))) {
+        try {
+          const {releaseHeldPrepush} = await import('../lander/recover-prepush.mjs');
+          await releaseHeldPrepush(snapshot, config, folder);
+        } catch (error) {
+          console.error('Held prepush release needs inspection: ' + error.message);
+        }
+      }
       if (diagnosis) {
         const resultFile = path.join(folder, 'artifacts/result.json');
         write(resultFile, {...(fs.existsSync(resultFile) ? read(resultFile) : {}), ...diagnosis});
