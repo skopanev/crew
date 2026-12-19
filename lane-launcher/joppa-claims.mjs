@@ -1,3 +1,4 @@
+import {pressureInput} from './pressure-input.mjs';
 import {laneAssignee} from './claim-files.mjs';
 export {laneAssignee, writeLaunchClaim, prepareClaimReader} from './claim-files.mjs';
 import {api, batchRequest, mutateTasks, runTasks, contractDigest} from './joppa-common.mjs';
@@ -22,19 +23,16 @@ const require = (condition, message) => { if (!condition) throw Object.assign(ne
 const kindOf = object => object.address.slice(0, object.address.indexOf(':'));
 const read = (run, address, fields = PARENT_DETAIL_FIELDS) =>
   api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address, fields});
-
 export async function claimTask(run, persist, runId, options = {}) {
   if (run.dependencyFailureRequest) {
     if (!options.preflight) await mutateTasks(run, run.dependencyFailureRequest);
     throw Object.assign(new Error('DEPENDENCY_REPLAN: saved failure outcome'), {code: 'DEPENDENCY_REPLAN', rejected: true});
   }
-  const tasks = runTasks(run);
-  const gapTags = sourceGapTags(run.config);
-  const excluded = gapTags ? Object.values(gapTags) : [];
+  const tasks = runTasks(run), gapTags = sourceGapTags(run.config);
+  const excluded = gapTags ? Object.values(gapTags) : [], assignee = laneAssignee(runId);
   require(tasks.length > 0 && tasks.length * FAILURE_OPERATIONS <= 100,
     'Repository package exceeds the Joppa 100-operation atomic batch limit; no Tasks claimed');
   require(new Set(tasks.map(task => task.address)).size === tasks.length, 'Repository package contains duplicate Tasks');
-  const assignee = laneAssignee(runId);
   let request = run.claimRequest, preparedRepository;
   try {
     validateTaskFilter(run.config);
@@ -122,6 +120,7 @@ export async function claimTask(run, persist, runId, options = {}) {
         api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}), selected.map(object => object.address), selected);
       for (const object of selected) require(!matches || matches.get(object.address) === object.current_revision,
         `TASK_FILTER_MISMATCH: ${object.address} no longer matches joppa.filter at its claim revision; no Tasks claimed`);
+      await pressureInput(run, selected, preparedRepository, runId);
       request = batchRequest(run, selected.map(object =>
         saveNode(object, {assignee}, 'Take this Task for a Crew lane run.')));
     }
@@ -245,6 +244,7 @@ export async function claimTask(run, persist, runId, options = {}) {
   run.claim.ticket = {...run.claim.ticket, bindingNodeLimit: packageBudget(objects.length, 0)};
   persist();
   await guardTaskClaims(run, persist);
+  await pressureInput(run, objects, run.repository, runId, run.claim, persist);
   adoptInterruptedWork(run);
   return run.claim;
 }

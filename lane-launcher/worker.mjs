@@ -199,7 +199,7 @@ try {
     save(stateFile, run);
   } else if (run.startupPressure) {
     const released = run.releaseConfirmed === true;
-    Object.assign(result, {reasonCode: released ? 'HOST_PRESSURE' : 'HOLD_UNCONFIRMED', released,
+    Object.assign(result, {reasonCode: run.startupPressure.import ? 'PRESSURE_IMPORT_HELD' : released ? 'HOST_PRESSURE' : 'HOLD_UNCONFIRMED', released,
       held: !released, requeued: released, blocked: false, tasks: run.releaseResults});
   } else if (run.releaseRequest) {
     result.released = run.releaseConfirmed === true;

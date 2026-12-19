@@ -67,3 +67,35 @@ It validates the manifest with `savedRecoveryInput` and reconstructs the merge i
 The result is always `HOLD`. A mismatch stops the preview.
 The library never writes an input for the dispatcher or changes an existing outcome.
 A separate operator decision and a fresh claim are required before any live import.
+
+## Stage a reviewed patch
+
+Use this command for a single released infrastructure hold with a verified host pressure receipt.
+The Task must still carry the hold tag. A delivery repair needs its own review.
+
+1. Prepare a private JSON file with `task`, `revision`, `launch`, `sha256`, `base`, `target` and `tree`.
+   Use the held revision and the SHA-256 digests of the original launch and patch.
+   Use full Git IDs for the recovery base, current remote target and independently verified merged tree.
+2. Run `bun run pressure:import LAUNCH CONFIG PINS --dry-run` with the three file paths.
+   Check the plan. Both direct application and a three-way merge must produce the approved tree.
+3. Run `bun run pressure:import LAUNCH CONFIG PINS --stage DIGEST` with the digest of that plan.
+   This command saves a private copy under `pressure-import` in the dispatcher state directory.
+   It leaves Joppa, the source files and the original run unchanged.
+4. Verify that the dispatcher runs this engine. Remove only the hold tag in one separate, authorized revision.
+   Keep the counters and all other fields. A fresh claim must take the next revision.
+5. Check `adopted.json` for the new claim and `restored.json` for the verified tree.
+   The restore requires a clean checkout at the pinned target and records one attempt before applying.
+   If a check fails, keep the patch and receipts for inspection. Do not retry a recorded attempt.
+   A successful restore still requires new checks and review.
+   A later claim requires confirmed delivery from the run that used the patch.
+   If a gate fails after restore, keep the input on hold for operator review.
+
+## Inspect a stopped import
+
+If the target changed before the claim, the dispatcher skips this Task and continues selection.
+Restore the hold tag through an authorized edit. Keep the reservation and the original source for review.
+Do not reset the revision or replace the staged plan. A new target needs a new review.
+If the claim or restore fails after assignment, inspect the current holder and launch before any release.
+`PRESSURE_IMPORT_HELD` retains the claim. It does not attempt another write.
+An adoption without a restore receipt can also mean the worker stopped before it saved the claim.
+Keep all receipts. Do not remove the reservation to force an automatic retry.

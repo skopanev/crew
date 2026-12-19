@@ -12,6 +12,7 @@ export function restoreOvertime(env = process.env) {
   const artifacts = path.join(env.MEDULLA_RUN_DIR, 'artifacts');
   const ticket = JSON.parse(fs.readFileSync(path.join(artifacts, 'ticket.json'), 'utf8'));
   const recovery = ticket.overtimeRecovery;
+  if (recovery?.pressure && fs.existsSync(path.join(artifacts, 'overtime-restored.json'))) return 'error';
   const group = ticket.integrationRepair?.group;
   if (group?.last?.rejection) {
     const record = JSON.parse(fs.readFileSync(path.join(artifacts, 'manual-fix.json')));
@@ -46,7 +47,7 @@ export function restoreOvertime(env = process.env) {
 }
 
 function restoreSource({artifacts, ticket, recovery, checkout, cleanEnv, git, head, report}) {
-  const {patch, sourcePatch, hostDirectory, instruction, ...proof} = recovery;
+  const {patch, sourcePatch, hostDirectory, instruction, adoption, ...proof} = recovery;
   const directory = path.dirname(patch);
   need(path.basename(patch) === 'recovery.patch' && fs.realpathSync(directory) === directory &&
     fs.lstatSync(patch).isFile() && fs.realpathSync(patch) === patch, 'patch mount is not a plain file');
@@ -56,6 +57,15 @@ function restoreSource({artifacts, ticket, recovery, checkout, cleanEnv, git, he
   const bytes = fs.readFileSync(patch);
   need(bytes.length === proof.bytes && createHash('sha256').update(bytes).digest('hex') === proof.sha256,
     'patch hash differs from the host claim');
+  if (proof.pressure) {
+    const claim = JSON.parse(fs.readFileSync(path.join(artifacts, 'claim.json'), 'utf8'));
+    const record = JSON.parse(fs.readFileSync(path.join(directory, 'adopted.json'), 'utf8'));
+    need(isDeepStrictEqual(record, adoption) && adoption.digest === proof.pressure.digest &&
+      claim.claimed && claim.runId === adoption.run && claim.assignee === adoption.assignee &&
+      claim.tasks.length === 1 && claim.tasks[0].address === ticket.address && claim.tasks[0].revision === adoption.revision &&
+      isDeepStrictEqual(claim.ticket, ticket) && head === proof.pressure.target && bytes.length > 0,
+    'pressure claim or target differs');
+  }
   if (!bytes.length) return false;
   git('merge-base', '--is-ancestor', proof.base, head);
   const temp = fs.mkdtempSync(path.join(artifacts, '.overtime-restore-'));
@@ -83,6 +93,25 @@ function restoreSource({artifacts, ticket, recovery, checkout, cleanEnv, git, he
     need(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(merged), 'Git did not return a merged tree');
     const changed = git('diff', '--no-renames', '--name-only', '-z', head, merged, '--').split('\0').filter(Boolean);
     need(changed.every(writable), 'merged work exceeds the Task writable paths');
+    if (proof.pressure) {
+      need(merged === proof.pressure.tree && changed.length > 0, 'unapproved pressure tree');
+      index('read-tree', head);
+      index('apply', '--cached', '--binary', patch);
+      need(index('write-tree') === merged, 'direct application and merge differ');
+      need(git('rev-parse', 'HEAD') === head && !git('status', '--porcelain', '--untracked-files=all', '--ignored'),
+        'checkout changed before pressure restore');
+      const pinned = path.join(temp, 'approved.patch');
+      fs.writeFileSync(pinned, bytes, {flag: 'wx', mode: 0o600});
+      git('apply', '--check', '--index', '--binary', pinned);
+      const record = {...adoption, head, merged};
+      fs.writeFileSync(path.join(directory, 'attempt.json'), JSON.stringify(record), {flag: 'wx', mode: 0o600, flush: true});
+      git('apply', '--index', '--binary', pinned);
+      need(git('write-tree') === merged && git('rev-parse', 'HEAD') === head && !git('diff', '--name-only'),
+        'unexpected restored tree');
+      fs.writeFileSync(path.join(directory, 'restored.json'), JSON.stringify(record), {flag: 'wx', mode: 0o600, flush: true});
+      report.mergedTree = merged;
+      return true;
+    }
     const delta = path.join(temp, 'merged.patch'), fd = fs.openSync(delta, 'wx', 0o600);
     try { laneGit(checkout, {env: cleanEnv, stdio: ['ignore', fd, 'pipe']})(
       'diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', head, merged, '--'); }
@@ -104,7 +133,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try {
     const restored = restoreOvertime();
     if (restored === 'error') {
-      console.error('RECOVERY_CONFLICT: source recovery failed. Requeue this Task without the patch. See overtime-restored.json.');
+      console.error('RECOVERY_CONFLICT: source recovery failed. Inspect the claim and overtime-restored.json before any retry.');
       process.exitCode = 3;
     } else if (restored) console.log('Saved source changes restored. Run fresh checks and review.');
   }

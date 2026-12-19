@@ -38,6 +38,7 @@ Each panel reads its project, filters, repositories and limits from its configur
 | `bun run outcome:recover /path/to/launch.json [--dry-run\|--apply]` | Inspect or retry the native outcome of one stopped, held lane. |
 | `bun run repair:admission LANDER.json TASK REVISION HEAD BASE REASON FIX BUNDLE --dry-run` | [Check one admission refusal](lane-launcher/ADMISSION_RETURN.md) against a prepared correction. |
 | `bun run repair:group LANDER.json RUN TASK [--dry-run\|--apply DIGEST]` | [Return one branch for compatibility review](lane-launcher/GROUP_RETURN.md) after a verified group refusal. |
+| `bun run pressure:import LAUNCH CONFIG PINS --dry-run` | [Check one saved host patch](lane-launcher/HOST_HOLD.md#stage-a-reviewed-patch) before a new claim. |
 | `bun run infra:recover LAUNCH.json CONFIG.json FIX_COMMIT [--dry-run]` | Inspect one confirmed preparation infrastructure hold. Preserve its counters and source. |
 | `bun run cbm:probe CONNECTOR [PROJECT...] [--image IMAGE]` | Check the connector and required CBM tools. |
 | `bun run auditor:context` | Read the claimed criterion's parent and siblings for an audit. |

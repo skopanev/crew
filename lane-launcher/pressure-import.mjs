@@ -28,7 +28,7 @@ function checkSource(config, run, task, expected) {
   need(!exists(inputFile(config, task.address)) && !task.document.data.crew_overtime?.requeued &&
     !exists(path.join(config.stateDir, 'overtime-recovery', run.executionId)), 'another recovery is present');
 }
-function verifyMerge(tmp, repo, input, ticket, repair, expected) {
+function verifyMerge(tmp, repo, input, ticket, repair, expected, strict) {
   const env = {PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
     GIT_OPTIONAL_LOCKS: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1',
     GIT_INDEX_FILE: path.join(tmp, 'index')};
@@ -67,11 +67,17 @@ function verifyMerge(tmp, repo, input, ticket, repair, expected) {
   const commit = git('commit-tree', tree, '-p', input.base, '-m', 'Preview saved source');
   const merged = merge(head, commit), delta = files(head, merged);
   need(merged === expected.tree && delta.every(allowed), 'merged tree or paths changed');
+  if (strict) {
+    need(!repair && delta.length > 0, 'expected a new source change');
+    git('read-tree', head);
+    git('apply', '--cached', '--binary', input.sourcePatch);
+    need(git('write-tree') === merged, 'direct application and merge differ');
+  }
   return {tree, merged, files: saved.length, delta: delta.length};
 }
 
 // The caller reads current dependencies, contexts and target before and after the preview.
-export function previewPressureImport({config, task, contexts, repository, launch, expected}) {
+export function previewPressureImport({config, task, contexts, repository, launch, expected, strict = false}) {
   const original = bytes(launch);
   need(sha(original) === expected.launch && path.basename(launch) === 'launch.json', 'launch changed');
   const run = JSON.parse(original), claim = structuredClone(run.claim), ticket = claim.ticket;
@@ -106,7 +112,7 @@ export function previewPressureImport({config, task, contexts, repository, launc
       identity: JSON.stringify([run.workspace, config.joppa.url, repository.id, repository.path, repository.targetBranch])};
     once(path.join(area, 'recovery.json'), proof);
     ticket.overtimeRecovery = savedRecoveryInput({...config, stateDir: tmp}, task, contexts, repository, proof);
-    const result = verifyMerge(tmp, repository, ticket.overtimeRecovery, ticket, run.repairDelivery, expected);
+    const result = verifyMerge(tmp, repository, ticket.overtimeRecovery, ticket, run.repairDelivery, expected, strict);
     checkSource(config, run, task, expected);
     need(sha(bytes(launch)) === expected.launch && sha(bytes(source)) === expected.sha256, 'source changed');
     const plan = {task: address, revision: task.current_revision, claim: claim.runId,

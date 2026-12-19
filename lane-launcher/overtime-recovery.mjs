@@ -51,7 +51,7 @@ export function overtimeRecoveryInput(config, object, contexts, repository) {
 }
 export function savedRecoveryInput(config, object, contexts, repository, proof) {
   need(supportsOvertimeRecovery(config.workflow), 'the configured workflow cannot restore saved work');
-  const root = path.join(fs.realpathSync(config.stateDir), 'overtime-recovery');
+  const root = path.join(fs.realpathSync(config.stateDir), proof.pressure ? 'pressure-import' : 'overtime-recovery');
   need(typeof proof.patch === 'string' && proof.patch.startsWith(root + path.sep) &&
     path.basename(proof.patch) === 'recovery.patch' && plain(proof.patch), 'Recovery patch is missing or outside its root');
   const directory = path.dirname(proof.patch), manifest = path.join(directory, 'recovery.json');

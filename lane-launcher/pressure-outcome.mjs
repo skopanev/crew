@@ -84,6 +84,21 @@ function receipt(run, folder, stops, snapshot) {
   return file;
 }
 export function pressureOutcome(run, result, announce) {
+  const recovery = run.claim?.ticket?.overtimeRecovery;
+  if (recovery?.pressure && !run.releaseRequest && !run.releaseConfirmed) {
+    // A restore conflict is not permission to start fresh or to discard this checkout.
+    try {
+      const file = path.join(directory(recovery.hostDirectory), 'restored.json');
+      need(equal(json(file), {...recovery.adoption, head: recovery.pressure.target, merged: recovery.pressure.tree}),
+        'restore did not confirm the approved tree');
+    } catch (error) {
+      run.pressureImportError = error.message;
+      Object.assign(result, {status: 'held', reasonCode: 'PRESSURE_IMPORT_HELD',
+        held: true, released: false, blocked: false, completed: false});
+      announce('[lane] HOLD ' + run.task + ' · inspect the pressure import and keep the original patch');
+      return true;
+    }
+  }
   if (run.hostStartup?.holdProtocol !== 1 || !run.launchPgid) return false;
   const root = run.hostStartup.control;
   let info;
