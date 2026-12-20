@@ -10,6 +10,7 @@ import {heldBy} from './claim-guard.mjs';
 import {saveNode, nodeAssignee} from './joppa-nodes.mjs';
 import {checkoutPath, laneGit} from './retained-checkout.mjs';
 import {preserveOvertimeWork} from './overtime-recovery.mjs';
+import {exists} from './host-pressure.mjs';
 import {inputFile} from './interrupted-work.mjs';
 import {need, plain, json, hash, stopped, nativeEvidence, nativeLock, durable, argumentsFor} from './interrupted-proof.mjs';
 import {lock} from '../planning-joppa/run-files.mjs';
@@ -41,6 +42,9 @@ function sourceState(run, checkout) {
 }
 export async function inspectInterruptedLane(filename) {
   const file = fs.realpathSync(filename), bytes = plain(file), run = readRun(file), dir = path.dirname(file);
+  // Check before inspection and again under the dispatcher lock, including an incomplete reservation.
+  need(!Object.hasOwn(run, 'pressureContinuation') && !exists(path.join(dir, 'pressure-continuation')),
+    'a continuation must keep its original claim and reservation');
   need(path.basename(file) === 'launch.json' && path.dirname(dir) === path.join(fs.realpathSync(run.config.stateDir), 'runs'),
     'select a launch inside its configured runs directory');
   need((!run.result || run.result.reasonCode === 'HOST_INTERRUPTED' && run.interruptedRecovery?.state === 'released') &&
