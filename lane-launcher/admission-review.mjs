@@ -22,7 +22,7 @@ export function previousReviewNode(config, node) {
   return prior;
 }
 
-function checkReview(proof, old) {
+export function checkReview(proof, old, merged = old.tree) {
   const {record, report, journal, outcome, log, reviewed, feedback} = proof;
   const rows = journal.trim().split('\n').map(line => JSON.parse(line));
   const route = [['prepare', 'READY'], ['create_worktree', 'DELIVERY_REPAIR'], ['delivery_repair', 'MANUAL_FIX'],
@@ -38,7 +38,7 @@ function checkReview(proof, old) {
     record.run.endsWith('-' + outcome.run_id), 'Missing the terminal review rejection');
   const {candidate, reviews, ...imported} = JSON.parse(report);
   need(equal(imported, record) && record.fix === old.fix && record.fix_tree === old.tree &&
-    record.expected_tree === old.tree && candidate.tree === old.tree && /^[a-f0-9]{40}$/.test(candidate.head) &&
+    record.expected_tree === merged && candidate.tree === merged && /^[a-f0-9]{40}$/.test(candidate.head) &&
     equal(reviewed.trim().split(/\s+/), [candidate.tree, candidate.head]) &&
     Object.values(reviews).some(row => row.verdict === 'REJECT' && row.tree === candidate.tree),
   'The rejection is not for the imported tree');

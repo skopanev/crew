@@ -6,7 +6,8 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {bytes} from './host-pressure.mjs';
-import {groupFolder, hash, need, verifyPins} from './group-repair.mjs';
+import {inspectTester} from './tester-review.mjs';
+import {groupFolder, hash, need, plain, verifyPins} from './group-repair.mjs';
 import {applyReturn, returnChanges, returnSettings} from './group-return.mjs';
 import {api, contractDigest} from './joppa-common.mjs';
 import {closeJoppaClients} from './joppa-api.mjs';
@@ -17,7 +18,7 @@ import {repairAttempts, repairCandidate, repairContract, repairParentReady, term
 import {manifest} from './review-return.mjs';
 import {taskRepositoryChoice} from './task-contract.mjs';
 
-function verifyResolution(repo, pins, bundle) {
+export function verifyResolution(repo, pins, bundle, rejected) {
   const {source_head: head, target_head: target, base, fix, fix_tree: tree, expected_tree: merged} = pins;
   need([head, target, base, fix, tree, merged].every(id => typeof id === 'string' && /^[a-f0-9]{40}$/.test(id)) &&
     hash(bundle) === pins.bundle_sha256, 'Invalid review pins or bundle');
@@ -37,22 +38,39 @@ function verifyResolution(repo, pins, bundle) {
       git('-C', repo.path, 'rev-parse', '--is-shallow-repository') === 'false', 'Need a complete repository');
     git('init', '--bare', '--template=', '.');
     env.GIT_ALTERNATE_OBJECT_DIRECTORIES = objects;
+    if (rejected) {
+      const source = plain(path.join(rejected.tester.evidence, 'source.bundle'));
+      need(hash(source) === rejected.tester.sourceHash, 'The private source changed');
+      fs.writeFileSync(path.join(tmp, 'source.bundle'), source, {flag: 'wx', mode: 0o600});
+      git('bundle', 'verify', 'source.bundle');
+      need(git('bundle', 'unbundle', 'source.bundle') === head + ' HEAD' &&
+        git('rev-parse', head + '^{tree}') === rejected.tester.sourceTree, 'Different private source');
+    }
     fs.writeFileSync(path.join(tmp, 'fix.bundle'), bundle, {flag: 'wx', mode: 0o600});
     git('bundle', 'verify', 'fix.bundle');
     const ref = git('bundle', 'unbundle', 'fix.bundle');
     need(ref.startsWith(fix + ' refs/heads/') && !ref.includes('\n') &&
-      git('show', '-s', '--format=%P', fix) === head + ' ' + base && git('rev-parse', fix + '^{tree}') === tree,
+      (rejected || git('show', '-s', '--format=%P', fix) === head + ' ' + base) && git('rev-parse', fix + '^{tree}') === tree,
     'Wrong conflict resolution or parents');
     git('check-ref-format', ref.slice(fix.length + 1));
     git('merge-base', '--is-ancestor', base, target);
-    const [, ...conflicts] = git('merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', head, base);
     const files = (a, b) => git('diff', '--name-only', '--no-renames', '-z', a, b);
+    const correction = {base, fix, tree, merged, bundleHash: pins.bundle_sha256};
+    if (rejected) {
+      for (const ref of [head, target]) git('merge-base', '--is-ancestor', ref, fix);
+      const changed = files(target, fix);
+      need(changed.length && changed.every(name => !/[\s\\\uFFFD]/.test(name) &&
+        [repo.paths, rejected.roots].every(roots => roots.some(root => name === root || name.startsWith(root + '/')))),
+      'The correction is empty or outside the Task');
+      return {...correction, tester: rejected.tester};
+    }
+    const [, ...conflicts] = git('merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', head, base);
     const changed = files(head, fix);
     need(git('merge-tree', '--write-tree', '--no-messages', fix, target) === merged &&
       changed.length && equal(changed, files(target, merged)) && changed.every(name => conflicts.includes(name) &&
         !/[\s\\\uFFFD]/.test(name) && repo.paths.some(root => name === root || name.startsWith(root + '/'))),
     'The merged tree or conflict scope changed');
-    return {base, fix, tree, merged, bundleHash: pins.bundle_sha256};
+    return correction;
   } finally { fs.rmSync(tmp, {recursive: true, force: true}); }
 }
 
@@ -63,38 +81,50 @@ export async function inspectReviewed(file, run, ac, review) {
   need(/^[\w-]+$/.test(run) && /^task:[\w-]+$/.test(task) && /^ac:[\w-]+$/.test(ac) &&
     pins.status === 'review_only' && pins.bundle === task.replace(':', '-') + '.bundle' &&
     [revision, parentRevision].every(n => Number.isSafeInteger(n) && n > 1), 'Expected a pinned review and two revisions');
-  const log = bytes(path.join(policy.historyFolder || policy.runsFolder + '-history', run + '.json'));
-  const history = JSON.parse(log);
-  need(history.schema === 1 && history.source === 'lander' && history.run_id === run &&
-    history.workspace === config.workspace && history.server === config.joppa.url && history.repository === pins.repository &&
-    history.target === target && history.publication_confirmed === true && history.tasks.includes(task) &&
-    history.item_revisions[task] === revision - 1 && history.failed_tasks[task] === 'MERGE_CONFLICT' &&
-    !history.landed_tasks.includes(task) && history.merge_order.some(entry => entry.head === pins.base),
-  'No matching archived conflict');
   const read = (address, at) => api(config, worker, 'joppa_objects', {workspace: config.workspace, address,
     ...(at ? {revision: at, fields: [...CONTRACT_FIELDS, 'current_revision']} : {fields: PARENT_DETAIL_FIELDS})});
   const node = await read(task), parent = await read(ac);
-  const original = await read(task, revision - 1), prior = await read(ac, parentRevision - 1);
-  for (const [current, old, id, rev] of [[node, original, task, revision], [parent, prior, ac, parentRevision]]) {
+  for (const [current, id, rev] of [[node, task, revision], [parent, ac, parentRevision]]) {
     requireCurrentParent(current);
     need(current.address === id && current.historical === false && current.current_revision === rev &&
-      old.address === id && old.document.revision === rev - 1 && old.document.present && current.document.present &&
-      !nodeAssignee(current) && !nodeAssignee(old) && contractDigest(current) === contractDigest(old),
-    'The archived or current revision changed');
+      current.document.present && !nodeAssignee(current), 'The current revision or owner changed');
   }
   const data = node.document.data, {delivery} = data, attempt = data[policy.attemptField];
   const repo = taskRepositoryChoice(config, data, {required: true});
   need(node.document.parent === ac && parent.kind === 'ac' && repairParentReady(config, parent) &&
-    equal(prior.document.data.tags ?? [], []) && equal(parent.document.data, {...prior.document.data, tags: [policy.exhaustedTag]}) &&
-    equal(data.tags, [policy.redTag]) && equal(original.document.data, {...data, tags: [policy.redTag, policy.exhaustedTag]}) &&
+    equal(data.tags, [policy.redTag]) &&
     repairCandidate(config, node) && nodeStage(node) === failed.stage && repairAttempts(config, node) === policy.maxAttempts &&
-    attempt.branch === branch && /^[a-f0-9]{40}$/.test(attempt.head) && data.tester?.state === 'passed' && terminalTester(data.tester) &&
-    repo.id === pins.repository && repo.targetBranch === target && delivery.target === target && delivery.state === 'pending' &&
+    attempt.branch === branch && /^[a-f0-9]{40}$/.test(attempt.head) && terminalTester(data.tester) &&
+    repo.id === pins.repository && repo.targetBranch === target && delivery.target === target &&
     !Object.hasOwn(delivery, 'group_return') && !Object.hasOwn(delivery, 'admission_return') &&
     delivery.head === head && delivery.branch === branch && data.commit === head &&
     config.laneRuntime === 'host' && config.deferredOutcome?.module && config.deferredOutcome.artifact === 'tester-offer.json',
   'Expected the original exhausted delivery and the exact transfer of its stop to the parent');
-  const reviewed = verifyResolution(repo, pins, bytes(path.resolve(path.dirname(review), pins.bundle)));
+  let log, rejected;
+  if (Object.hasOwn(pins, 'rejection_sha256')) {
+    const query = (method, args) => api(config, worker, method, {workspace: config.workspace, ...args});
+    rejected = await inspectTester(config, node, parent, repo, pins, run, query);
+    log = rejected.log;
+  } else {
+    log = bytes(path.join(policy.historyFolder || policy.runsFolder + '-history', run + '.json'));
+    const history = JSON.parse(log);
+    need(history.schema === 1 && history.source === 'lander' && history.run_id === run &&
+      history.workspace === config.workspace && history.server === config.joppa.url && history.repository === pins.repository &&
+      history.target === target && history.publication_confirmed === true && history.tasks.includes(task) &&
+      history.item_revisions[task] === revision - 1 && history.failed_tasks[task] === 'MERGE_CONFLICT' &&
+      !history.landed_tasks.includes(task) && history.merge_order.some(entry => entry.head === pins.base),
+    'No matching archived conflict');
+    const original = await read(task, revision - 1), prior = await read(ac, parentRevision - 1);
+    for (const [current, old, id, rev] of [[node, original, task, revision], [parent, prior, ac, parentRevision]]) {
+      need(old.address === id && old.document.revision === rev - 1 && old.document.present &&
+        !nodeAssignee(old) && contractDigest(current) === contractDigest(old),
+      'The archived or current revision changed');
+    }
+    need(equal(prior.document.data.tags ?? [], []) && equal(parent.document.data, {...prior.document.data, tags: [policy.exhaustedTag]}) &&
+      equal(original.document.data, {...data, tags: [policy.redTag, policy.exhaustedTag]}) &&
+      data.tester?.state === 'passed' && delivery.state === 'pending', 'Expected the original conflict stop transfer');
+  }
+  const reviewed = verifyResolution(repo, pins, bytes(path.resolve(path.dirname(review), pins.bundle)), rejected);
   const proof = {receiptHash: hash(receipt), logHash: hash(log)};
   const plan = {schema: 1, workspace: config.workspace, server: config.joppa.url, run, task, revision,
     delivery, repairContract: repairContract(node, policy), target, base, pins: [{address: task, head, branch}], proof,
