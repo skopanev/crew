@@ -2,8 +2,8 @@
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual as equal} from 'node:util';
-import {previousReviewNode, reviewRejection, checkReviewRejection} from './admission-review.mjs';
-import {api, contractDigest} from './joppa-common.mjs';
+import {approvedParent, previousReviewNode, reviewRejection, checkReviewRejection} from './admission-review.mjs';
+import {api} from './joppa-common.mjs';
 import {closeJoppaClients} from './joppa-api.mjs';
 import {nodeAssignee, nodeStage} from './joppa-nodes.mjs';
 import {PARENT_DETAIL_FIELDS} from './parent-state.mjs';
@@ -107,8 +107,7 @@ export async function returnAdmission(file, task, revision, head, base, code, fi
     repo, proof, receipt, log, pins, base, target: delivery.target, admission});
   if (reviewProof) {
     checkReviewRejection(config, info.plan, prior.plan, node, reviewProof);
-    need(contractDigest(info.parent) === reviewProof.parent.digest &&
-      equal(info.parent.document.data, reviewProof.parentData), 'The paused parent changed');
+    need(approvedParent(info.parent, reviewProof), 'The paused parent changed');
   }
   if (sizeProof) checkSizeRejection(info.plan, prior.plan, node, sizeProof);
   info.recheck = async () => {

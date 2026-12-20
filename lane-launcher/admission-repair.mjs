@@ -1,9 +1,8 @@
 // Recheck the configured decision on the original delivery. A general pause cannot identify a branch.
 import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
-import {contractDigest} from './joppa-common.mjs';
-import {CONTRACT_FIELDS} from './joppa-detail.mjs';
-import {previousReviewNode, checkReviewRejection} from './admission-review.mjs';
+import {PARENT_DETAIL_FIELDS} from './parent-state.mjs';
+import {approvedParent, previousReviewNode, checkReviewRejection} from './admission-review.mjs';
 import {checkSizeRejection} from './admission-size.mjs';
 import {admissionAllowed, admissionSettings} from '../planning-joppa/configured-admission.mjs';
 import {normalizeSlots} from '../planning-joppa/slots.mjs';
@@ -152,10 +151,10 @@ export async function confirmAdmission(config, node, group, read, snapshot) {
   const settings = plain(admission.config), landerHash = hash(settings), lander = JSON.parse(settings);
   need(recorded.moduleHash === admission.moduleHash && hash(plain(recorded.file)) === recorded.moduleHash, 'The admission module changed');
   if (admission.reviewRejection) {
-    const parent = await read('joppa_objects', {address: node.document.parent, fields: CONTRACT_FIELDS});
+    const parent = await read('joppa_objects', {address: node.document.parent, fields: PARENT_DETAIL_FIELDS});
     need(parent.address === plan.guards[1][0] && parent.current_revision === plan.guards[1][1] &&
-      parent.document.present && contractDigest(parent) === current.reviewProof.parent.digest &&
-      equal(parent.document.data, current.reviewProof.parentData), 'The approved parent changed');
+      parent.document.present && !excludedNodeTag(parent, config.joppa.excludeTags) &&
+      approvedParent(parent, current.reviewProof), 'The approved parent changed');
   }
   if (snapshot) need(hash(snapshot) === plan.landerHash, 'The original Lander file changed');
   const controls = checkHistory(config, current, landerHash, admissionScope(lander), snapshot);

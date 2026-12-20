@@ -2,6 +2,8 @@
 import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {contractDigest} from './joppa-common.mjs';
+import {priorityEdit, currentContext} from './acceptance-identity.mjs';
+import {PARENT_DETAIL_FIELDS} from './parent-state.mjs';
 import {CONTRACT_FIELDS} from './joppa-detail.mjs';
 import {nodeAssignee} from './joppa-nodes.mjs';
 import {laneAssignee} from './claim-files.mjs';
@@ -44,15 +46,15 @@ export function checkReview(proof, old, merged = old.tree) {
   'The rejection is not for the imported tree');
 }
 
-export function reviewPause(config, node, ac, run) {
-  try { return pausedRelease(config, node, ac, run); }
+export function reviewPause(config, node, ac, run, historical) {
+  try { return pausedRelease(config, node, ac, run, historical); }
   catch (cause) {
     throw Object.assign(new Error('Cannot confirm the paused admission release: ' + cause.message, {cause}),
       {code: 'REVIEW_PAUSE_INVALID'});
   }
 }
 
-function pausedRelease(config, node, ac, run) {
+function pausedRelease(config, node, ac, run, historical) {
   const {claim, result, repairFailureRequest: request, repairDelivery: repair} = run;
   const held = claim.tasks[0], parent = held.parent, group = repair.group;
   const data = node.document.data, delivery = data.delivery, field = config.repairDelivery.attemptField;
@@ -63,6 +65,9 @@ function pausedRelease(config, node, ac, run) {
   const repo = config.repositories.find(item => item.id === node.document.data.repository);
   rejectedIdentity(config, repo, node, plan, verified, original, run, claim.runId);
   const command = request.operations[0].command;
+  const edited = ac.current_revision !== parent.revision;
+  const claimed = edited ? historical : ac;
+  const change = edited ? priorityEdit(claimed, ac) : null;
   need(hash(planBytes) === group.digest && plan.revision + 2 === held.revision &&
     equal(plan.guards, [[node.address, plan.revision], [ac.address, parent.revision]]) &&
     config.laneRuntime === 'host' && claim.assignee === laneAssignee(claim.runId) &&
@@ -73,8 +78,8 @@ function pausedRelease(config, node, ac, run) {
     group.admission.used === 0 && group.admission.limit === 2 &&
     !exists(path.join(repair.evidence, 'infra-' + node.current_revision + '.json')) &&
     ac.kind === 'ac' && ac.historical === false && ac.document.present && !nodeAssignee(ac) &&
-    parent.address === node.document.parent && ac.address === parent.address && ac.current_revision === parent.revision &&
-    contractDigest(ac) === parent.digest && equal(ac.document.data, claim.ticket.parentContext.data) &&
+    parent.address === node.document.parent && ac.address === parent.address && claimed.document.revision === parent.revision &&
+    contractDigest(claimed) === parent.digest && equal(claimed.document.data, claim.ticket.parentContext.data) &&
     !ac.document.data.tags?.some(tag => config.joppa.excludeTags.includes(tag)) &&
     run.repairFailureInfrastructure === false && run.releaseConfirmed && result.released && result.repairPending &&
     result.status === 'failed' && result.code === 2 && result.finishedAt && !result.held && !result.blocked &&
@@ -84,7 +89,7 @@ function pausedRelease(config, node, ac, run) {
     command.op === 'save_object' && command.kind + ':' + command.id === node.address && command.revision === held.revision &&
     equal(command.data, {assignee: null, [field]: data[field]}), 'Expected a paused first rejection with the original free parent');
   return {task: node.address, revision: node.current_revision, branch: delivery.branch, digest: group.digest,
-    parent: parent.address, parentRevision: parent.revision, request: request.request_id, attempt: data[field]};
+    parent: parent.address, parentRevision: ac.current_revision, ...(change && {priorityEdit: change}), request: request.request_id, attempt: data[field]};
 }
 
 export async function reviewRejection(config, repo, node, prior, repair, options, query) {
@@ -93,8 +98,12 @@ export async function reviewRejection(config, repo, node, prior, repair, options
     rejectedImport(config, repo, node, prior, repair, options, saved);
   const {task} = prior, {parent} = held, field = config.repairDelivery.attemptField;
   const attempt = node.document.data[field];
-  const before = await query('joppa_objects', {address: parent.address, fields: CONTRACT_FIELDS});
-  const pause = reviewPause(config, node, before, run);
+  const before = await query('joppa_objects', {address: parent.address, fields: PARENT_DETAIL_FIELDS});
+  const previous = before.current_revision === parent.revision ? before : await query('joppa_objects',
+    {address: parent.address, revision: parent.revision, fields: [...CONTRACT_FIELDS, 'contract_hash', 'current_revision']});
+  need(before.parent_changed === false && await currentContext(before, parent, run.claim, async () => previous),
+    'The admission parent contract changed');
+  const pause = reviewPause(config, node, before, run, previous);
   const at = (address, revision) => query('joppa_objects', {address, revision, fields: CONTRACT_FIELDS});
   for (const rev of [revision - 1, revision]) {
     const row = await at(task, rev);
@@ -127,19 +136,32 @@ export async function reviewRejection(config, repo, node, prior, repair, options
   return proof;
 }
 
+export function approvedParent(node, proof) {
+  const {parent, parentData, pause} = proof, edit = pause.priorityEdit;
+  if (node.address !== parent.address || node.current_revision !== pause.parentRevision ||
+      !equal(node.document.data, parentData)) return false;
+  if (!edit) return contractDigest(node) === parent.digest;
+  const prior = {...node, document: {...node.document, revision: parent.revision, data: {...parentData, priority: edit.from}}};
+  return edit.previousDigest === parent.digest && equal(edit, priorityEdit(prior, node));
+}
+
 export function checkReviewRejection(config, plan, prior, node, proof) {
   const next = plan.admission, old = prior.admission, {record, revision, parent} = proof;
   const saved = previousReviewNode(config, node), input = JSON.parse(proof.manifest);
   checkReview(proof, old);
+  const edit = proof.pause.priorityEdit, guard = edit ? parent.revision + 1 : parent.revision;
+  if (edit) need(edit.revision === guard && edit.previousDigest === parent.digest &&
+    edit.currentDigest !== parent.digest && edit.from !== edit.to && edit.to === proof.parentData.priority &&
+    /^[a-f0-9]{64}$/.test(edit.contract_hash) && edit.parent, 'Different admission priority proof');
   need(next.reviewRejection === hash(JSON.stringify(proof)) && hash(proof.report) === proof.reportHash &&
     !next.transition && !next.sizeRejection && !old.reviewRejection && next.limit === 2 && old.limit === 2 &&
     old.used === 0 && next.used === 1 && next.priority === old.priority && next.fix !== old.fix &&
     next.tree !== old.tree && next.bundleHash !== old.bundleHash && plan.base !== prior.base &&
     plan.target === prior.target && equal(plan.delivery, prior.delivery) && plan.repairContract === prior.repairContract &&
     proof.field === config.repairDelivery.attemptField && equal(proof.attempt, node.document.data[proof.field]) &&
-    equal(prior.guards[1], [parent.address, parent.revision]) && equal(plan.guards[1], [parent.address, parent.revision]) &&
+    equal(prior.guards[1], [parent.address, parent.revision]) && equal(plan.guards[1], [parent.address, guard]) &&
     equal(proof.pause, {task: plan.task, revision: plan.revision, branch: plan.delivery.branch, digest: next.previous.digest,
-      parent: parent.address, parentRevision: parent.revision, request: proof.request, attempt: proof.attempt}) &&
+      parent: parent.address, parentRevision: guard, ...(edit && {priorityEdit: edit}), request: proof.request, attempt: proof.attempt}) &&
     revision === prior.revision + 2 && revision + 1 === plan.revision && input.claim_revision === revision &&
     input.task === plan.task && input.workspace === plan.workspace && input.contract_digest === contractDigest(saved) &&
     input.base === prior.base && input.source_head === plan.delivery.head && input.branch === plan.delivery.branch &&

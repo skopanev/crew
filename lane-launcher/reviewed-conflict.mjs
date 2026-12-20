@@ -4,6 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual as equal} from 'node:util';
+import {priorityEdit} from './acceptance-identity.mjs';
 import {bodyDecision} from './body-review.mjs';
 import {bytes} from './host-pressure.mjs';
 import {loopTree} from './review-loop.mjs';
@@ -115,7 +116,7 @@ export function verifyResolution(repo, pins, bundle, rejected) {
 export async function firstConflictStop(parent, tag, at) {
   const {address, current_revision: revision} = parent;
   const held = await at(address, revision - 1);
-  const tags = [tag], current = parent.document.data;
+  const tags = [tag];
   const edited = equal(held.document.data.tags, tags);
   const stopped = edited ? held : parent;
   const before = edited ? await at(address, revision - 2) : held;
@@ -124,12 +125,7 @@ export async function firstConflictStop(parent, tag, at) {
     equal(before.relations, stopped.relations) && contractDigest(before) === contractDigest(stopped),
   'Expected the original conflict stop transfer');
   if (!edited) return;
-  const from = held.document.data.priority, to = current.priority;
-  const reverted = {...parent, document: {...parent.document, data: {...current, priority: from}}};
-  need([from, to].every(value => typeof value === 'string' && value.trim()) && from !== to &&
-    equal(current, {...held.document.data, priority: to}) && equal(held.relations, parent.relations) &&
-    contractDigest(held) === contractDigest(reverted), 'Expected only a priority edit after the first stop');
-  return {stopRevision: revision - 1, from, to, previousDigest: contractDigest(held), currentDigest: contractDigest(parent)};
+  return {stopRevision: revision - 1, ...priorityEdit(held, parent)};
 }
 
 export async function inspectReviewed(file, run, ac, review) {
@@ -144,7 +140,7 @@ export async function inspectReviewed(file, run, ac, review) {
     [revision, parentRevision].every(n => Number.isSafeInteger(n) && n > 1), 'Expected a pinned review and two revisions');
   const decision = bodyDecision(review, pins);
   const read = (address, at) => api(config, worker, 'joppa_objects', {workspace: config.workspace, address,
-    ...(at ? {revision: at, fields: [...CONTRACT_FIELDS, 'current_revision']} : {fields: PARENT_DETAIL_FIELDS})});
+    ...(at ? {revision: at, fields: [...CONTRACT_FIELDS, 'contract_hash', 'current_revision']} : {fields: PARENT_DETAIL_FIELDS})});
   const node = await read(task), parent = await read(ac);
   for (const [current, id, rev] of [[node, task, revision], [parent, ac, parentRevision]]) {
     requireCurrentParent(current);

@@ -51,3 +51,26 @@ test('legacy priority changes require the exact historical digest, parent, links
     assert.equal(await currentContext(node, snapshot, {}), false);
   }
 });
+
+test('admission binds both revisions and rejects a different parent, hash, tag, body or second edit', async () => {
+  const {approvedParent} = await import('../admission-review.mjs');
+  const {priorityEdit} = await import('../acceptance-identity.mjs');
+  const old = {address: 'ac:a', contract_hash: 'b'.repeat(64), current_revision: 4, parent_changed: false,
+    document: {revision: 4, present: true, parent: 'req:a', links: [], data: {priority: 'low', tags: [], body: 'Keep'}}};
+  const live = structuredClone(old);
+  live.current_revision = live.document.revision = 5;
+  live.document.data.priority = 'high';
+  const proof = {parent: acceptanceSnapshot(old, true), parentData: structuredClone(live.document.data),
+    pause: {parentRevision: 5, priorityEdit: priorityEdit(old, live)}};
+  assert.ok(approvedParent(live, proof));
+  assert.equal(approvedParent({...live, current_revision: 6}, proof), false);
+  for (const change of [{contract_hash: 'c'.repeat(64)}, {parent_changed: true}, {current_revision: 6},
+    {document: {...live.document, parent: 'req:b'}}, {relations: {other: {}}}])
+    assert.throws(() => priorityEdit(old, {...live, ...change}));
+  for (const change of [{tags: ['held']}, {body: 'New'}]) {
+    const next = structuredClone(live);
+    Object.assign(next.document.data, change);
+    assert.throws(() => priorityEdit(old, next));
+    assert.equal(approvedParent(next, proof), false);
+  }
+});

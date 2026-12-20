@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {firstConflictStop} from '../reviewed-conflict.mjs';
 
-const node = (revision, tags, priority = 'low') => ({address: 'ac:one', current_revision: revision,
-  document: {revision, parent: 'req:one', data: {tags, priority, body: 'Keep'}, links: []}});
+const node = (revision, tags, priority = 'low') => ({address: 'ac:one', contract_hash: 'a'.repeat(64), parent_changed: false, current_revision: revision,
+  document: {revision, present: true, parent: 'req:one', data: {tags, priority, body: 'Keep'}, links: []}});
 
 test('the first conflict transfer keeps the current priority and the stop', async () => {
   const prior = node(1, []), stop = node(2, ['stop']), live = node(3, ['stop'], 'high');
