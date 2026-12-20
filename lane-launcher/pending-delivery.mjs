@@ -49,7 +49,7 @@ export function retestChanges(run, objects, sha, branch, retest) {
       (delivery.state === 'pending' || delivery.state === 'repair' && delivery.source === 'tester') : delivery == null),
   'Expected one unchanged Tester candidate with its exhausted repair budget');
   const pass = requireTesterPass(run, node, sha, branch);
-  const {audit, command} = retestAdmission(pass, node, run.workspace);
+  const {audit, command} = retestAdmission(pass, node, run.workspace, config);
   require(audit.address === node.address && audit.commit === sha && audit.tree === pass.candidate.tree &&
     pass.candidate.tasks[0].digest === frozen && audit.contract === frozen &&
     isDeepStrictEqual(audit.preserved_repair_attempt, attempt), 'Different retest audit');
