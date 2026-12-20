@@ -29,7 +29,7 @@ function checkSource(config, run, task, expected) {
   need(!exists(inputFile(config, task.address)) && !task.document.data.crew_overtime?.requeued &&
     !exists(path.join(config.stateDir, 'overtime-recovery', run.executionId)), 'another recovery is present');
 }
-export function verifyMerge(tmp, repo, input, ticket, repair, expected, strict) {
+export function verifyMerge(tmp, repo, input, ticket, repair, expected, strict, manual) {
   const env = {PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
     GIT_OPTIONAL_LOCKS: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1',
     GIT_INDEX_FILE: path.join(tmp, 'index')};
@@ -59,6 +59,19 @@ export function verifyMerge(tmp, repo, input, ticket, repair, expected, strict) 
     git('bundle', 'verify', bundle);
     need(git('bundle', 'unbundle', bundle) === repair.head + ' HEAD', 'repair head changed');
     head = git('commit-tree', merge(repair.head, head), '-p', repair.head, '-p', head, '-m', 'Preview repair');
+  }
+  if (manual) {
+    const {fix, source_head} = manual;
+    const bundle = path.join(tmp, 'manual.bundle');
+    const data = bytes(path.join(path.dirname(input.sourcePatch), 'manual-fix.bundle'));
+    need(strict && !repair && head === input.base && sha(data) === manual.bundle, 'manual input changed');
+    fs.writeFileSync(bundle, data, {flag: 'wx', mode: 0o600});
+    git('bundle', 'verify', bundle);
+    const ref = git('bundle', 'unbundle', bundle);
+    need(ref.startsWith(fix + ' refs/heads/') && !ref.includes('\n') &&
+      git('rev-parse', fix + '^{tree}') === expected.tree && merge(fix, head) === expected.tree,
+    'bundle does not reproduce the imported tree');
+    for (const parent of [head, source_head]) git('merge-base', '--is-ancestor', parent, fix);
   }
   git('merge-base', '--is-ancestor', input.base, head);
   git('read-tree', input.base);
