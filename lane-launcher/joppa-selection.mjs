@@ -1,6 +1,7 @@
-import {api} from './joppa-common.mjs';
+import {api, executionId} from './joppa-common.mjs';
 import {alive} from './runtime.mjs';
 import {repairCandidate, checkRepairAttempt} from './repair-delivery.mjs';
+import {excludeQuery} from './dispatch-exclusions.mjs';
 import {taskQuery} from './task-filter.mjs';
 import {selectionPages} from '../planning-joppa/urgent.mjs';
 import {taskRepositoryChoice} from './task-contract.mjs';
@@ -28,6 +29,16 @@ export function runHoldsTasks(run, currentTasks) {
     node.document?.present !== false && nodeAssignee(node)));
 }
 
+// A branch shared by unrelated Tasks must not hide an eligible neighbour.
+function refusedDelivery(address, delivery) {
+  const marker = delivery?.group_return;
+  if (marker?.reviewed === true && typeof marker.digest === 'string' && /^[a-f0-9]{64}$/.test(marker.digest))
+    return {'delivery.group_return.digest': [marker.digest]};
+  const branch = delivery?.branch;
+  if (text(branch) && branch.startsWith('ticket-' + executionId(address) + '-'))
+    return {'delivery.branch': [branch]};
+}
+
 export async function nextTask(config, {freeSlots = config.limit ?? 1, accept = async () => true, exclusions} = {}) {
   const worker = config.joppa.workers[0];
   const read = (tool, args) => api(config, worker, tool, {workspace: config.workspace, ...args});
@@ -36,13 +47,18 @@ export async function nextTask(config, {freeSlots = config.limit ?? 1, accept = 
   const result = () => ({candidate: candidates[0] ?? null, candidates, worker, available,
     dependencyIssues: [], selectionIssues});
   if (freeSlots <= 0) return result();
-  const query = taskQuery(config, {limit: 1, exclusions});
-  const pages = selectionPages(read, query, {selectionIssues, paginate: true, config});
-  for await (const page of pages) {
-    available = page.total ?? available;
+  let query = taskQuery(config, {limit: 1, exclusions});
+  const pages = () => selectionPages(read, query, {selectionIssues, paginate: true, config});
+  const refused = new Set();
+  let iterator = pages();
+  for (;;) {
+    const {value: page, done} = await iterator.next();
+    if (done) break;
+    if (!refused.size) available = page.total ?? available;
     for (const row of page.items) {
       require(text(row.address) && Number.isSafeInteger(row.revision) && row.revision > 0,
         'Task selection needs a full address and revision');
+      if (refused.has(row.address)) continue;
       const parentIssue = parentStateIssue(row);
       if (parentIssue) { selectionIssues.push({task: row.address, revision: row.revision, ...parentIssue}); continue; }
       const data = {...(batchField(row, 'data') ?? {})};
@@ -61,9 +77,23 @@ export async function nextTask(config, {freeSlots = config.limit ?? 1, accept = 
       catch (error) { selectionIssues.push({task: row.address, revision: row.revision, code: error.code || 'REPOSITORY_INVALID', message: error.message}); continue; }
       const candidate = {id: row.address, title: row.title, revision: row.revision, repository: repository.id,
         tasks: [{address: row.address, revision: row.revision, title: row.title}]};
-      if (!await accept(candidate, {worker, read})) continue;
+      const accepted = await accept(candidate, {worker, read});
+      if (!accepted) {
+        // A slow preflight can outlive the cursor. Restart only for a specific refused delivery.
+        const skip = accepted === false && freeSlots === 1 && page.next_cursor && refusedDelivery(row.address, data.delivery);
+        if (accepted === false) refused.add(row.address);
+        if (skip && refused.size <= 8) {
+          query = excludeQuery(query, skip);
+          await iterator.return();
+          iterator = pages();
+        }
+        continue;
+      }
       candidates.push(candidate);
-      if (candidates.length >= freeSlots) return result();
+      if (candidates.length >= freeSlots) {
+        await iterator.return();
+        return result();
+      }
     }
   }
   return result();
