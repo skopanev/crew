@@ -74,7 +74,7 @@ export async function guardTaskClaims(run, persist) {
   const claims = claimTasks(run);
   const {object: currentNode, dependencies} = claimReads((tool, args) =>
     api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}),
-    [...claims, ...claims.map(item => item.parent).filter(Boolean), ...(run.claim.contexts ?? [])], ['parent_changed']);
+    [...claims, ...claims.map(item => item.parent).filter(Boolean), ...(run.claim.contexts ?? [])], ['parent_changed'], run.config);
   for (const claim of claims) {
     const object = await currentNode(claim.address);
     await checkClaimTag(run, persist, object, claim.address);

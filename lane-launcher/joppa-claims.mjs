@@ -64,7 +64,7 @@ export async function claimTask(run, persist, runId, options = {}) {
         if (tool === 'joppa_tree') return tree;
         if (checked.has(args.address)) return checked.get(args.address);
         return api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args});
-      });
+      }, run.config);
       const sourcePreflight = new Map(), testPreflight = new Set();
       for (const object of selected) {
         let parent = object.document.parent;
@@ -188,7 +188,7 @@ export async function claimTask(run, persist, runId, options = {}) {
       if (tool === 'joppa_tree') return schema;
       if (parents.has(args.address)) return parents.get(args.address);
       return api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args});
-    });
+    }, run.config);
     for (const address of covered) {
       // Read again after the claim. A change since the pre-claim check releases this run's Tasks.
       if (!parents.has(address)) parents.set(address, await read(run, address));
