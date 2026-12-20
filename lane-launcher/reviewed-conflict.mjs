@@ -28,8 +28,14 @@ export function verifyResolution(repo, pins, bundle, rejected) {
   const git = (...args) => {
     const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', ...args],
       {cwd: tmp, env, timeout: 60000, encoding: 'utf8'});
-    need(!result.error && result.status === (args[0] === 'merge-tree' && args.includes('-z') ? 1 : 0),
-      'Unexpected Git result for ' + args[0]);
+    if (args[0] === 'merge-tree' && args.includes('-z')) {
+      const [tree, ...paths] = result.stdout?.split('\0').filter(Boolean) ?? [];
+      need(!result.error && !result.signal && !result.stderr && /^[a-f0-9]{40}$/.test(tree) &&
+        (result.status === 1 && paths.length || rejected && result.status === 0 && !paths.length),
+      'Expected a source merge tree and its exact conflict paths');
+      return [tree, ...paths];
+    }
+    need(!result.error && result.status === 0, 'Unexpected Git result for ' + args[0]);
     return args.includes('-z') ? result.stdout.split('\0').filter(Boolean) : result.stdout.trim();
   };
   try {
@@ -72,12 +78,15 @@ export function verifyResolution(repo, pins, bundle, rejected) {
       git('merge-base', '--is-ancestor', head, previous);
       git('merge-base', '--is-ancestor', record.target, target);
       // Target updates alone must not qualify as a correction. Outside both scopes only the clean merge may survive.
-      const sourceDelta = files(merge(head, target), fix);
+      const [source, ...conflicts] = git('merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', head, target);
+      const sourceDelta = files(source, fix);
       const reviewDelta = files(merge(previous, target), fix);
       const allowed = name => !/[\s\\\uFFFD]/.test(name) &&
         withinTaskPaths(name, rejected.roots) && withinTaskPaths(name, repo.paths);
       need(files(target, fix).length && sourceDelta.length && reviewDelta.length &&
         sourceDelta.every(allowed) && reviewDelta.every(allowed), 'The correction is empty or outside the Task');
+      need(conflicts.every(name => allowed(name) && sourceDelta.includes(name)), 'Unresolved or out-of-scope source conflict');
+      if (conflicts.length) git('--literal-pathspecs', 'diff', '--check', target, fix, '--', ...conflicts);
       return {...correction, tester: rejected.tester};
     }
     const [, ...conflicts] = git('merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', head, base);
