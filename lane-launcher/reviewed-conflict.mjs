@@ -5,6 +5,7 @@ import os from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual as equal} from 'node:util';
+import {bodyDecision} from './body-review.mjs';
 import {bytes} from './host-pressure.mjs';
 import {inspectTester} from './tester-review.mjs';
 import {groupFolder, hash, need, plain, verifyPins} from './group-repair.mjs';
@@ -106,6 +107,7 @@ export async function inspectReviewed(file, run, ac, review) {
   need(/^[\w-]+$/.test(run) && /^task:[\w-]+$/.test(task) && /^ac:[\w-]+$/.test(ac) &&
     pins.status === 'review_only' && pins.bundle === task.replace(':', '-') + '.bundle' &&
     [revision, parentRevision].every(n => Number.isSafeInteger(n) && n > 1), 'Expected a pinned review and two revisions');
+  const decision = bodyDecision(review, pins);
   const read = (address, at) => api(config, worker, 'joppa_objects', {workspace: config.workspace, address,
     ...(at ? {revision: at, fields: [...CONTRACT_FIELDS, 'current_revision']} : {fields: PARENT_DETAIL_FIELDS})});
   const node = await read(task), parent = await read(ac);
@@ -128,7 +130,7 @@ export async function inspectReviewed(file, run, ac, review) {
   let log, rejected;
   if (Object.hasOwn(pins, 'rejection_sha256')) {
     const query = (method, args) => api(config, worker, method, {workspace: config.workspace, ...args});
-    rejected = await inspectTester(config, node, parent, repo, pins, run, query);
+    rejected = await inspectTester(config, node, parent, repo, pins, run, query, decision);
     log = rejected.log;
   } else {
     log = bytes(path.join(policy.historyFolder || policy.runsFolder + '-history', run + '.json'));
@@ -151,6 +153,7 @@ export async function inspectReviewed(file, run, ac, review) {
   }
   const reviewed = verifyResolution(repo, pins, bytes(path.resolve(path.dirname(review), pins.bundle)), rejected);
   const proof = {receiptHash: hash(receipt), logHash: hash(log)};
+  if (decision) proof.bodyReview = decision;
   const plan = {schema: 1, workspace: config.workspace, server: config.joppa.url, run, task, revision,
     delivery, repairContract: repairContract(node, policy), target, base, pins: [{address: task, head, branch}], proof,
     guards: [[task, revision], [ac, parentRevision]], changes: {}, configHash, landerHash, reviewed, attempt,

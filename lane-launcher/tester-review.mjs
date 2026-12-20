@@ -5,6 +5,7 @@ import {laneAssignee} from './claim-files.mjs';
 import {checkReview} from './admission-review.mjs';
 import {hash, need, testerSource} from './group-repair.mjs';
 import {read} from './initial-evidence.mjs';
+import {stoppedTask} from './body-review.mjs';
 import {contractDigest} from './joppa-common.mjs';
 import {CONTRACT_FIELDS} from './joppa-detail.mjs';
 import {nodeAssignee} from './joppa-nodes.mjs';
@@ -28,9 +29,9 @@ function rejection(config, saved, repair, run, proof, reportHash) {
     rejectedTree: correction.merged, rejectedFixTree: correction.tree, reviewHash: hash(JSON.stringify(review))}};
 }
 
-export async function inspectTester(config, node, parent, repo, pins, id, query) {
-  const policy = config.repairDelivery, data = node.document.data, field = policy.attemptField;
-  const {delivery, tester} = data, attempt = data[field], task = node.address;
+export async function inspectTester(config, node, parent, repo, pins, id, query, decision) {
+  const policy = config.repairDelivery, field = policy.attemptField;
+  const {delivery, tester} = node.document.data, attempt = node.document.data[field], task = node.address;
   const owner = laneAssignee(id), file = path.join(config.stateDir, 'runs', id, 'launch.json');
   const launch = read(file, 0o077), previous = JSON.parse(launch);
   need(policy.maxAttempts === 2 && attempt.head === delivery.head && tester?.state === 'failed' &&
@@ -47,13 +48,14 @@ export async function inspectTester(config, node, parent, repo, pins, id, query)
     return {...row, current_revision: revision, historical: false};
   };
   // The rejection stopped the Task. Two later saves moved that tag to the AC.
-  const revision = node.current_revision;
+  const stoppedNode = await stoppedTask(config, node, parent, repo, pins, id, previous, at, decision);
+  const revision = stoppedNode.current_revision, data = stoppedNode.document.data;
   const saved = await at(task, revision - 3), held = await at(task, revision - 2), released = await at(task, revision - 1);
   const changes = {...failedRepairChanges(config, saved), tags: [...data.tags, policy.exhaustedTag]};
   need(!nodeAssignee(saved) && saved.document.data[field]?.count === 1 && equal(data, {...saved.document.data, [field]: changes[field]}) &&
     equal(held.document.data, {...saved.document.data, assignee: owner}) && contractDigest(held) === contractDigest(saved) &&
-    equal(released.document.data, {...data, tags: changes.tags}) && contractDigest(released) === contractDigest(node) &&
-    contractDigest({...saved, document: {...saved.document, data}}) === contractDigest(node), 'Different Task or attempt history');
+    equal(released.document.data, {...data, tags: changes.tags}) && contractDigest(released) === contractDigest(stoppedNode) &&
+    contractDigest({...saved, document: {...saved.document, data}}) === contractDigest(stoppedNode), 'Different Task or attempt history');
   const repair = repairEvidence(config, saved);
   const ac = [parent.address, parent.current_revision - 1], prior = await at(...ac);
   // Older manual rejections had no planning return stage. The release below must change only the holder, tags and attempt.

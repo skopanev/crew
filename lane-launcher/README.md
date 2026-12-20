@@ -356,6 +356,22 @@ Task title prefixes such as `[01]` and `[02]` break selection ties within one Re
 Blocking dependencies control eligibility, including dependencies within the same Requirement and repository.
 One lane uses one coder session, checkout, gate cycle, expert review, and landing for that Task.
 
+**Review one Task body change after a rejected manual Tester repair**
+
+Keep the AC stopped. This procedure permits one adjacent revision after the stop transfer.
+Only `data.body` can change. The two spent attempts stay on the Task.
+
+1. Ask an independent reviewer to compare both Task bodies with the corrected kit and the current target.
+2. Get the reviewer's JSON decision through a trusted channel. Verify the reviewer's identity separately.
+   Save the file beside `REVIEW.json` as `<bundle>.body-review.json`. Include the bundle extension.
+   The decision needs a `reviewer`, a `rationale` for applicability, a `verdict` of `CLEAR` and the exact `subject`.
+   [bodyReviewSubject](body-review.mjs) defines the subject. It binds both contract digests, the AC, the launch and the kit.
+   The change hash covers the UTF-8 bytes of `JSON.stringify([oldBody, newBody])`.
+3. Add the file's SHA256 as `body_review_sha256` in a fresh review with the current revisions and original `rejection_sha256`.
+4. Run `repair:review` with `--dry-run`. Check `plan.proof.bodyReview` and the new manifest before approving the new plan digest.
+   The operator must verify the decision. The launcher checks its content and hash. It cannot authenticate the reviewer.
+5. Keep the original evidence. The corrected kit still needs normal review and a new Tester run.
+
 Before upgrading a dispatcher that used grouped runs, pause admission and audit its unclaimed Tasks.
 Each Task must land independently. Replan coupled Tasks or exclude them through the existing Joppa review state.
 Preserve active worker and planner claims. Resume only after every selectable Task passes this audit.
