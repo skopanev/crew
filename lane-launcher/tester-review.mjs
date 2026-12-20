@@ -56,7 +56,10 @@ export async function inspectTester(config, node, parent, repo, pins, id, query)
     contractDigest({...saved, document: {...saved.document, data}}) === contractDigest(node), 'Different Task or attempt history');
   const repair = repairEvidence(config, saved);
   const ac = [parent.address, parent.current_revision - 1], prior = await at(...ac);
-  const {run, proof} = stopped(config, file, released, saved, repair, changes, repo, ac, previous.recoveryBase);
+  // Older manual rejections had no planning return stage. The release below must change only the holder, tags and attempt.
+  const frozen = {...policy};
+  if (!Object.hasOwn(previous.config.repairDelivery, 'planStage') && !previous.repairPlanReturn) delete frozen.planStage;
+  const {run, proof} = stopped({...config, repairDelivery: frozen}, file, released, saved, repair, changes, repo, ac, previous.recoveryBase);
   const parentTags = prior.document.data.tags ?? [];
   need(repair.run === delivery.run && equal(run.claim.ticket.integrationRepair, repair) &&
     run.repairFailureRequest.workspace === config.workspace && !nodeAssignee(prior) &&
