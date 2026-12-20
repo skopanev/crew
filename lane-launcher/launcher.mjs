@@ -11,6 +11,7 @@ import {nextTask, executionId, claimTask} from './joppa.mjs';
 import {runDispatchGate} from './dispatch-gate.mjs';
 import {formatDependencyIssue} from './dependencies.mjs';
 import {configFrom, dolberIdentity, preflight} from './launcher-config.mjs';
+import {pinnedSelection} from './dispatcher-version.mjs';
 import {configReloader} from './config-reload.mjs';
 import {closeJoppaClients} from './joppa-api.mjs';
 import {closeSelectionClients, reportSelectionIssues} from './selection-notify.mjs';
@@ -23,7 +24,6 @@ import {monitorDashboard} from './monitor.mjs';
 import {dolberPace} from './dolber-pace.mjs';
 import {dashboardHeader, reasonCounts} from './dashboard-header.mjs';
 export {activeCount, configFrom, dockerLanes};
-
 const here = path.dirname(fileURLToPath(import.meta.url));
 const useColor = process.env.NO_COLOR === undefined && process.env.FORCE_COLOR !== '0' &&
   (process.stdout.isTTY || (process.env.FORCE_COLOR !== undefined && process.env.FORCE_COLOR !== '0'));
@@ -31,7 +31,6 @@ const tones = {red: 31, blue: '1;34', yellow: '1;33', orange: '38;5;208', gray: 
 const paint = (tone, value) => useColor ? `\x1b[${tones[tone]}m${value}\x1b[0m` : String(value);
 const divider = () => console.log(paint('line', '─'.repeat(Math.min(process.stdout.columns || 64, 64))));
 export const usage = 'dolber-joppa.sh [config.json | --config <file>] [--once | --dry-run | --monitor]';
-
 function snapshots(config) {
   if (!config.launchLanes || config.laneRuntime === 'host') return [];
   // Read labels individually: Docker's comma-joined .Labels corrupts paths
@@ -40,7 +39,7 @@ function snapshots(config) {
   return dockerLanes(command('docker', ['ps', '--format', format]), config);
 }
 
-export async function tick(config, display = null, {signal} = {}) {
+export async function tick(config, display = null, {signal, select = nextTask} = {}) {
   const print = display ? message => { display.message = message; } : console.log;
   const countsState = display || {};
   if (display) { display.message = 'Checking tickets'; display.error = null; }
@@ -67,7 +66,7 @@ export async function tick(config, display = null, {signal} = {}) {
     availability: countsState.nativeAvailability, idle: countsState.idle, paint, labels: config.idle_reason_labels}).join('\n'));
   if (active >= config.limit) { if (display) display.message = ''; return; }
   const preparationIssues = [];
-  const selected = await nextTask(config, {freeSlots: 1, exclusions, accept: async (candidate, {worker, read}) => {
+  const selected = await select(config, {freeSlots: 1, exclusions, accept: async (candidate, {worker, read}) => {
     if (!config.launchLanes) return true;
     const prepared = {config, workspace: config.workspace, task: candidate.id, tasks: candidate.tasks,
       executionId: executionId(candidate.id), joppaWorker: worker};
@@ -184,6 +183,7 @@ export async function main(argv) {
   try {
     const {lock} = await import('../planning-joppa/run-files.mjs');
     unlock = await lock(path.join(config.stateDir, 'dispatcher.lock'), 'mutex');
+    const select = pinnedSelection(file, config, nextTask, admissionAbort.signal);
     dashboard = process.stdout.isTTY && mode === 'loop' ? createDashboard(config, paint) : null;
     if (mode === 'loop') maintenance = startHostMaintenance(config,
       message => { if (dashboard) dashboard.state.fail(message); else console.error(message); });
@@ -203,7 +203,7 @@ export async function main(argv) {
         if (loaded.reloaded) maintenance?.use(config);
         dashboard?.use(config);
         if (loaded.reloaded && !dashboard) console.log('config reloaded');
-        started = await tick(config, dashboard?.state, {signal: admissionAbort.signal});
+        started = await tick(config, dashboard?.state, {signal: admissionAbort.signal, select});
         if (loaded.reloaded && dashboard) dashboard.state.message = `config reloaded · ${dashboard.state.message}`;
       }
       catch (error) {

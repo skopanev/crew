@@ -13,7 +13,20 @@ Use `check_index_coverage` for exact paths, verify hits in the checkout, and use
 
 Each new run resolves `current-runtime` to a detached Git runtime. Active runs keep that runtime path.
 Optional `engine` selects an absolute runtime path or a locally available Git tag, such as `engine-v113`.
-Changing this value or the runtime pointer affects later runs without restarting a dispatcher that supports version pinning.
+The dispatcher imports its selector once. A worker's engine in `launch.json` does not identify the selector.
+For an absolute runtime pin, the dispatcher checks its own path and commit around each selection.
+Use the existing control lock for the switch. Keep stopped dispatchers stopped.
+
+1. Install the clean detached runtime. Update and verify the role files.
+2. For a live panel, call `await dispatcherVersion(absoluteConfigFile, fullCommit)` from [dispatcher-version.mjs](dispatcher-version.mjs).
+   The helper checks the mutex holder for the standard `bun lane-launcher/launcher.mjs --source joppa CONFIG` command.
+3. On `mismatch`, recheck the owned panel, PID, start time and mutex. Send TERM only to that dispatcher.
+   Wait for exit and lock release. Start only its replacement with the usual stop and pressure checks.
+   Preserve detached workers and their recorded runtimes. Stop the switch if ownership is uncertain.
+4. Require `confirmed` for the expected runtime. A new holder stays `pending` until its first completed selection.
+   The holder writes `dispatcher.lock/first-selection.json` under the scoped state directory.
+   An empty selection counts. A capacity wait, paused gate or thrown error does not.
+   Older engines without this record cannot prove a selection with this helper.
 
 For a running dispatcher from before version pinning, install future process entrypoints once:
 
