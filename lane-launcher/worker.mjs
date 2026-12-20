@@ -81,6 +81,8 @@ try {
   announce(`[lane] START ${run.ticket || '(ticket)'} · ${run.pane ? `pane ${run.pane}` : 'headless'}`);
   announce(`[lane] logs: ${path.join(dir, 'output.log')}`);
   if (signal) throw new Error(`Startup interrupted by ${signal}`);
+  if (!run.claim && Date.now() >= run.workerStartDeadline)
+    throw new Error('Worker start deadline expired. No Task was claimed.');
   const laneWorkflow = workflowFile(run.config.workflow);
   secrets = prepareRunSecrets(run, dir, host ? {imageUid: () => process.getuid()} : undefined);
   await runPreLaunch(run, secrets?.dir || dir, {signal: claimAbort.signal, announce, logDir: dir});

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {randomUUID} from 'node:crypto';
-import {save, command, activeCount} from './runtime.mjs';
+import {save, command, activeCount, laneActivity} from './runtime.mjs';
 import {dockerLanes} from './scope.mjs';
 import {createDashboard} from './dashboard.mjs';
 import {nextTask, executionId, claimTask} from './joppa.mjs';
@@ -16,7 +16,6 @@ import {closeJoppaClients} from './joppa-api.mjs';
 import {closeSelectionClients, reportSelectionIssues} from './selection-notify.mjs';
 import {selectionProgress} from './selection-progress.mjs';
 import {publicationReader} from './publication-guard.mjs';
-import {api} from './joppa-common.mjs';
 import {dispatchLane} from './lane-dispatch.mjs';
 import {startHostMaintenance} from './host-maintenance.mjs';
 import {refreshAvailability} from './availability.mjs';
@@ -47,11 +46,12 @@ export async function tick(config, display = null, {signal} = {}) {
   if (display) { display.message = 'Checking tickets'; display.error = null; }
   if (config.launchLanes === true) scheduleRetention(config);
   const containers = snapshots(config);
-  const active = activeCount(config, containers);
+  const {active, pending} = laneActivity(config, containers);
   if (display) { display.containers = containers; display.idle = active < config.limit ? {CHECKING: config.limit - active} : {}; }
   // Owner, 3 Dec 2026: show the real count of Tasks the filter admits, also while the gate pauses Dispatch.
   await refreshAvailability(config, countsState, signal, {diagnostics: active < config.limit});
   if (display) display.counts = {...(display.counts || {}), open: Number(display.available) || 0, ready: display.available};
+  if (pending && config.launchLanes) { print('Waiting for Task claim or release: ' + pending); return; }
   let exclusions;
   try {
     if (active < config.limit) exclusions = await runDispatchGate(config, {signal, announce: print});
@@ -67,7 +67,7 @@ export async function tick(config, display = null, {signal} = {}) {
     availability: countsState.nativeAvailability, idle: countsState.idle, paint, labels: config.idle_reason_labels}).join('\n'));
   if (active >= config.limit) { if (display) display.message = ''; return; }
   const preparationIssues = [];
-  const selected = await nextTask(config, {freeSlots: config.limit - active, exclusions, accept: async (candidate, {worker, read}) => {
+  const selected = await nextTask(config, {freeSlots: 1, exclusions, accept: async (candidate, {worker, read}) => {
     if (!config.launchLanes) return true;
     const prepared = {config, workspace: config.workspace, task: candidate.id, tasks: candidate.tasks,
       executionId: executionId(candidate.id), joppaWorker: worker};
@@ -106,39 +106,39 @@ export async function tick(config, display = null, {signal} = {}) {
       (config.joppa.filter ? `\n  filter: ${JSON.stringify(config.joppa.filter)}` : ''));
   }
   const report = async () => {
+    if (candidate && !signal?.aborted) try {
+      const progress = await selectionProgress(config, selected);
+      if (display) display.progress = progress.line;
+      else print(progress.line);
+      if (progress.error) { if (display) display.error = progress.error; else console.error(progress.error); }
+    } catch (error) { if (display) display.error = error.message; else console.error(error.message); }
     try { await reportSelectionIssues(config, selectionIssues, {terminal: Boolean(display)}); }
     catch (error) { if (display) display.error = error.message; else console.error(error.message); }
   };
   if (!candidate) { if (display) display.message = 'No ready tickets'; await report(); return; }
   if (typeof candidate.id !== 'string' || !candidate.id) throw new Error('Joppa returned a Task without an id');
-  try {
-    const progress = await selectionProgress(config, selected);
-    if (display) display.progress = progress.line;
-    else print(progress.line);
-    if (progress.error) { if (display) display.error = progress.error; else console.error(progress.error); }
-  } catch (error) { if (display) display.error = error.message; else console.error(error.message); }
   print(`Starting new one with ticket: ${paint('accent', candidate.id)}${config.launchLanes ? '' : ' (preview: запуск отключён)'}`);
   if (!display && candidate.title) print(`  ${paint('description', candidate.title.replace(/[\r\n\x1b]/g, ' '))}`);
   if (!config.launchLanes) { await report(); return; }
-  for (const candidate of selected.candidates ?? [selected.candidate]) {
-    const dir = path.join(config.stateDir, 'runs', randomUUID());
-    fs.mkdirSync(dir, {recursive: true, mode: 0o700});
-    const runFolder = path.join(fs.realpathSync(dir), 'lane');
-    fs.mkdirSync(runFolder);
-    const run = {ticket: candidate.id, workspace: config.workspace, config,
-      runFolder, args: null, createdAt: new Date().toISOString(),
-      task: candidate.id, taskRevision: candidate.revision, tasks: candidate.tasks,
-      repositoryId: candidate.repository,
-      executionId: executionId(candidate.id),
-      deliveryBranch: `ticket-${executionId(candidate.id)}-${path.basename(dir)}`,
-      joppaWorker: selected.worker};
-    const stateFile = path.join(dir, 'launch.json');
-    save(stateFile, run);
-    // Reserve capacity before dispatch; the worker claims before startup.
-    await dispatchLane(config, run, stateFile);
-    print(display ? '' : `started ${candidate.id} in ${run.pane || 'headless mode'}; logs: ${dir}`);
-  }
+  signal?.throwIfAborted();
+  const dir = path.join(config.stateDir, 'runs', randomUUID());
+  fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+  const runFolder = path.join(fs.realpathSync(dir), 'lane');
+  fs.mkdirSync(runFolder);
+  const run = {ticket: candidate.id, workspace: config.workspace, config,
+    runFolder, args: null, createdAt: new Date().toISOString(),
+    task: candidate.id, taskRevision: candidate.revision, tasks: candidate.tasks,
+    repositoryId: candidate.repository,
+    executionId: executionId(candidate.id),
+    deliveryBranch: `ticket-${executionId(candidate.id)}-${path.basename(dir)}`,
+    joppaWorker: selected.worker};
+  const stateFile = path.join(dir, 'launch.json');
+  save(stateFile, run);
+  const claimed = await dispatchLane(config, run, stateFile, {signal});
+  if (!claimed) print(`Claim not confirmed for ${candidate.id}. Logs: ${dir}`);
+  else print(display ? '' : `started ${candidate.id} in ${run.pane || 'headless mode'}; logs: ${dir}`);
   await report();
+  return claimed;
 }
 
 export async function main(argv) {
@@ -195,6 +195,7 @@ export async function main(argv) {
     if (dashboard) { draw(); ticker = setInterval(draw, 5000); }
     do {
       deadline = null;
+      let started = false;
       try {
         const loaded = reload();
         if (loaded.error) throw new Error(loaded.error);
@@ -202,7 +203,7 @@ export async function main(argv) {
         if (loaded.reloaded) maintenance?.use(config);
         dashboard?.use(config);
         if (loaded.reloaded && !dashboard) console.log('config reloaded');
-        await tick(config, dashboard?.state, {signal: admissionAbort.signal});
+        started = await tick(config, dashboard?.state, {signal: admissionAbort.signal});
         if (loaded.reloaded && dashboard) dashboard.state.message = `config reloaded · ${dashboard.state.message}`;
       }
       catch (error) {
@@ -215,6 +216,7 @@ export async function main(argv) {
         draw();
       }
       if (mode !== 'loop' || stopped) break;
+      if (started) continue;
       if (!process.stdout.isTTY) console.log(`pause ${config.intervalSeconds}s · Ctrl+C to stop\n`);
       await new Promise(resolve => {
         deadline = performance.now() + config.intervalSeconds * 1000;

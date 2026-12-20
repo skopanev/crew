@@ -111,19 +111,35 @@ export function runDirectories(stateDir, {allowRemoved = false} = {}) {
 export const liveRunDirectories = stateDir => runDirectories(stateDir, {allowRemoved: true});
 
 export function activeCount(config, containers) {
-  let count = containers.length;
+  return laneActivity(config, containers).active;
+}
+
+export function workerOwnsRun(worker, stateFile) {
+  if (!alive(worker?.pid)) return false;
+  try { return command('ps', ['-ww', '-p', String(worker.pid), '-o', 'command=']).includes(stateFile); }
+  catch (error) { if (error.status !== 1) throw error; return false; }
+}
+
+export function laneActivity(config, containers) {
+  let active = containers.length, pending;
   for (const dir of liveRunDirectories(config.stateDir)) {
     const stateFile = path.join(dir, 'launch.json');
+    const observedAt = Date.now();
     let run;
     try { run = read(stateFile); }
     catch (error) { if (error instanceof SyntaxError || error.code === 'ENOENT') continue; throw error; }
-    const worker = run.worker;
-    const containerRunning = containers.some(container => container.runFolder === run.runFolder);
-    if (containerRunning) continue; // Already counted by Docker.
-    if (alive(worker?.pid)) {
-      try { if (command('ps', ['-p', String(worker.pid), '-o', 'command=']).includes(stateFile)) count++; }
-      catch (error) { if (error.status !== 1) throw error; }
+    if (containers.some(container => container.runFolder === run.runFolder)) continue;
+    // A worker must save its PID before this deadline to proceed.
+    if (!run.worker && !run.result && observedAt < run.workerStartDeadline) {
+      pending = run.task;
+      active++;
+      continue;
     }
+    if (!workerOwnsRun(run.worker, stateFile)) continue;
+    active++;
+    // A slow worker can still take its Task after the dispatcher stops waiting.
+    if (!run.result && !run.releaseConfirmed && (run.releaseRequest || run.claim?.claimed !== true))
+      pending = run.task ?? run.ticket;
   }
-  return count;
+  return {active, pending};
 }
