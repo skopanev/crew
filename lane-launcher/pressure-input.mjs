@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {bytes, directory, exists, json, marker, need, once, sha} from './host-pressure.mjs';
+import {manualFiles} from './descriptor-stop.mjs';
 import {api, contractDigest, executionId} from './joppa-common.mjs';
 import {CONTRACT_FIELDS} from './joppa-detail.mjs';
 import {pressureParentIdentity} from './pressure-transfer.mjs';
@@ -31,12 +32,13 @@ export function checkCompetingWork(config, task, self) {
   checkOtherInputs(config, task, self);
 }
 
-export function checkOtherInputs(config, task, self) {
+export function checkOtherInputs(config, task, self, correction) {
   const id = executionId(task), root = directory(config.stateDir);
   need(!marker(config.sharedLockDir) &&
     !exists(inputFile(config, task)) && !exists(path.join(root, 'overtime-recovery', id)), 'competing work or host pressure');
   const manual = path.join(config.sourceRoot, '.medulla', 'manual-fixes');
-  need(!exists(manual) || !fs.readdirSync(directory(manual)).some(name => name.startsWith(task.replace(':', '-') + '.')),
+  if (correction) manualFiles({config, task}, correction.reserved);
+  else need(!exists(manual) || !fs.readdirSync(directory(manual)).some(name => name.startsWith(task.replace(':', '-') + '.')),
     'manual replacement present');
   const runs = path.join(root, 'runs');
   for (const entry of fs.readdirSync(runs, {withFileTypes: true})) {

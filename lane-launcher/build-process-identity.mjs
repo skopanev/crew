@@ -50,3 +50,15 @@ export function buildStopped(pending, launchGroup) {
     throw Error('build process or group still active');
   return true;
 }
+
+// A missing leader alone cannot prove that the group and its children exited.
+export function requireExited(identities, guard) {
+  const ids = new Set([...identities, guard.root.pid, ...guard.stopped_pids.map(p => p.pid)]);
+  for (const pid of ids) {
+    if (present(pid) || present(pid, true)) throw Error('process or group still present');
+  }
+  const rows = execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,pgid='], {encoding: 'utf8', timeout: 5000});
+  const table = rows.trim().split('\n').map(line => line.trim().split(/\s+/).map(Number));
+  if (!(table.some(row => row[0] === process.pid) && table.every(row => row.length === 3 &&
+    row.every(value => Number.isSafeInteger(value) && !ids.has(value))))) throw Error('process snapshot did not confirm exit');
+}

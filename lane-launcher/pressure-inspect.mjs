@@ -54,12 +54,12 @@ async function authority(run, pins, exclusions, scope) {
   return sha(JSON.stringify(data));
 }
 
-function patchCheck(run, pins, size) {
+function patchCheck(run, pins, {size, manual}) {
   if (!size) return 0;
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'held-source-'));
   try {
     const input = {base: heldSource(pins).base, sourcePatch: run.pressureHold.snapshot.patch};
-    const result = verifyMerge(tmp, run.repository, input, run.claim.ticket, null, pins, true);
+    const result = verifyMerge(tmp, run.repository, input, run.claim.ticket, null, pins, true, manual);
     need(result.tree === heldSource(pins).tree, 'saved tree changed');
     return result.files;
   } finally { fs.rmSync(tmp, {recursive: true, force: true}); }
@@ -97,7 +97,7 @@ export async function inspectPressure(launch, file, pinFile, {archived = false, 
     equal(run.repository.paths || ['.'], run.claim.ticket.paths), 'launch, engine inputs or configuration changed');
   const engine = continuationEngine(), checkout = archived ? path.join(area, 'checkout') : checkoutPath(run);
   const proof = proveHold(run, dir, pins, checkout);
-  const files = patchCheck(run, pins, proof.size);
+  const files = patchCheck(run, pins, proof);
   const ref = 'refs/heads/' + run.repository.targetBranch;
   const git = (...args) => repositoryGit(config, run.repository, args);
   need(sha(await git('remote', 'get-url', 'origin')) === proof.origin &&
@@ -105,7 +105,7 @@ export async function inspectPressure(launch, file, pinFile, {archived = false, 
     await git('ls-remote', '--exit-code', 'origin', ref, 'refs/heads/' + run.deliveryBranch) === pins.target + '\t' + ref,
   'repository, target or delivery branch changed');
   const identity = await authority(run, pins, exclusions, moved && config.joppa.filter);
-  checkOtherInputs(config, run.task, pins.run);
+  checkOtherInputs(config, run.task, pins.run, proof.manual);
   need(!exists(pressureDirectory(config, run.task)) && !exists(path.join(dir, 'deferred-cleanup.json')) &&
     equal(proof, proveHold(run, dir, pins, checkout)) && bytes(file).equals(raw) && bytes(source).equals(original) &&
     equal(json(pinFile), pins), 'evidence changed or another recovery exists');

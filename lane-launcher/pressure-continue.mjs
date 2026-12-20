@@ -6,6 +6,7 @@ import {lock} from '../planning-joppa/run-files.mjs';
 import {activeCount, save} from './runtime.mjs';
 import {bytes, directory, exists, json, marker, need, once, sha} from './host-pressure.mjs';
 import {runDispatchGate} from './dispatch-gate.mjs';
+import {manualFiles} from './descriptor-stop.mjs';
 import {inspectPressure} from './pressure-inspect.mjs';
 import {checkoutPath} from './retained-checkout.mjs';
 import {verifyHostCheckout} from './host-checkout.mjs';
@@ -29,12 +30,19 @@ function reserve(state, launch, file, pinFile, exclusions) {
   fs.mkdirSync(area, {mode: 0o700});
   const write = (name, data) => fs.writeFileSync(path.join(area, name), data, {mode: 0o600, flag: 'wx', flush: true});
   write('original.json', original);
-  const input = restoreInput(state), patch = bytes(previous.pressureHold.snapshot.patch);
+  const manual = plan.proof.manual, input = manual ? null : restoreInput(state);
+  const patch = bytes(previous.pressureHold.snapshot.patch);
   need(sha(patch) === plan.pins.sha256, 'patch changed before reservation');
   write('recovery.patch', patch);
-  const {sourcePatch, hostDirectory, adoption, ...manifest} = input;
-  once(path.join(area, 'recovery.json'), manifest);
-  once(path.join(area, 'adopted.json'), adoption);
+  if (manual) {
+    const raw = bytes(manualFiles(previous, manual.reserved).file);
+    need(sha(raw) === manual.manifest, 'reserved correction changed');
+    write('reservation.json', raw);
+  } else {
+    const {sourcePatch, hostDirectory, adoption, ...manifest} = input;
+    once(path.join(area, 'recovery.json'), manifest);
+    once(path.join(area, 'adopted.json'), adoption);
+  }
   once(path.join(area, 'plan.json'), {plan, digest});
   const run = {};
   for (const key of ['ticket', 'workspace', 'config', 'task', 'taskRevision', 'tasks', 'repositoryId', 'executionId',
@@ -42,8 +50,10 @@ function reserve(state, launch, file, pinFile, exclusions) {
     run[key] = structuredClone(previous[key]);
   run.engine = plan.engine;
   run.config.engine = plan.engine.root;
-  run.claim.ticket.overtimeRecovery = input;
-  run.claim.tasks[0].ticket = run.claim.ticket;
+  if (input) {
+    run.claim.ticket.overtimeRecovery = input;
+    run.claim.tasks[0].ticket = run.claim.ticket;
+  }
   run.runFolder = path.join(dir, 'continued-lane');
   fs.mkdirSync(run.runFolder, {mode: 0o700});
   run.createdAt = new Date().toISOString();
@@ -78,15 +88,25 @@ export async function admitContinuation(launch, file, pinFile, option, approval,
 export async function beforeContinuation(run, native) {
   const {launch, file, pinFile, digest, area, exclusions} = run.pressureContinuation;
   const state = await inspectPressure(launch, file, pinFile, {archived: true, exclusions});
-  const input = restoreInput(state);
+  const manual = state.plan.proof.manual;
+  if (manual) {
+    need(equal(run.claim, state.run.claim) && sha(bytes(path.join(area, 'reservation.json'))) === manual.manifest &&
+      !exists(path.join(area, 'handoff')) && !exists(path.join(area, 'starting.json')) &&
+      sha(bytes(path.join(area, 'recovery.patch'))) === state.plan.pins.sha256 &&
+      equal(json(path.join(area, 'plan.json')), {plan: state.plan, digest}), 'manual continuation changed');
+  } else {
+    const input = restoreInput(state);
+    need(equal(run.claim.ticket.overtimeRecovery, input) && sha(bytes(input.patch)) === input.sha256 &&
+      equal(json(path.join(area, 'adopted.json')), input.adoption), 'restore input changed');
+  }
   need(state.digest === digest && state.area === area && run.recoveryBase === state.plan.pins.target &&
-    run.deliveryBranch === state.run.deliveryBranch && equal(run.claim.ticket.overtimeRecovery, input) &&
-    sha(bytes(input.patch)) === input.sha256 && equal(json(path.join(area, 'adopted.json')), input.adoption) &&
+    run.deliveryBranch === state.run.deliveryBranch &&
     !exists(path.join(area, 'attempt.json')) && !exists(path.join(area, 'restored.json')) &&
     equal(json(launch), JSON.parse(JSON.stringify(run))) && native.env.HOST_CHECKOUT_PREPARED === run.hostCheckout.file,
   'continuation state changed before launch');
   verifyHostCheckout(run.hostCheckout.file, checkoutPath(run), run.executionId);
   need(!marker(run.config.sharedLockDir), 'pressure returned before launch');
+  if (manual) once(path.join(run.hostStartup.control, 'manual-continuation.json'), {digest});
   once(path.join(area, 'starting.json'), {digest, pid: process.pid});
 }
 

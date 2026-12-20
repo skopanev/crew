@@ -1,4 +1,5 @@
 // Publish evidence for CPU accounting only. Never change a failed build or its hold.
+import {requireExited} from './build-process-identity.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
@@ -14,19 +15,7 @@ function absent(index, launch, guard) {
   const identities = [index.wrapper, index.owner, index.group, launch];
   need(identities.every(pid => Number.isSafeInteger(index.starts[pid]) && index.starts[pid] > 0),
     'missing process identity');
-  const ids = new Set([...identities, guard.root.pid, ...guard.stopped_pids.map(p => p.pid)]);
-  for (const pid of ids) {
-    need(Number.isSafeInteger(pid) && pid > 1 && pid <= 0x7fffffff, 'invalid process');
-    for (const target of [pid, -pid]) {
-      try { process.kill(target, 0); }
-      catch (error) { if (error.code === 'ESRCH') continue; throw error; }
-      throw Error('process or group still present');
-    }
-  }
-  const rows = execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,pgid='], {encoding: 'utf8', timeout: 5000});
-  const table = rows.trim().split('\n').map(line => line.trim().split(/\s+/).map(Number));
-  need(table.some(row => row[0] === process.pid) && table.every(row => row.length === 3 &&
-    row.every(value => Number.isSafeInteger(value) && !ids.has(value))), 'process snapshot did not confirm exit');
+  requireExited(identities, guard);
 }
 
 function inspect(state, id) {
