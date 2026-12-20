@@ -19,6 +19,13 @@ The server applies the configured kind, stage, assignee, tags, order, and local 
 Dolber always requests `blocked:false`.
 The current planner and Lander configs do not request this filter.
 
+Set `require_done_ac_dependencies` to `true` in the shared profile to require completed local AC prerequisites.
+Enable `wait_for_dependencies` for the planning stages that check dependencies.
+Each live prerequisite AC must be green, at stage `done`, unassigned and free of excluded tags.
+Configure hold tags in `exclude_tags` for planning and `joppa.excludeTags` for Task claims.
+A waiting item keeps its revision. Selection continues with the next server cursor.
+The next pass checks the dependencies again. The claim also checks the current state.
+
 The dispatcher starts the first available items within its free capacity.
 Local run history prevents duplicate starts.
 Each pass starts without a cursor. Rejected or reserved rows do not consume free capacity.

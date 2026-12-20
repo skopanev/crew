@@ -82,7 +82,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   try {
     const {config, rows, full = false} = JSON.parse(fs.readFileSync(0, 'utf8'));
     const read = reader(config, config.token_file), admitted = [];
-    const dependencies = config.wait_for_dependencies ? dependencySelection(read) : null;
+    const dependencies = config.wait_for_dependencies ? dependencySelection(read, config) : null;
     for (const row of rows) {
       if (dependencies && !await dependencies(row.address)) continue;
       if (full ? await admissionForItem(config, config.token_file, row.address) : await admissionAllowed(row, config, read)) {

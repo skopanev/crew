@@ -1,6 +1,6 @@
 // Read live dependency state for one queue check. Store no persistent state.
 import {CONTRACT_FIELDS} from './joppa-detail.mjs';
-import {nodeStageDone} from './joppa-nodes.mjs';
+import {excludedNodeTag, nodeAssignee, nodeStageDone} from './joppa-nodes.mjs';
 const invalid = message => Object.assign(new Error(message), {code: 'DEPENDENCY_INVALID'});
 
 const validWorkspaceId = value => typeof value === 'string' && Boolean(value.trim()) &&
@@ -45,29 +45,32 @@ export function remoteDependencyBlocker(object, ownWorkspace = object?.workspace
 export const DEPENDENCY_FIELDS = Object.freeze(['revision', 'present', 'parent', 'relations', 'remote_links',
   'computed', 'status', 'data.stage', 'data.assignee']);
 
+const withTags = Object.freeze([...DEPENDENCY_FIELDS, 'data.tags']);
+export const dependencyFields = profile => profile?.require_done_ac_dependencies === true ? withTags : DEPENDENCY_FIELDS;
+
 // One verification pass can visit the same parent as a contract and as a dependency.
 // Choose the complete projection before the first visit, regardless of traversal order.
-export function claimReads(read, nodes, extra = []) {
+export function claimReads(read, nodes, extra = [], profile) {
   const contracts = new Set(nodes.map(node => node?.address));
   const sources = new Set(nodes.filter(node => node?.source).map(node => node.address));
   const fields = [...CONTRACT_FIELDS, 'computed', 'status', ...extra];
   const cache = new Map();
   const object = address => {
     if (!cache.has(address)) {
-      const selected = sources.has(address) ? [...fields, 'files'] : contracts.has(address) ? fields : DEPENDENCY_FIELDS;
+      const selected = sources.has(address) ? [...fields, 'files'] : contracts.has(address) ? fields : dependencyFields(profile);
       cache.set(address, read('joppa_objects', {address, fields: selected}));
     }
     return cache.get(address);
   };
-  const dependencies = dependencyCheck((tool, args) => tool === 'joppa_objects' ? object(args.address) : read(tool, args));
+  const dependencies = dependencyCheck((tool, args) => tool === 'joppa_objects' ? object(args.address) : read(tool, args), profile);
   return {object, dependencies};
 }
 
-export function dependencyCheck(read) {
+export function dependencyCheck(read, profile) {
   const objects = new Map();
   let workspaceKey, schema;
   const object = async address => {
-    if (!objects.has(address)) objects.set(address, read('joppa_objects', {address, fields: DEPENDENCY_FIELDS}));
+    if (!objects.has(address)) objects.set(address, read('joppa_objects', {address, fields: dependencyFields(profile)}));
     const value = await objects.get(address);
     if (value?.archived) return value;
     if (value?.address !== address || !value.document || value.historical !== false ||
@@ -97,7 +100,11 @@ export function dependencyCheck(read) {
         if (link.revision != null && !currentPin(link.revision, Number.MAX_SAFE_INTEGER, 1)) {
           throw invalid(`Invalid linked revision on ${node.address}: ${link.target}`);
         }
-        if (!(types[target.kind]?.role === 'task' ? nodeStageDone(target) : target.status?.tone === 'green')) {
+        const role = types[target.kind]?.role;
+        const ready = role === 'task' ? nodeStageDone(target) : target.status?.tone === 'green';
+        if (!ready || role === 'ac' && profile?.require_done_ac_dependencies === true &&
+          (target.document.data?.stage !== 'done' || !nodeStageDone(target) || nodeAssignee(target) ||
+            excludedNodeTag(target, profile.exclude_tags ?? profile.joppa?.excludeTags))) {
           return {ready: false, blocker: target.address};
         }
       }

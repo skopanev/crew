@@ -4,6 +4,7 @@ import {retryFilter} from './retry.mjs';
 import {occupiedSlots} from './slots.mjs';
 import {contextAdmission} from './context-admission.mjs';
 import {api} from '../lane-launcher/joppa-common.mjs';
+import {dependencySelection} from './dependency-selection.mjs';
 import {admissionAllowed} from './configured-admission.mjs';
 import {batchField, batchMixesUrgent} from './flow-batch.mjs';
 import {childQuery} from './child-query.mjs';
@@ -51,6 +52,7 @@ async function selectConfiguredOnce({config, root, tokenFile, signal, rows, pool
     try{return await snapshots.get(key);}
     catch(error){snapshots.clear();throw error;}
   };
+  const checks = new Map();
   let count=0,filtered=0,next=null,queueComplete=true;
   if(pool.size>=concurrency)return {count,filtered,next,candidates,queue,occupied,stats,queueComplete:false};
   // Give the least recently served repository the next turn. Keep the original profile indices for claims.
@@ -101,6 +103,11 @@ async function selectConfiguredOnce({config, root, tokenFile, signal, rows, pool
       const profile=matched.profile;
       if(grouped)row.input=matched.input;
       if(await conflicts(row,profile,selectedRead))return reject(row,'CONTEXT_BUSY');
+      // A wait skips only this row. The existing iterator keeps the server order and cursor.
+      if (profile.wait_for_dependencies && profile.require_done_ac_dependencies === true) {
+        if (!checks.has(profile)) checks.set(profile, dependencySelection(selectedRead, profile));
+        if (!await checks.get(profile)(row.address)) return reject(row, 'DEPENDENCY_NOT_READY');
+      }
       if(profile.admission_module){
         stats.checked=(stats.checked || 0)+1;
         const detail={};

@@ -9,7 +9,7 @@ export async function admittedRows(config, rows, {full = false} = {}) {
     if (!READ_TOOLS.has(tool)) throw new Error('Configured admission: reader does not permit ' + tool);
     return api.call(tool, {...args, workspace: config.workspace});
   };
-  const dependencies = config.wait_for_dependencies ? dependencySelection(read) : null, admitted = [];
+  const dependencies = config.wait_for_dependencies ? dependencySelection(read, config) : null, admitted = [];
   for (const row of rows) {
     if (dependencies && !await dependencies(row.address)) continue;
     if (full ? await admissionForItem(config, config.token_file, row.address) : await admissionAllowed(row, config, read)) admitted.push(row);
