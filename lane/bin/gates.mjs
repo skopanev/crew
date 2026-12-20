@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {atomic, checkPath, digest, equal, file, git, identity, object, read, require, resolvePath, uuid, within} from './gate-files.mjs';
 import {acceptanceCheck, existing, shellJoin} from './gate-existing.mjs';
 import {admissionPlan, admitBuild} from './gate-admission.mjs';
+import {compilerRecord} from './compiler-record.mjs';
 import {execute} from './gate-process.mjs';
 import * as resume from './gate-resume.mjs';
 import * as red from './no-new-red.mjs';
@@ -101,8 +102,12 @@ async function run(root, prior = null) {
       const resourceFile = env.GATE_RESOURCE_INDEX === String(i) ?
         path.join(state.directory, 'resource-' + uuid() + '.json') : undefined;
       const build = marked.has(i) ? await admitBuild(receipt, i, marked.get(i), stable, controller.signal) : null;
+      const compiler = !prior && !source && env.LANDER_GATE_METADATA && env.CREW_COMPILER_BASE ?
+        {CREW_COMPILER_CANDIDATE: base, CREW_COMPILER_TREE: tree,
+          CREW_COMPILER_FAILURE_FILE: path.join(folder, 'compile-' + (i + 1), 'failure.json')} : null;
+      if (compiler) fs.mkdirSync(path.dirname(compiler.CREW_COMPILER_FAILURE_FILE), {mode: 0o700});
       const started = Date.now() / 1000;
-      const result = await execute(argv, log, limits[i], {structured, signal: controller.signal, resourceFile, build})
+      const result = await execute(argv, log, limits[i], {structured, signal: controller.signal, resourceFile, build, compiler})
         .catch(error => {
           const spawnError = error.syscall === 'spawn' || error.syscall?.startsWith('spawn ');
           error.gateStart = Boolean((error.gateStart || spawnError) &&
@@ -119,6 +124,15 @@ async function run(root, prior = null) {
         process.exitCode = 125;
         console.error('Host build stopped before execution', build.id);
         return;
+      }
+      const refusal = compiler && !controller.signal.aborted && compilerRecord(folder, receipt, env.CREW_COMPILER_BASE);
+      if (refusal) {
+        const last = receipt.checks.at(-1);
+        last.exit_code = last.exit_before_resource ?? last.exit_code;
+        receipt.compiler_failure = refusal;
+        receipt.execution_finished = true;
+        persist();
+        throw new Error('Compiler failed. See ' + filename);
       }
       if (resourceFile && [0, 1].includes(result.exit_code)) {
         red.load(filename, {...receipt, commands: commands.slice(0, i + 1)});

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {confirmedCompiler} from '../lane/bin/compiler-record.mjs';
 import {compilerFailure, gateError} from './compiler-failure.mjs';
 import {incompleteFailure} from './failure-attribution.mjs';
 import {prepushProof} from './prepush-failure.mjs';
@@ -33,6 +34,8 @@ export function runGate(state, repo, attempt, log, commands, extraEnv = {}, cand
   fs.mkdirSync(path.join(attempt, 'artifacts'), {recursive: true});
   const full = commands === repo.gateCommands;
   const controlled = full && (repo.retryFailedFileFirst || repo.gateResourceIndex !== undefined);
+  const typed = full && (controlled || repo.compilerCheckCommand) ||
+    commands.length === 1 && repo.compilerCheckCommand && commands[0] === repo.compilerCheckCommand;
   const prepush = full && candidate && repo.prepushFailure;
   const now = Date.now();
   const separate = full && repo.gateWaitSeconds !== undefined;
@@ -45,7 +48,7 @@ export function runGate(state, repo, attempt, log, commands, extraEnv = {}, cand
     ...(controlled ? {GATE_DEADLINE_MS: String(now + budget)} : {}),
     ...(separate ? {GATE_RESOURCE_WAIT_MS: String(repo.gateWaitSeconds * 1000),
       GATE_MARKER_GRACE_MS: String((repo.gateMarkerGraceSeconds ?? 0) * 1000)} : {}),
-    ...extraEnv, GATE_PREPUSH_EXIT: prepush && (controlled || prepush.early) ? String(prepush.exitCode) : '',
+    ...extraEnv, CREW_COMPILER_BASE: typed ? state.base : '', GATE_PREPUSH_EXIT: prepush && (controlled || prepush.early) ? String(prepush.exitCode) : '',
     LANDER_GATE_METADATA: path.join(attempt, 'gate-metadata.json'), gate_commands: JSON.stringify(commands),
     ...(full ? {GATE_CHECKPOINT_DIR: state.checkpoint?.proofFolder || '',
       GATE_RESUME_RECEIPT: state.resumeReceipt || '', gate_timeouts: JSON.stringify(repo.gateTimeouts || [])} : {})};
@@ -69,7 +72,16 @@ export function runGate(state, repo, attempt, log, commands, extraEnv = {}, cand
     process.error || process.signal || controlled && (!receipt?.execution_finished || receipt.file_sample?.result === 'green') ||
     [125, 126, 127, 130, 137, 143].includes(process.status) || !receipt || receipt.checks?.some(check =>
       [125, 126, 127, 130, 137, 143].includes(check.exit_code)) ? 'GATE_INTERRUPTED' : undefined;
-  const compiler = process.status !== 0 ? compilerFailure(attempt, repo.compilerFailurePatterns) : null;
+  let compiler;
+  if (typed && receipt?.compiler_failure) {
+    try {
+      if (!infrastructure && process.status === 1 && receipt.repository === repo.path &&
+          receipt.run === fs.realpathSync(attempt) && receipt.cwd === fs.realpathSync(state.checkout) && (!candidate ||
+          receipt.base === candidate.commit && receipt.tree === candidate.tree))
+        compiler = confirmedCompiler(files[0], receipt, state.base);
+    } catch { /* Missing or changed evidence cannot prove a code failure. */ }
+    if (!compiler) return {passed:false, receipt: files[0], infrastructure: infrastructure || 'GATE_INTERRUPTED'};
+  } else if (!typed && process.status !== 0) compiler = compilerFailure(attempt, repo.compilerFailurePatterns);
   const incomplete = !infrastructure && process.status !== 0 ? incompleteFailure(receipt) : null;
   return {passed: !infrastructure && process.status === 0 && receipt.passed === true, receipt: files[0] || null,
     ...(process.status !== 0 ? {error: gateError(receipt, process)} : {}),

@@ -91,10 +91,21 @@ With `redCandidateCache`, a proven BRANCH_INCOMPLETE refusal also excludes that 
 Its identity includes the target commit, Task addresses, branch heads, repository settings, and workflow hash.
 A changed identity requires new evidence. Cached refusals retain the original sample proof and failure note.
 
-For a compiler error, Lander checks the same target without the branches.
-A failed setup uses the same setup command. A failed gate uses full checks.
-After a green target, Lander narrows the failing prefix and checks one branch alone.
-Only the same diagnostic from the same failed command on that branch permits `BRANCH_GATE_FAIL`.
+For resource gates, use a separate compiler record. Set `compilerCheckCommand` to a shell command for a fast type check.
+The gate also requests this record for full checks with that setting or file confirmation.
+The wrapper must verify the compiler exit and stop all related work before it writes `CREW_COMPILER_FAILURE_FILE`.
+Write one JSON object. Set `schema` to 1 and set `step` to the compiler command.
+Set `candidate`, `tree` and `base` from the verified commit, tree and target commit.
+They must match `CREW_COMPILER_CANDIDATE`, `CREW_COMPILER_TREE` and `CREW_COMPILER_BASE`.
+Set `exitCode` to the compiler exit code of 1 or 2.
+Put 1 to 50 single lines in `diagnostics`. Print each line in the gate log.
+Exit with 1 or 2 without a test report. If cancellation fails, omit the record and exit with 125.
+A verified compiler exit can precede resource allocation. It always fails the gate.
+
+For isolation, Lander runs `compilerCheckCommand` on the target and then on branch subsets.
+The command uses the same evidence format and exits with 0 for a successful check.
+Only a green target and an isolated branch with the same diagnostic permit `BRANCH_GATE_FAIL`.
+Without this command, a verified failure stays unresolved. Lander does not repeat the full gate for isolation.
 The remaining branches need a full green gate. An unresolved failure leaves the branches pending.
 With `redCandidateCache`, the dispatcher skips a known unresolved build before claim when the target, heads and repository settings still match.
 Older build refusals without isolation evidence get a fresh check.
@@ -103,7 +114,7 @@ With one worker, repository batch profiles use the least recent run time first.
 This applies to both `slots` and `inputs`. Equal times keep configuration order.
 Each profile keeps its batch limits and admission checks.
 
-`compilerFailurePatterns` can replace the default TypeScript and missing-export patterns for each repository.
+Legacy checks can use `compilerFailurePatterns` for TypeScript and missing exports.
 The result keeps the diagnostic output and the branches that changed the named source files.
 Ambiguous ownership remains unresolved. It never rejects a randomly selected branch.
 

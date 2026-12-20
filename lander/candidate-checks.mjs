@@ -133,11 +133,16 @@ function checkedCandidate(state, repo, heads, root, options = {}) {
   if (checked.interactionRefusal) return {accepted: [], failed, checked, pending: checked.interactionRefusal};
   if (checked.prepushFailure) return {accepted: [], failed, checked, pending: 'PREPUSH_FAILED'};
   if (checked.compilerFailure) {
-    checked.compilerFailure = compilerOwners(state, accepted, checked.compilerFailure, git);
+    if (checked.compilerFailure.proof) {
+      checked.compilerFailure.attribution = 'unresolved';
+      checked.compilerFailure.heads = accepted.map(item => item.head).sort();
+    } else checked.compilerFailure = compilerOwners(state, accepted, checked.compilerFailure, git);
     if (checked.infrastructure) return interrupted(checked);
     if (confirmation) return {accepted: [], failed, pending:'BUILD_FAILED', checked};
     const diagnosis = isolateCompiler(state, repo, accepted, root, checked, helpers);
     if (!diagnosis.unit) return {accepted:[], failed, pending:diagnosis.pending, checked};
+    if (checked.compilerFailure.proof) Object.assign(checked.compilerFailure, {attribution: 'single_branch',
+      owners: diagnosis.unit.map(({address, branch, head}) => ({address, branch, head}))});
     for (const item of diagnosis.unit) failed[item.address] = 'BRANCH_GATE_FAIL';
     const remaining = accepted.filter(item => !failed[item.address]);
     helpers.write(path.join(root, 'lander.json'), {...state, failed:{...state.failed, ...failed}});

@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
+import {confirmedCompiler} from '../lane/bin/compiler-record.mjs';
 import {gateBudget} from './gate-runner.mjs';
 
 function proof(result, read) {
@@ -9,6 +10,13 @@ function proof(result, read) {
   const receipt = read(result.receipt), last = receipt.checks?.at(-1);
   if (!receipt.execution_finished || receipt.interrupted || receipt.base !== result.commit ||
       !receipt.unchanged || !last || last.timed_out || !last.stdout_matches) return null;
+  if (receipt.compiler_failure) {
+    try {
+      const confirmed = confirmedCompiler(result.receipt, receipt, result.compilerFailure?.proof?.base);
+      if (!confirmed || confirmed.proof.sha256 !== result.compilerFailure?.proof?.sha256) return null;
+      return {typed:true, command:last.command, messages:confirmed.proof.diagnostics};
+    } catch { return null; }
+  }
   if (result.passed && receipt.passed) return {green:true};
   if (!result.compilerFailure || ![1, 2].includes(last.exit_code) || !last.log) return null;
   if (createHash('sha256').update(fs.readFileSync(last.log)).digest('hex') !== last.sha256) return null;
@@ -20,13 +28,15 @@ export function isolateCompiler(state, repo, heads, root, checked, helpers) {
   const {check, branchUnits, merge, read, git, runGate} = helpers;
   const original = proof(checked, read);
   if (!original?.messages) return {pending:checked.infrastructure || 'GATE_INTERRUPTED'};
+  const command = checked.preflight ? repo.preflight : original.typed ? repo.compilerCheckCommand : null;
+  if (original.typed && !command) return {pending:'BUILD_FAILED'};
   const evidence = {base:state.base, candidate:checked.commit, samples:[]};
   (state.compilerChecks ??= []).push(evidence);
   const reserve = gateBudget(repo) + (repo.prepushTimeoutSeconds || 0) * 1000 + 60000;
   const deadline = Math.min(Date.now() + (repo.branchCheckTimeoutSeconds ?? 1200) * 1000,
     state.checkDeadline ? state.checkDeadline - reserve : Infinity);
   function sample(items) {
-    if (!checked.preflight) return check(state, repo, items, root);
+    if (!command) return check(state, repo, items, root);
     const merged = merge(state, items, repo);
     if (merged.infrastructure || merged.conflict) return merged;
     const seconds = Math.floor((deadline - Date.now()) / 1000);
@@ -36,7 +46,7 @@ export function isolateCompiler(state, repo, heads, root, checked, helpers) {
     const log = fs.openSync(path.join(attempt, 'output.log'), 'a');
     try {
       const limits = {...repo, gateTimeoutSeconds:Math.min(seconds, repo.gateTimeoutSeconds || 900)};
-      return {...runGate(state, limits, attempt, log, [repo.preflight]), commit, attempt};
+      return {...runGate(state, limits, attempt, log, [command]), commit, attempt};
     } finally { fs.closeSync(log); }
   }
   function compare(items) {
@@ -45,9 +55,11 @@ export function isolateCompiler(state, repo, heads, root, checked, helpers) {
     evidence.samples.push(record);
     const value = proof(result, read);
     if (value?.green) return {green:true};
-    if (value?.command === original.command && value?.messages?.some(message => original.messages.includes(message)))
+    if (value?.command === (command || original.command) && value?.typed === original.typed &&
+        value.messages?.some(message => original.messages.includes(message)))
       return {regression:record};
-    return {pending:result.infrastructure || (result.compilerFailure && !value ? 'GATE_INTERRUPTED' : 'BUILD_FAILED')};
+    return {pending:original.typed ? 'BUILD_FAILED' :
+      result.infrastructure || (result.compilerFailure && !value ? 'GATE_INTERRUPTED' : 'BUILD_FAILED')};
   }
   const baseline = compare([]);
   if (!baseline.green) return {pending:baseline.pending || 'BASELINE_RED'};

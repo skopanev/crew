@@ -52,7 +52,7 @@ function oomKills() {
   } catch { return NaN; }
 }
 
-export async function execute(argv, log, seconds, {structured = false, sample = false, signal, resourceFile, build} = {}) {
+export async function execute(argv, log, seconds, {structured = false, sample = false, signal, resourceFile, build, compiler} = {}) {
   signal?.throwIfAborted();
   argv = candidateCommand(argv);
   const cap = Number(process.env.GATE_DEADLINE_MS || Infinity), start = Date.now();
@@ -75,6 +75,8 @@ export async function execute(argv, log, seconds, {structured = false, sample = 
   delete env.GATE_ADMISSION_KIND;
   delete env.GATE_ADMISSION_DEADLINE_MS;
   delete env.CREW_GATE_RESOURCE_FILE;
+  delete env.CREW_COMPILER_FAILURE_FILE;
+  if (compiler) Object.assign(env, compiler);
   if (resourceFile) env.CREW_GATE_RESOURCE_FILE = resourceFile;
   if (structured) env.GIT_LITERAL_PATHSPECS = '1';
   const fd = fs.openSync(log, 'wx');
@@ -146,7 +148,7 @@ export async function execute(argv, log, seconds, {structured = false, sample = 
     if (Number.isFinite(cap) && (host ? !childExited : send(pid, 0))) invalid = true;
     // Keep the child status as evidence. A missing resource still fails the gate with 125.
     const early = resourceFile && !invalid && !resource && !timedOut && !sample && Number.isFinite(cap) &&
-      status > 1 && status < 124 && String(status) === env.GATE_PREPUSH_EXIT &&
+      (status > 1 && status < 124 && String(status) === env.GATE_PREPUSH_EXIT || compiler && [1, 2].includes(status)) &&
       !fs.lstatSync(resourceFile, {throwIfNoEntry: false});
     if (resourceFile && (!resource || resource.reused && status !== 0)) invalid = true;
     if (sample || invalid || timedOut) abort();
