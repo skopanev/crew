@@ -75,6 +75,12 @@ Keep the hold on the owning AC until the operator approves release.
 The preview checks the Task revision, the AC revision, the stop command and the recorded comment.
 Only an earlier receipt can identify a hold on the Task. A delivery repair needs its own review.
 
+For an earlier Task stop moved to the AC, use the current Task revision in the pins.
+The preview checks the original claim file, the claimed Task and the release at the next revision.
+One more Task revision must remove only the stop tag. One AC revision must add only that tag.
+The plan records both changes in `hold.transfer`. A changed counter, stage or contract blocks recovery.
+Keep the AC stopped if the patch conflicts or direct application differs from the merge.
+
 1. Prepare a private JSON file with `task`, `revision`, `launch`, `sha256`, `base`, `target` and `tree`.
    Use the held revision and the SHA-256 digests of the original launch and patch.
    Use full Git IDs for the recovery base, current remote target and independently verified merged tree.

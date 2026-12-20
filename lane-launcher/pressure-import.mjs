@@ -9,6 +9,7 @@ import {contractDigest, executionId} from './joppa-common.mjs';
 import {overtimeContexts} from './overtime-policy.mjs';
 import {savedRecoveryInput} from './overtime-recovery.mjs';
 import {inputFile} from './interrupted-work.mjs';
+import {transferredHold} from './pressure-transfer.mjs';
 import {hostWriterGone} from './host-cleanup.mjs';
 
 const oid = value => /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(value);
@@ -20,7 +21,7 @@ function checkSource(config, run, task, expected) {
   'launch is not a released infrastructure hold');
   need(task.current_revision === expected.revision && task.document?.present && task.historical === false &&
     !task.parent_changed && !task.blocked && !task.document.data.assignee &&
-    run.result.tasks.length === 1 && run.result.tasks[0].address === task.address && run.result.tasks[0].revision === expected.revision &&
+    run.result.tasks.length === 1 && run.result.tasks[0].address === task.address && run.result.tasks[0].revision === run.claim.tasks[0].revision + 1 &&
     contractDigest(task) === run.claim.tasks[0].digest, 'task changed');
   const folder = path.join(config.sourceRoot, '.medulla', 'manual-fixes');
   const key = task.address.replace(':', '-') + '.';
@@ -77,7 +78,7 @@ export function verifyMerge(tmp, repo, input, ticket, repair, expected, strict) 
 }
 
 // The caller reads current dependencies, contexts and target before and after the preview.
-export function previewPressureImport({config, task, contexts, repository, launch, expected, strict = false}) {
+export function previewPressureImport({config, task, contexts, repository, launch, expected, history, strict = false}) {
   const original = bytes(launch);
   need(sha(original) === expected.launch && path.basename(launch) === 'launch.json', 'launch changed');
   const run = JSON.parse(original), claim = structuredClone(run.claim), ticket = claim.ticket;
@@ -87,7 +88,7 @@ export function previewPressureImport({config, task, contexts, repository, launc
     run.workspace === config.workspace && run.config.joppa.url === config.joppa.url &&
     run.executionId === executionId(address) && expected.task === address && run.task === address &&
     claim.tasks.length === 1 && claim.tasks[0].address === address && ticket.address === address &&
-    claim.tasks[0].revision + 1 === expected.revision && !ticket.tasks && !ticket.recovery &&
+    claim.tasks[0].revision + (history ? 2 : 1) === expected.revision && !ticket.tasks && !ticket.recovery &&
     !ticket.readyBranch && !ticket.overtimeRecovery, 'expected one released claim and no competing patch');
   need(repository.id === run.repository.id && repository.path === run.repository.path &&
     repository.targetBranch === run.repository.targetBranch && equal(repository.paths || ['.'], ticket.paths) &&
@@ -98,7 +99,15 @@ export function previewPressureImport({config, task, contexts, repository, launc
   need(runs === path.join(directory(run.hostStartup.control), 'runs') && path.dirname(path.dirname(runs)) === root, 'native run outside launch');
   const folders = fs.readdirSync(runs).filter(n => exists(path.join(runs, n, 'artifacts')));
   need(folders.length === 1, 'ambiguous artifact folder');
-  const source = path.join(runs, folders[0], 'artifacts', 'recovery.patch'), data = bytes(source);
+  const native = path.join(runs, folders[0]);
+  if (history) {
+    need(strict && !run.repairDelivery, 'expected a source-only pressure transfer');
+    transferredHold(run, task, config.infrastructureHoldTag || 'infra-hold', history);
+    const originalClaim = JSON.parse(bytes(path.join(native, 'artifacts', 'claim.json')));
+    need(equal(originalClaim, {...claim, run_dir: native, joppa_url: run.config.joppa.url,
+      excluded_tags: run.config.joppa.excludeTags ?? []}), 'original pressure claim changed');
+  }
+  const source = path.join(native, 'artifacts', 'recovery.patch'), data = bytes(source);
   const base = run.recoveryBase;
   need(base === expected.base && data.length && sha(data) === expected.sha256, 'patch or base changed');
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'crew-preview-')));

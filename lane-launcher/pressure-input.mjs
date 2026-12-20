@@ -4,6 +4,8 @@ import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {bytes, directory, exists, json, marker, need, once, sha} from './host-pressure.mjs';
 import {api, contractDigest, executionId} from './joppa-common.mjs';
+import {CONTRACT_FIELDS} from './joppa-detail.mjs';
+import {pressureParentIdentity} from './pressure-transfer.mjs';
 import {repositoryGit} from './publication-guard.mjs';
 import {inputFile} from './interrupted-work.mjs';
 import {overtimeContexts} from './overtime-policy.mjs';
@@ -125,13 +127,14 @@ async function bind(run, task, count, repo, runId, claim, dir) {
   need(config.infrastructureHoldTag === plan.tag || !config.infrastructureHoldTag && plan.tag === 'infra-hold',
     'hold policy changed');
   if (plan.hold) {
-    const {address, revision, tags} = plan.hold;
+    const {address, revision, tags, transfer} = plan.hold;
     need(task.document.parent === address && Number.isSafeInteger(revision) && Array.isArray(tags) &&
       !tags.includes(plan.tag), 'invalid pressure parent');
     const parent = await api(config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address,
-      fields: ['revision', 'present', 'data.tags', 'data.assignee']});
+      fields: transfer ? CONTRACT_FIELDS : ['revision', 'present', 'data.tags', 'data.assignee']});
     need(parent.address === address && parent.kind === 'ac' && parent.historical === false &&
       parent.document.present && !parent.document.data.assignee && parent.current_revision === revision + 1 &&
+      (!transfer || pressureParentIdentity(parent) === transfer.identity) &&
       equal(parent.document.data.tags ?? [], tags) && (!claim || claim.tasks[0].parent?.revision === revision + 1),
     'expected the exact AC hold release');
   }

@@ -10,6 +10,7 @@ import {closeJoppaClients} from './joppa-api.mjs';
 import {excludedNodeTag, nodeAssignee} from './joppa-nodes.mjs';
 import {taskRepositoryChoice} from './task-contract.mjs';
 import {overtimeContexts} from './overtime-policy.mjs';
+import {pressureHistory, transferredHold} from './pressure-transfer.mjs';
 import {previewPressureImport} from './pressure-import.mjs';
 import {bytes, directory, exists, json, need, once, sha} from './host-pressure.mjs';
 import {pressureDirectory, verifyTarget, checkCompetingWork, taskIdentity} from './pressure-input.mjs';
@@ -34,14 +35,18 @@ async function current(config, run, repository, tag, target) {
   const task = await object(run.task), data = task.document.data;
   const saved = run.blockRequest.operations.map(row => row.command).find(cmd =>
     cmd.op === 'save_object' && cmd.kind + ':' + cmd.id === run.task);
+  const moved = run.blockRequest.operations.length === 1 && !run.acStopRequired &&
+    saved?.revision + 2 === task.current_revision;
   need(task.address === run.task && task.parent_changed === false && task.blocked !== true &&
     saved?.data.assignee === null &&
-    saved.revision + 1 === task.current_revision && data.infra_failures === saved.data.infra_failures &&
+    (moved || saved.revision + 1 === task.current_revision) && data.infra_failures === saved.data.infra_failures &&
     data.stage === saved.data.stage && !data.delivery && !data.commit && !data.tester &&
     !excludedNodeTag(task, config.joppa.excludeTags.filter(name => name !== tag)) &&
     taskRepositoryChoice(config, data, {required: true}).id === repository.id, 'hold or repository changed');
   need(claim.contexts.some(row => row.address === task.document.parent), 'missing parent contract');
-  const hold = await confirmedHold(run, task, await object(task.document.parent), tag, read);
+  const parent = await object(task.document.parent);
+  const history = moved ? await pressureHistory(run, task, parent, read) : undefined;
+  const hold = moved ? transferredHold(run, task, tag, history) : await confirmedHold(run, task, parent, tag, read);
   const contexts = [];
   for (const context of claim.contexts) {
     const node = await object(context.address);
@@ -53,7 +58,7 @@ async function current(config, run, repository, tag, target) {
   }
   need((await dependencies(task.address)).ready, 'dependency not ready');
   await verifyTarget(config, repository, target);
-  return {task, contexts, hold};
+  return {task, contexts, hold, history};
 }
 
 // Prepare a local input only. The operator controls the separate release of the infrastructure tag.
@@ -70,8 +75,8 @@ export async function pressureImport(launch, file, expected, approval) {
   need(!exists(final), 'pressure input already reserved');
   checkGuard(run);
   checkCompetingWork(config, run.task);
-  const {task, contexts, hold} = await current(config, run, repository, tag, expected.target);
-  const result = previewPressureImport({config, task, contexts, repository, launch, expected, strict: true});
+  const {task, contexts, hold, history} = await current(config, run, repository, tag, expected.target);
+  const result = previewPressureImport({config, task, contexts, repository, launch, expected, history, strict: true});
   const plan = {...result.plan, config: sha(raw), tag, identity: taskIdentity(task, tag), ...(hold && {hold})};
   const digest = sha(JSON.stringify(plan));
   const latest = await current(config, run, repository, tag, expected.target);
