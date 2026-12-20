@@ -14,9 +14,9 @@ async function flock() {
   return library.symbols.flock;
 }
 
-export async function acquireFileLock(filename) {
+export async function acquireFileLock(filename, {create = true} = {}) {
   const lock = await flock();
-  const descriptor = fs.openSync(filename, fs.constants.O_CREAT | fs.constants.O_RDWR | fs.constants.O_NOFOLLOW, 0o600);
+  const descriptor = fs.openSync(filename, (create ? fs.constants.O_CREAT : 0) | fs.constants.O_RDWR | fs.constants.O_NOFOLLOW, 0o600);
   if (lock(descriptor, 2 | 4) !== 0) {
     fs.closeSync(descriptor);
     throw new Error('Dispatcher OS lock unavailable: ' + filename + ' (exit 75)');

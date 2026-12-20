@@ -10,6 +10,7 @@ const root = fs.realpathSync(fileURLToPath(new URL('../', import.meta.url)));
 const git = (cwd, ...args) => command('git', ['--no-optional-locks', '-C', cwd, ...args]);
 const head = cwd => git(cwd, 'rev-parse', '--verify', 'HEAD^{commit}');
 const stamp = config => path.join(config.stateDir, 'dispatcher.lock', 'first-selection.json');
+const validId = id => typeof id === 'string' && id.trim().length > 0;
 const need = (condition, reason) => { if (!condition) throw Error('DISPATCHER_VERSION: ' + reason); };
 
 // Call only after acquiring the dispatcher mutex. Capacity waits and failed reads cannot confirm a selection.
@@ -32,7 +33,9 @@ export function pinnedSelection(file, initial, nextTask, signal) {
     signal?.throwIfAborted();
     check(config);
     if (!recorded) {
-      save(stamp(config), {...owner, selectedAt: new Date().toISOString(), candidate: selected.candidate?.id ?? null});
+      const candidate = selected?.candidate === null ? null : selected?.candidate?.id;
+      need(selected?.candidate === null || validId(candidate), 'Expected a completed selection');
+      save(stamp(config), {...owner, selectedAt: new Date().toISOString(), candidate});
       recorded = true;
     }
     return selected;
@@ -50,12 +53,16 @@ export async function dispatcherVersion(file, expected) {
   const pin = fs.realpathSync(config.engine);
   need(git(pin, 'rev-parse', '--show-toplevel') === pin && head(pin) === expected &&
     git(pin, 'rev-parse', '--abbrev-ref', 'HEAD') === 'HEAD' && !git(pin, 'status', '--porcelain', '--untracked-files=no'), 'The installed runtime differs from the requested commit');
-  const owner = dispatcher(config, file);
   const mutex = path.join(config.stateDir, 'dispatcher.lock', 'mutex');
-  const release = await acquireFileLock(mutex).catch(error => {
-    if (!error.message.endsWith('(exit 75)')) throw error;
-  });
-  if (release) { release(); throw Error('DISPATCHER_VERSION: The mutex is open but not locked'); }
+  need(fs.lstatSync(mutex, {throwIfNoEntry: false})?.isFile(), 'No dispatcher mutex');
+  async function requireHolder() {
+    const release = await acquireFileLock(mutex, {create: false}).catch(error => {
+      if (!error.message.endsWith('(exit 75)')) throw error;
+    });
+    if (release) { release(); throw Error('DISPATCHER_VERSION: The mutex is open but not locked'); }
+  }
+  await requireHolder();
+  const owner = dispatcher(config, file);
   const cwd = command('lsof', ['-a', '-nP', '-p', owner.pid, '-d', 'cwd', '-Fn']).split('\n');
   need(cwd.length === 3 && cwd[0] === 'p' + owner.pid && cwd[1] === 'fcwd' && cwd[2].startsWith('n/'),
     'Cannot identify the dispatcher runtime');
@@ -71,8 +78,11 @@ export async function dispatcherVersion(file, expected) {
   const first = fs.existsSync(record) ? read(record) : null;
   const current = first?.pid === owner.pid && first.started === owner.started;
   const mismatch = actual !== pin || commit !== expected || (current && (first.root !== pin || first.commit !== expected));
+  await requireHolder();
   need(bytes.equals(fs.readFileSync(file)) && head(pin) === expected && equal(owner, dispatcher(config, file)),
     'The pin or dispatcher changed during inspection');
-  const status = mismatch ? 'mismatch' : current && Number.isFinite(Date.parse(first.selectedAt)) ? 'confirmed' : 'pending';
+  const completed = current && typeof first.selectedAt === 'string' && Number.isFinite(Date.parse(first.selectedAt)) &&
+    (first.candidate === null || validId(first.candidate));
+  const status = mismatch ? 'mismatch' : completed ? 'confirmed' : 'pending';
   return {status, ...owner, root: actual, commit, expected, first: current ? first : null};
 }
