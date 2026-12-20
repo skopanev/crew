@@ -151,14 +151,25 @@ export function groupEvidence(config, node, contract) {
   need((marker.reviewed === true) === Boolean(plan.reviewed), 'Inconsistent manual review marker');
   const tester = plan.reviewed?.tester;
   if (plan.reviewed) {
-    const data = node.document.data;
+    const data = node.document.data, refresh = tester?.kind === 'target_refresh';
+    const pins = JSON.parse(plain(path.join(folder, 'receipt.json')));
+    need(refresh === (pins.kind === 'target_refresh'), 'Inconsistent target refresh marker');
+    if (refresh) {
+      need(pins.task_revision === plan.revision && !plan.proof.bodyReview &&
+        pins.tester_key === data.tester.key && tester.key === pins.tester_key && tester.sourceHash === pins.source_sha256 &&
+        /^[a-f0-9]{64}$/.test(tester.proofHash) && /^ticket-tester-[\w-]+$/.test(plan.attempt.branch) &&
+        isDeepStrictEqual(plan.reviewed, {base: plan.base, merged: pins.expected_tree, tester}) &&
+        isDeepStrictEqual(tester, {kind: 'target_refresh', key: pins.tester_key, proofHash: tester.proofHash,
+          reason: tester.reason, parentTags: tester.parentTags, ...testerSource(config, delivery, tester.evidence)}),
+      'Different target refresh or Tester key');
+    }
     if (Object.hasOwn(plan.reviewed, 'tester')) {
       need(tester && data.tester?.state === 'failed' && delivery.state === 'repair' && delivery.source === 'tester' &&
         delivery.run === 'tester-' + data.tester.lease?.token && delivery.branch === 'ticket-' + delivery.run &&
-        delivery.head === plan.attempt.head && policy.maxAttempts === 2 && tester.run === plan.run &&
-        (!Object.hasOwn(tester, 'kind') || tester.kind === 'review_loop' && tester.reviewHash === plan.proof.logHash &&
+        delivery.head === plan.attempt.head && policy.maxAttempts === 2 && (refresh ? tester.sourceRun : tester.run) === plan.run &&
+        (refresh || !Object.hasOwn(tester, 'kind') || tester.kind === 'review_loop' && tester.reviewHash === plan.proof.logHash &&
           !tester.manifestHash && !tester.bundleHash && !tester.rejectedFixTree) &&
-        isDeepStrictEqual(tester, {...tester, ...testerSource(config, delivery, tester.evidence)}),
+        (refresh || isDeepStrictEqual(tester, {...tester, ...testerSource(config, delivery, tester.evidence)})),
       'The failed Tester delivery or original evidence changed');
     } else need(data.tester?.state === 'passed' && delivery.state === 'pending', 'Expected a passed Tester delivery');
     need(!admission && !plan.last && !plan.sizeRefusal && !plan.sizeRefresh && config.laneRuntime === 'host' &&
@@ -167,7 +178,7 @@ export function groupEvidence(config, node, contract) {
       isDeepStrictEqual(plan.pins, [{address: node.address, head: delivery.head, branch: delivery.branch}]) &&
       plan.target === delivery.target && plan.guards[1][0] === node.document.parent && plan.stage === data.stage &&
       isDeepStrictEqual(data.tags, [policy.redTag]) &&
-      plan.attempt?.branch === delivery.branch && plan.attempt.count === policy.maxAttempts &&
+      (refresh || plan.attempt?.branch === delivery.branch) && plan.attempt.count === policy.maxAttempts &&
       isDeepStrictEqual(data[policy.attemptField], plan.attempt), 'The reviewed conflict, budget or Tester handoff changed');
   }
   if (plan.sizeRefresh) {

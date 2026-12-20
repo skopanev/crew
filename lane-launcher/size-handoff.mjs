@@ -9,6 +9,12 @@ const oid = value => typeof value === 'string' && /^[a-f0-9]{40}(?:[a-f0-9]{24})
 const fresh = repair => repair?.group?.sizeRefusal || Boolean(repair?.group?.reviewed);
 export const sizeRepair = run => fresh(run.repairDelivery) || fresh(run.claim?.ticket?.integrationRepair);
 
+function refreshCandidate(repair, candidate) {
+  const {reviewed, base} = repair.group;
+  if (reviewed?.tester?.kind === 'target_refresh') need(candidate.base === base && candidate.key !== reviewed.tester.key,
+    'A target refresh needs a different Tester key on the pinned target');
+}
+
 export function sizeOffer(run, file) {
   const repair = run.repairDelivery, pointer = read(file);
   const nonce = pointer.nonce, folder = pointer.folder;
@@ -20,6 +26,12 @@ export function sizeOffer(run, file) {
     oid(request.commit) && request.commit !== repair.head && oid(request.tree) &&
     (!repair.group.reviewed || request.tree === repair.group.reviewed.merged) &&
     request.gate?.verify_only === false, 'A size repair requires a fresh candidate for Tester');
+  if (repair.group.reviewed?.tester?.kind === 'target_refresh') {
+    const prepared = read(path.join(path.dirname(file), 'integration-repair-prepared.json'));
+    need(request.branch === repair.branch && request.base === repair.group.base && request.commit !== request.base &&
+      equal(prepared, {...repair, targetHead: request.base, conflicts: [], mergeHead: request.commit}),
+    'The offer does not contain the prepared target merge');
+  }
   return {folder, nonce, commit: request.commit, tree: request.tree};
 }
 
@@ -31,6 +43,7 @@ export function confirmSizeTransfer(run, file, offer, receipt) {
     /^[a-f0-9]{64}$/.test(key) && path.basename(receipt) === 'accept.json' &&
     path.basename(path.dirname(receipt)) === key, 'Tester did not accept the current offer');
   const metadata = plain(path.join(path.dirname(receipt), 'candidate.json')), candidate = JSON.parse(metadata);
+  refreshCandidate(run.repairDelivery, candidate);
   const saved = plain(receipt), transfer = JSON.parse(saved);
   const original = JSON.parse(JSON.stringify(run.claim));
   const [claim] = original.tasks ?? [original];
@@ -61,6 +74,7 @@ export function requireSizePublication(run, objects, sha, branch) {
     data.delivery?.head === repair.head && data.delivery.branch === branch &&
     data.delivery.group_return?.digest === repair.group.digest, 'The size repair delivery changed');
   const {job, candidate} = requireTesterPass(run, node, sha, branch);
+  refreshCandidate(repair, candidate);
   const current = data.tester, key = current.key;
   const accept = read(path.join(job, 'accept.json')), command = accept.arguments?.operations?.[0]?.command;
   const saved = accept.result?.results?.[0]?.object;

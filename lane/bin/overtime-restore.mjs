@@ -5,6 +5,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
+import {checkRefreshMerge} from './delivery-repair-worktree.mjs';
 import {laneGit} from '../../lane-launcher/retained-checkout.mjs';
 const need = (ok, message) => { if (!ok) throw new Error('OVERTIME_RECOVERY: ' + message); };
 
@@ -14,6 +15,14 @@ export function restoreOvertime(env = process.env) {
   const recovery = ticket.overtimeRecovery;
   if (recovery?.pressure && fs.existsSync(path.join(artifacts, 'overtime-restored.json'))) return 'error';
   const group = ticket.integrationRepair?.group;
+  if (group?.reviewed?.tester?.kind === 'target_refresh') {
+    need(!recovery && !group.last && !group.admission &&
+      !fs.readdirSync(artifacts).some(name => name.startsWith('manual-fix.')), 'A target refresh cannot restore edits');
+    const prepared = JSON.parse(fs.readFileSync(path.join(artifacts, 'integration-repair-prepared.json')));
+    const git = laneGit(fs.realpathSync(env.LANE_WORKTREE), {allowAlternates: true});
+    checkRefreshMerge(git, ticket.integrationRepair, prepared);
+    return false;
+  }
   if (group?.reviewed || group?.last?.rejection) {
     const record = JSON.parse(fs.readFileSync(path.join(artifacts, 'manual-fix.json')));
     const fix = group.reviewed ?? group.last.correction;

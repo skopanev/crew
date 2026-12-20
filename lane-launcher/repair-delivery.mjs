@@ -147,10 +147,10 @@ export function attachDeliveryRepair(run, object) {
   run.claim.ticket = {...run.claim.ticket, integrationRepair: repair};
 }
 
-export async function validateRepairTask(config, object, read, expected, imported) {
+export async function validateRepairTask(config, object, read, expected, imported, workflow) {
   if (imported !== undefined) need(!imported?.run?.releaseConfirmed && !['declined', 'confirmed'].includes(imported?.run?.deferredOutcome?.state),
     'a released claim cannot authorize an import');
-  return validate(config, object, read, expected, imported);
+  return validate(config, object, read, expected, imported, workflow);
 }
 
 // A declined offer can only prove the historical import. The caller must still check the live revision at admission.
@@ -161,7 +161,7 @@ export async function validateDeclinedReplacement(config, node, read, {run, arti
   return proof;
 }
 
-async function validate(config, object, read, expected, imported) {
+async function validate(config, object, read, expected, imported, workflow) {
   const route = importRoute(expected?.group);
   if (imported !== undefined) need(imported?.phase === 'imported' && route,
     'an imported replacement requires the original repair');
@@ -174,11 +174,7 @@ async function validate(config, object, read, expected, imported) {
     if (expected) need(expected.group?.digest === repair.group?.digest, 'the group return changed during the claim');
     if (repair.group.sizeParent && expected) need(isDeepStrictEqual(expected.group, repair.group),
       'the frozen size return changed during the claim');
-    if (repair.group.reviewed) {
-      need(!expected || isDeepStrictEqual(expected, repair), 'The reviewed claim changed');
-      const {requireReviewedImport} = await import('./review-return.mjs');
-      requireReviewedImport(config, object, repair.group, imported);
-    }
+    if (repair.group.reviewed) need(!expected || isDeepStrictEqual(expected, repair), 'The reviewed claim changed');
     if (repair.group.last) {
       const {confirmLast} = await import('./last-member.mjs');
       await confirmLast(config, object, repair.group, read);
@@ -210,6 +206,10 @@ async function validate(config, object, read, expected, imported) {
   need(parent?.address === object.document.parent && parent.historical === false &&
     parent.document?.present === true && !nodeAssignee(parent) && repairParentReady(config, parent),
   'the acceptance parent is not in its configured implementation stage or is held');
+  if (repair.group?.reviewed) {
+    const {requireReviewedImport} = await import('./review-return.mjs');
+    await requireReviewedImport(config, object, repair.group, imported, parent, workflow);
+  }
 }
 
 export function clearRepairMarkers(config, node, repair) {

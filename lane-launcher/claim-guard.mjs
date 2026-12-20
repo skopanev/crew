@@ -87,7 +87,7 @@ export async function guardTaskClaims(run, persist) {
       await checkClaimTag(run, persist, parent, claim.parent.address);
     }
     if (run.repairDelivery) await validateRepairTask(run.config, object, (tool, args) => args.all_versions
-      ? api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}) : currentNode(args.address), run.repairDelivery);
+      ? api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}) : currentNode(args.address), run.repairDelivery, undefined, run.workflow);
     await readyDependency(run, persist, object, dependencies);
     require(sameContract(object, claim, run.claim), 'Task contract changed before lane startup');
   }

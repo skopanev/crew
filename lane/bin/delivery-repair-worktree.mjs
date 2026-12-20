@@ -2,6 +2,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {isDeepStrictEqual as equal} from 'node:util';
+
+export function checkRefreshMerge(git, repair, prepared) {
+  const {head, group} = repair, {base, reviewed} = group, {mergeHead} = prepared;
+  if (reviewed?.tester?.kind !== 'target_refresh' || reviewed.base !== base ||
+      !equal(prepared, {...repair, targetHead: base, conflicts: [], mergeHead}) ||
+      ![head, base, mergeHead, reviewed.merged].every(id => typeof id === 'string' && /^[a-f0-9]{40}$/.test(id)) ||
+      [head, base].includes(mergeHead) || git('rev-parse', '--verify', 'HEAD^{commit}') !== mergeHead ||
+      git('show', '-s', '--format=%P', mergeHead) !== head + ' ' + base ||
+      git('rev-parse', mergeHead + '^{tree}') !== reviewed.merged ||
+      !git('diff', '--name-only', '--no-renames', base, mergeHead, '--').length ||
+      git('status', '--porcelain', '--untracked-files=all')) throw new Error('Expected the original clean target merge');
+}
 
 export function prepareDeliveryRepair(env = process.env) {
   const artifacts = path.join(env.MEDULLA_RUN_DIR, 'artifacts');
@@ -55,11 +68,23 @@ export function prepareDeliveryRepair(env = process.env) {
   const conflicts = git('diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean);
   need(!merge.error && !merge.signal && (merge.status === 0 || merge.status === 1 && conflicts.length),
     'The repair merge failed without a resolvable conflict');
-  if (!conflicts.length && fs.existsSync(path.join(cwd, '.git/MERGE_HEAD'))) {
+  const reviewed = repair.group?.reviewed, refresh = reviewed?.tester?.kind === 'target_refresh';
+  const pending = fs.existsSync(path.join(cwd, '.git/MERGE_HEAD'));
+  if (refresh) {
+    need(!conflicts.length && pending && merge.status === 0 && reviewed.base === target &&
+      git('rev-parse', 'HEAD') === head && git('rev-parse', 'MERGE_HEAD') === target &&
+      git('write-tree') === reviewed.merged && reviewed.merged !== git('rev-parse', head + '^{tree}') &&
+      reviewed.merged !== git('rev-parse', target + '^{tree}') &&
+      git('diff', '--cached', '--name-only', '--no-renames', target, '--').length,
+    'The target refresh requires the exact clean merge and a nonempty change');
+  }
+  if (!conflicts.length && pending) {
     git('commit', '-m', 'Merge current target for delivery repair');
   }
+  const mergeHead = refresh && git('rev-parse', 'HEAD');
   fs.writeFileSync(path.join(cwd, '.git/lane-base'), target + '\n');
-  const prepared = {...repair, targetHead: target, conflicts};
+  const prepared = {...repair, targetHead: target, conflicts, ...(refresh ? {mergeHead} : {})};
+  if (refresh) checkRefreshMerge(git, repair, prepared);
   fs.writeFileSync(path.join(artifacts, 'integration-repair-prepared.json'),
     JSON.stringify(prepared, null, 2) + '\n', {mode: 0o600});
   return prepared;
