@@ -1,5 +1,6 @@
 import {testerRepairReturn} from './tester-repair-return.mjs';
 // A configured red pending branch keeps its Task and its reviewed scope during integration repair.
+import {PARENT_DETAIL_FIELDS} from './parent-state.mjs';
 import {groupEvidence, verifyPins} from './group-repair.mjs';
 import {deferConflictingRepair} from './repair-conflict.mjs';
 import {readLanderInput} from '../planning-joppa/lander-input.mjs';
@@ -85,7 +86,7 @@ export function repairEvidence(config, node) {
   const tester = data(node).tester;
   if (tester != null) need(stoppedTester(tester) || terminalTester(tester),
     'the Tester job is active or has no confirmed terminal state');
-  checkRepairAttempt(config, node);
+  if (delivery.group_return?.reviewed !== true) checkRepairAttempt(config, node);
   need(repo && delivery.target === repo.targetBranch && delivery.head === data(node).commit &&
     /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(delivery.head), 'the saved branch head, commit and target must match');
   const source = fs.realpathSync(config.sourceRoot), matches = [];
@@ -162,7 +163,7 @@ export async function validateDeclinedReplacement(config, node, read, {run, arti
 
 async function validate(config, object, read, expected, imported) {
   if (imported !== undefined) need(imported?.phase === 'imported' &&
-    (expected?.group?.last?.rejection || expected?.group?.admission?.sizeRejection),
+    (expected?.group?.reviewed || expected?.group?.last?.rejection || expected?.group?.admission?.sizeRejection),
     'an imported replacement requires the original repair');
   if (expected) need(repairCandidate(config, object) && object.document.data.delivery.branch === expected.branch &&
     object.document.data.delivery.head === expected.head, 'the frozen repair marker or branch changed');
@@ -173,6 +174,11 @@ async function validate(config, object, read, expected, imported) {
     if (expected) need(expected.group?.digest === repair.group?.digest, 'the group return changed during the claim');
     if (repair.group.sizeParent && expected) need(isDeepStrictEqual(expected.group, repair.group),
       'the frozen size return changed during the claim');
+    if (repair.group.reviewed) {
+      need(!expected || isDeepStrictEqual(expected, repair), 'The reviewed claim changed');
+      const {requireReviewedImport} = await import('./review-return.mjs');
+      requireReviewedImport(config, object, repair.group, imported);
+    }
     if (repair.group.last) {
       const {confirmLast} = await import('./last-member.mjs');
       await confirmLast(config, object, repair.group, read);
@@ -192,10 +198,13 @@ async function validate(config, object, read, expected, imported) {
     await verifyPins(config, taskRepositoryChoice(config, data(object), {required: true}), repair.group);
   }
   // Dispatch preflight and the worker both check before the claim. Never interrupt a held repair.
-  if (!expected && repair.reason === 'MERGE_CONFLICT')
+  if (!expected && !repair.group?.reviewed && repair.reason === 'MERGE_CONFLICT')
     await deferConflictingRepair(config, taskRepositoryChoice(config, data(object), {required: true}), repair);
   const parent = await read('joppa_objects', {address: object.document.parent,
-    fields: ['revision', 'present', 'computed', 'data.assignee', 'data.stage']});
+    fields: repair.group?.reviewed ? PARENT_DETAIL_FIELDS : ['revision', 'present', 'computed', 'data.assignee', 'data.stage']});
+  if (repair.group?.reviewed) need(parent?.current_revision === repair.group.reviewParent[1] + 1 &&
+    parent.address === repair.group.reviewParent[0] && contractDigest(parent) === repair.group.parentDigest &&
+    isDeepStrictEqual(parent.document.data.tags ?? [], []), 'Expected only the approved parent release');
   if (repair.group?.sizeParent) need(isDeepStrictEqual(repair.group.sizeParent, [parent?.address, parent?.current_revision]),
     'the parent revision of the refreshed size return changed');
   need(parent?.address === object.document.parent && parent.historical === false &&
@@ -203,11 +212,10 @@ async function validate(config, object, read, expected, imported) {
   'the acceptance parent is not in its configured implementation stage or is held');
 }
 
-export function clearRepairMarkers(config, node) {
+export function clearRepairMarkers(config, node, repair) {
   const policy = repairSettings(config);
   if (!policy) return {};
-  const delivery = data(node).delivery;
-  const changes = {[policy.attemptField]: {branch: delivery.branch, head: delivery.head, count: repairAttempts(config, node) + 1}};
+  const changes = failedRepairChanges(config, node, repair);
   if (Array.isArray(data(node).tags)) changes.tags = data(node).tags.filter(tag => tag !== policy.redTag);
   for (const [key, expected] of Object.entries(policy.redData)) if (data(node)[key] === expected) changes[key] = null;
   return changes;
@@ -229,7 +237,13 @@ export function checkRepairAttempt(config, node) {
     'the repair attempt belongs to a different branch');
 }
 
-export function failedRepairChanges(config, node) {
+export function failedRepairChanges(config, node, repair) {
+  if (repair?.group?.reviewed) {
+    const field = config.repairDelivery.attemptField, attempt = data(node)[field];
+    need(attempt?.count === config.repairDelivery.maxAttempts && isDeepStrictEqual(attempt, repair.group.attempt) &&
+      data(node).delivery?.group_return?.digest === repair.group.digest, 'The approved repair budget changed');
+    return {[field]: attempt};
+  }
   const policy = repairSettings(config), delivery = data(node).delivery, count = repairAttempts(config, node) + 1;
   return {[policy.attemptField]: {branch: delivery.branch, head: delivery.head, count}};
 }

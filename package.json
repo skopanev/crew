@@ -24,6 +24,7 @@
     "repair:admission:check": "bun lane-launcher/admission-check.mjs",
     "repair:size": "bun lane-launcher/size-return.mjs",
     "repair:last": "bun lane-launcher/last-member.mjs",
+    "repair:review": "bun lane-launcher/reviewed-conflict.mjs",
     "repair:group": "bun lane-launcher/group-return.mjs",
     "pressure:continue": "bun lane-launcher/pressure-cli.mjs",
     "pressure:import": "bun lane-launcher/pressure-stage.mjs",

@@ -78,7 +78,8 @@ export function taskQuery(config, {limit = 1, exclusions} = {}) {
     const nonRepair = tier => [{...tier, not_data: {...policy.redData, tags: [policy.redTag]}},
       {...tier, empty: ['delivery.branch']}];
     query.tiers = [...urgent.flatMap(tier => [...nonRepair(tier), belowLimit(tier)]),
-      belowLimit(repair), ...ordinary.flatMap(nonRepair)];
+      belowLimit(repair), {...repair, data: {...repair.data, delivery: {group_return: {reviewed: true}}}},
+      ...ordinary.flatMap(nonRepair)];
   }
   return excludeQuery(query, exclusions);
 }

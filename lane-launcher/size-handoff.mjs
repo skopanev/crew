@@ -6,18 +6,19 @@ import {hash, plain} from './group-repair.mjs';
 const need = (ok, text) => { if (!ok) throw Error(text); };
 const read = file => JSON.parse(plain(file));
 const oid = value => typeof value === 'string' && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(value);
-export const sizeRepair = run => run.repairDelivery?.group?.sizeRefusal ||
-  run.claim?.ticket?.integrationRepair?.group?.sizeRefusal;
+const fresh = repair => repair?.group?.sizeRefusal || Boolean(repair?.group?.reviewed);
+export const sizeRepair = run => fresh(run.repairDelivery) || fresh(run.claim?.ticket?.integrationRepair);
 
 export function sizeOffer(run, file) {
   const repair = run.repairDelivery, pointer = read(file);
   const nonce = pointer.nonce, folder = pointer.folder;
-  need(repair?.group?.sizeRefusal && equal(repair, run.claim?.ticket?.integrationRepair) &&
+  need(fresh(repair) && equal(repair, run.claim?.ticket?.integrationRepair) &&
     pointer.schema === 1 && /^[a-f0-9-]{36}$/.test(nonce) &&
     folder === path.join(path.dirname(file), 'tester-offers', nonce), 'Missing or inconsistent size repair offer');
   const request = read(path.join(folder, 'request.json'));
   need(request.schema === 1 && request.nonce === nonce && request.repository === run.repository.id &&
     oid(request.commit) && request.commit !== repair.head && oid(request.tree) &&
+    (!repair.group.reviewed || request.tree === repair.group.reviewed.merged) &&
     request.gate?.verify_only === false, 'A size repair requires a fresh candidate for Tester');
   return {folder, nonce, commit: request.commit, tree: request.tree};
 }
@@ -56,7 +57,7 @@ export function requireSizePublication(run, objects, sha, branch) {
   const repair = run.repairDelivery, proposed = run.config.pendingDeliveryData?.tester;
   const node = objects[0], data = node?.document?.data, current = data?.tester;
   const key = current?.key, token = current?.lease?.token;
-  need(objects.length === 1 && repair?.group?.sizeRefusal && equal(repair, run.claim?.ticket?.integrationRepair) &&
+  need(objects.length === 1 && fresh(repair) && equal(repair, run.claim?.ticket?.integrationRepair) &&
     repair.group.pins.length === 1 && repair.group.pins[0].address === node.address &&
     oid(sha) && sha !== repair.head && branch === repair.branch &&
     data.delivery?.head === repair.head && data.delivery.branch === branch &&
@@ -75,6 +76,7 @@ export function requireSizePublication(run, objects, sha, branch) {
   const saved = accept.result?.results?.[0]?.object;
   const result = plain(path.join(job, 'agent-result-' + token + '.json')), proof = JSON.parse(result);
   need(hash(bytes) === current.manifest_sha256 && candidate.key === key && candidate.commit === sha &&
+    (!repair.group.reviewed || candidate.tree === repair.group.reviewed.merged) &&
     candidate.branch === branch && candidate.repository === run.repository.id &&
     candidate.claim?.id === run.executionId && equal(candidate.claim.ticket?.integrationRepair, repair) &&
     candidate.tasks?.length === 1 && candidate.tasks[0].address === node.address &&

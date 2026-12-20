@@ -40,7 +40,7 @@ export async function recordPendingDelivery({run, objects, sha, branch, runId, p
     for (const [key, value] of Object.entries(policy.redData || {})) if (d[key] === value) out[key] = null;
     return out;
   };
-  const commandsFor = nodes => nodes.map(node => saveNode(node, {...overtimeTerminalFields(run, node), ...changes, ...(run.repairDelivery ? clearRepairMarkers(run.config, node) : staleRed(node))},
+  const commandsFor = nodes => nodes.map(node => saveNode(node, {...overtimeTerminalFields(run, node), ...changes, ...(run.repairDelivery ? clearRepairMarkers(run.config, node, run.repairDelivery) : staleRed(node))},
     `Checked branch ${branch} at ${sha} waits for target ${run.repository.targetBranch}. Run: ${runId}`));
   const commands = [...commandsFor(objects), ...resets];
   if (run.pendingDeliveryRequest) {
@@ -60,7 +60,7 @@ export async function recordPendingDelivery({run, objects, sha, branch, runId, p
     require(current.address === node.address && current.historical === false && current.document.present === true &&
       !data.assignee && data.commit === sha && data.repository === run.repository.id &&
       isDeepStrictEqual(data.delivery, delivery) && (!run.repairDelivery ||
-        Object.entries(clearRepairMarkers(run.config, node)).every(([key, value]) => value === null ? !Object.hasOwn(data, key) : isDeepStrictEqual(data[key], value))) && Object.entries(run.config.pendingDeliveryData)
+        Object.entries(clearRepairMarkers(run.config, node, run.repairDelivery)).every(([key, value]) => value === null ? !Object.hasOwn(data, key) : isDeepStrictEqual(data[key], value))) && Object.entries(run.config.pendingDeliveryData)
         .every(([key, value]) => value === null ? !Object.hasOwn(data, key) : isDeepStrictEqual(data[key], value)),
     'Joppa did not confirm the pending branch handoff for every Task');
     tasks.push({address: node.address, status: 'pending', revision: current.current_revision});
