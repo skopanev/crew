@@ -209,7 +209,7 @@ async function validate(config, object, read, expected, imported, workflow) {
   'the acceptance parent is not in its configured implementation stage or is held');
   if (repair.group?.reviewed) {
     const {requireReviewedImport} = await import('./review-return.mjs');
-    await requireReviewedImport(config, object, repair.group, imported, parent, workflow);
+    await requireReviewedImport(config, object, repair.group, imported, parent, workflow, read);
   }
 }
 

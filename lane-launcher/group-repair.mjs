@@ -1,4 +1,3 @@
-// A compatibility return authorizes one member of a rejected group. It is not a branch failure.
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
@@ -6,6 +5,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {repositoryGit} from './publication-guard.mjs';
 import {contractDigest} from './joppa-common.mjs';
 import {nodeAssignee} from './joppa-nodes.mjs';
+import {refreshReleases} from './refresh-release.mjs';
 import {replacementRoute} from './return-replacement.mjs';
 
 export const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -73,7 +73,7 @@ export function recordGroupRelease(run, claim, node, reply) {
 function confirmedRevision(config, node, folder, plan, marker) {
   const first = plan.revision + 1, open = node.current_revision - (nodeAssignee(node) ? 1 : 0);
   if (!Number.isSafeInteger(node.current_revision) || !Number.isSafeInteger(first)) return false;
-  if (plan.reviewed) return open === first;
+  if (plan.reviewed) return refreshReleases(config, node, folder, plan, marker);
   if (open === first && !plan.last) return true;
   const data = node.document.data, contract = contractDigest(node);
   let count = data.infra_failures;

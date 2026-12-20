@@ -45,8 +45,8 @@ export function requireReplacement(config, node, group, imported) {
   return requireImport(config, node, group, imported, input, revision, base, correction);
 }
 
-export function requireReviewedImport(config, node, group, imported, parent, workflow) {
-  if (group.reviewed.tester?.kind === 'target_refresh') return confirmRefresh(config, node, parent, group, imported, checkedRun, workflow);
+export function requireReviewedImport(config, node, group, imported, parent, workflow, readNode) {
+  if (group.reviewed.tester?.kind === 'target_refresh') return confirmRefresh(config, node, parent, group, imported, checkedRun, workflow, readNode);
   const input = files(config, node.address), revision = node.current_revision + (nodeAssignee(node) ? 0 : 1);
   if (group.previous) checkReplacedImport(config, node, group, parent);
   if (group.reviewed.tester?.kind === 'review_loop') confirmLoop(config, node.address, group.reviewed.tester);
