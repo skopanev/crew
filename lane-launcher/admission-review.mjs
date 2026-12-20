@@ -8,7 +8,7 @@ import {laneAssignee} from './claim-files.mjs';
 import {hash, need} from './group-repair.mjs';
 import {read} from './initial-evidence.mjs';
 import {exists} from './host-pressure.mjs';
-import {rejectedImport} from './admission-size.mjs';
+import {rejectedIdentity, rejectedImport} from './admission-size.mjs';
 import {repairEvidence, failedRepairChanges} from './repair-delivery.mjs';
 
 export function previousReviewNode(config, node) {
@@ -60,18 +60,17 @@ function pausedRelease(config, node, ac, run) {
   const excluded = config.joppa.filter.data_none?.['delivery.branch'];
   const verified = repairEvidence(config, original);
   const planBytes = read(path.join(verified.evidence, 'plan.json')), plan = JSON.parse(planBytes);
+  const repo = config.repositories.find(item => item.id === node.document.data.repository);
+  rejectedIdentity(config, repo, node, plan, verified, original, run, claim.runId);
   const command = request.operations[0].command;
   need(hash(planBytes) === group.digest && plan.revision + 2 === held.revision &&
     equal(plan.guards, [[node.address, plan.revision], [ac.address, parent.revision]]) &&
-    config.laneRuntime === 'host' && run.config.id === config.id && run.config.stateDir === config.stateDir &&
-    claim.workspace === config.workspace && claim.assignee === laneAssignee(claim.runId) &&
+    config.laneRuntime === 'host' && claim.assignee === laneAssignee(claim.runId) &&
     delivery.head === data.commit && delivery.branch === repair.branch && repair.head === delivery.head &&
-    Array.isArray(excluded) && excluded.includes(delivery.branch) && config.workspace === run.workspace &&
-    run.config.joppa.url === config.joppa.url && node.historical === false && node.document.present &&
-    node.address === held.address && run.task === node.address && claim.claimed && claim.tasks.length === 1 &&
-    node.current_revision === held.revision + 1 && equal(delivery.admission_return, {digest: group.digest, receipt: group.receipt}) &&
-    equal(verified, repair) && contractDigest(original) === held.digest &&
-    equal(claim.ticket.integrationRepair, repair) && group.admission.used === 0 && group.admission.limit === 2 &&
+    Array.isArray(excluded) && excluded.includes(delivery.branch) && node.historical === false && node.document.present &&
+    node.address === held.address && node.current_revision === held.revision + 1 &&
+    equal(delivery.admission_return, {digest: group.digest, receipt: group.receipt}) &&
+    group.admission.used === 0 && group.admission.limit === 2 &&
     !exists(path.join(repair.evidence, 'infra-' + node.current_revision + '.json')) &&
     ac.kind === 'ac' && ac.historical === false && ac.document.present && !nodeAssignee(ac) &&
     parent.address === node.document.parent && ac.address === parent.address && ac.current_revision === parent.revision &&
