@@ -1,10 +1,10 @@
-// A target change before the first claim makes an approved reviewed return stale. A new review can replace it once.
-// The old plan, receipt and log stay in place. The Task must show only the old return write: no claim, no release
-// of a claim and no imported kit. The parent may show one stop release, or one release and one new stop.
+// Preserve each old plan and receipt. A fresh review on the same target requires a new parent stop.
+// Only a clean refresh can follow a confirmed setup failure before import.
 import fs from 'node:fs';
 import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
-import {groupFolder, hash, need, plain} from './group-repair.mjs';
+import {confirmRefreshHistory} from './refresh-release.mjs';
+import {groupEvidence, groupFolder, hash, need, plain} from './group-repair.mjs';
 import {contractDigest} from './joppa-common.mjs';
 import {nodeAssignee} from './joppa-nodes.mjs';
 import {repairContract} from './repair-delivery.mjs';
@@ -43,6 +43,32 @@ function noImport(config, task) {
     'A claim already reserved or imported a manual correction');
 }
 
+// The replacement must repeat the same clean merge. A new review cannot change the prerequisite.
+function sameTarget(previous, pins) {
+  const {plan, pins: old} = previous;
+  const {previous_return, task_revision, ac_revision, authorization, ...rest} = pins;
+  need(!plan.previous && !Object.hasOwn(old, 'previous_return') && !plan.proof.bodyReview &&
+    plan.reviewed.tester?.kind === 'target_refresh' && pins.kind === 'target_refresh' &&
+    plan.reviewed.merged === pins.expected_tree && old.task_revision === plan.revision &&
+    old.ac_revision === plan.guards[1][1] && ac_revision === old.ac_revision + 2 &&
+    [1, 3, 5].includes(task_revision - old.task_revision) && digest(previous_return) &&
+    authorization && !equal(authorization, old.authorization) &&
+    equal(old, {...rest, task_revision: old.task_revision, ac_revision: old.ac_revision, authorization: old.authorization}),
+  'Expected the same clean refresh, a new stop and a fresh approval');
+}
+
+export async function verifyPreviousRefresh(config, node, pins, at) {
+  const marker = node.document.data.delivery.group_return;
+  need(marker?.digest === pins.previous_return && !nodeAssignee(node) && node.document.revision === pins.task_revision,
+    'Different historical refresh marker');
+  const previous = previousPlan(config, marker);
+  if (previous.plan.base !== pins.target_head) return;
+  sameTarget(previous, pins);
+  const old = {...node, current_revision: pins.task_revision, historical: false};
+  const {group} = groupEvidence(config, old, repairContract(old, config.repairDelivery));
+  await confirmRefreshHistory(config, old, groupFolder(config, marker.receipt, false), group, previous.plan.revision + 1, at);
+}
+
 // at(address, revision) reads one exact historical revision. Returns the Task and parent rows of the old review.
 export async function replacedReturn(config, at, node, parent, pins) {
   const policy = config.repairDelivery, hold = policy.exhaustedTag;
@@ -51,20 +77,24 @@ export async function replacedReturn(config, at, node, parent, pins) {
     'Pin the current reviewed return');
   const previous = previousPlan(config, marker), prior = previous.plan;
   const [[task, revision], [ac, stop]] = prior.guards;
+  const sameBase = prior.base === pins.target_head;
   need(prior.task === node.address && task === node.address && revision === prior.revision && ac === parent.address &&
     prior.workspace === config.workspace && prior.server === config.joppa?.url && prior.target === pins.target &&
-    prior.base !== pins.target_head &&
     node.document.parent === ac && Number.isSafeInteger(revision) && Number.isSafeInteger(stop) &&
-    node.current_revision === revision + 1 && pins.task_revision === node.current_revision && !nodeAssignee(node) &&
+    (sameBase || node.current_revision === revision + 1) && pins.task_revision === node.current_revision && !nodeAssignee(node) &&
     equal(prior.delivery, delivery) && equal(prior.pins, [{address: task, head: delivery.head, branch: delivery.branch}]) &&
     prior.attempt?.count === policy.maxAttempts && equal(node.document.data[policy.attemptField], prior.attempt) &&
     repairContract(node, policy) === prior.repairContract,
   'The previous return was claimed, released or changed');
   noImport(config, task);
+  if (sameBase) await verifyPreviousRefresh(config, node, pins, at);
   const before = await at(task, revision), stopped = await at(ac, stop);
+  const expected = {...before.document.data, delivery: {...delivery, group_return: marker}};
+  if (sameBase && node.current_revision > revision + 1)
+    expected.infra_failures = (expected.infra_failures ?? 0) + (node.current_revision - revision - 1) / 2;
   need(!nodeAssignee(before) && before.document.parent === ac && repairContract(before, policy) === prior.repairContract &&
     equal(before.relations, node.relations) && equal(before.document.data.delivery, delivery) &&
-    equal(node.document.data, {...before.document.data, delivery: {...delivery, group_return: marker}}),
+    equal(node.document.data, expected),
   'The Task changed beyond the previous return');
   const parentTags = tags(stopped).filter(tag => tag !== hold);
   need(!nodeAssignee(stopped) && contractDigest(stopped) === prior.parentDigest &&
@@ -96,9 +126,19 @@ export async function replacedReturn(config, at, node, parent, pins) {
     node: before, parent: stopped, guard, priorityEdit};
 }
 
-// Claim and import bind the new return to the unchanged old evidence on a moved target.
+// Claim and import check the old evidence and the new receipt again.
 export function checkPrevious(config, plan) {
-  const prior = previousPlan(config, {...plan.previous, reviewed: true}).plan;
+  const previous = previousPlan(config, {...plan.previous, reviewed: true}), prior = previous.plan;
+  const sameBase = prior.base === plan.base;
+  if (sameBase) {
+    const folder = groupFolder(config, plan.proof.receiptHash, false);
+    const raw = plain(path.join(folder, 'receipt.json')), pins = JSON.parse(raw);
+    need(hash(raw) === plan.proof.receiptHash && pins.previous_return === plan.previous.digest &&
+      pins.task_revision === plan.revision && pins.ac_revision === plan.guards[1][1] && pins.target_head === plan.base &&
+      plan.reviewed?.tester?.kind === 'target_refresh' && plan.reviewed.merged === prior.reviewed.merged &&
+      plan.reviewed.tester.proofHash !== prior.reviewed.tester?.proofHash, 'Different refreshed approval');
+    sameTarget(previous, pins);
+  }
   const [ac, stop] = prior.guards[1], kind = plan.reviewed?.tester?.kind;
   const edit = plan.proof.priorityEdit;
   if (edit) need(kind === 'refresh_conflict' && prior.reviewed.tester?.kind === 'target_refresh' &&
@@ -107,9 +147,9 @@ export function checkPrevious(config, plan) {
     edit.previousDigest !== edit.currentDigest && plan.guards[1][1] === stop + 3, 'Different priority edit');
   else need(prior.parentDigest === plan.parentDigest && [stop, stop + 2].includes(plan.guards[1][1]),
     'Different parent guard');
-  need(plan.reviewed && prior.task === plan.task && prior.revision + 1 === plan.revision &&
+  need(plan.reviewed && prior.task === plan.task && (sameBase || prior.revision + 1 === plan.revision) &&
     prior.workspace === plan.workspace && prior.server === plan.server && prior.target === plan.target &&
-    prior.base !== plan.base && sameTester(prior.reviewed.tester, plan.reviewed.tester) &&
+    sameTester(prior.reviewed.tester, plan.reviewed.tester) &&
     equal(prior.delivery, plan.delivery) && equal(prior.pins, plan.pins) && equal(prior.attempt, plan.attempt) &&
     prior.repairContract === plan.repairContract &&
     plan.guards[1][0] === ac &&

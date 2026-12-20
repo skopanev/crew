@@ -5,6 +5,7 @@ import os from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 import {isDeepStrictEqual as equal} from 'node:util';
+import {verifyPreviousRefresh} from './return-replacement.mjs';
 import {confirmRefreshHistory} from './refresh-release.mjs';
 import {CONTRACT_FIELDS} from './joppa-detail.mjs';
 import {checkRefreshMerge} from '../lane/bin/delivery-repair-worktree.mjs';
@@ -203,11 +204,13 @@ export async function confirmRefresh(config, node, parent, group, imported, chec
   const marker = node.document.data.delivery.group_return, folder = groupFolder(config, marker.receipt, false);
   const raw = plain(path.join(folder, 'receipt.json')), pins = JSON.parse(raw), {tester, merged} = group.reviewed;
   refreshPins(pins);
-  const revision = await confirmRefreshHistory(config, node, folder, group, pins.task_revision + 1, async (address, number) => {
+  const at = async (address, number) => {
     const row = await readNode('joppa_objects', {address, revision: number, fields: CONTRACT_FIELDS});
     need(row.address === address && row.document.present && row.document.revision === number, 'Missing refresh history');
     return row;
-  });
+  };
+  if (pins.previous_return) await verifyPreviousRefresh(config, await at(node.address, pins.task_revision), pins, at);
+  const revision = await confirmRefreshHistory(config, node, folder, group, pins.task_revision + 1, at);
   need(hash(raw) === marker.receipt && pins.task === node.address && pins.ac_revision === group.reviewParent[1] &&
     pins.repository === taskRepositoryChoice(config, node.document.data, {required: true}).id &&
     pins.source_head === group.pins[0].head && pins.branch === group.pins[0].branch && pins.target === group.target &&

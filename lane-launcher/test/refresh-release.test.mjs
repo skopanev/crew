@@ -70,3 +70,66 @@ test('only an unimported clean refresh can resume at the next claim revision', a
   write(path.join(root, 'infra-7.json'), {...receipt, digest: 'd'.repeat(64)});
   assert.equal(eligible(released), false);
 });
+
+test('a fresh stop needs new approval for the same merge and keeps all previous pins', async t => {
+  const {checkPrevious, replacedReturn} = await import('../return-replacement.mjs');
+  const {hash, testerSource, groupFolder} = await import('../group-repair.mjs');
+  const {repairContract} = await import('../repair-delivery.mjs');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'approval-')));
+  t.after(() => fs.rmSync(root, {force: true, recursive: true}));
+  const policy = {attemptField: 'attempt', maxAttempts: 2, exhaustedTag: 'stop', redTag: 'red', redData: {},
+    evidenceFolders: [root], runsFolder: path.join(root, 'runs')};
+  const config = {workspace: 'sample', joppa: {url: 'sample'}, sourceRoot: root, repairDelivery: policy,
+    laneRuntime: 'host', deferredOutcome: {module: 'adapter', artifact: 'tester-offer.json'}};
+  const run = 'tester-example', dir = path.join(root, run, 'artifacts');
+  fs.mkdirSync(dir, {recursive: true});
+  fs.mkdirSync(policy.runsFolder + '-history');
+  const task = 'task:sample', ac = 'ac:sample', target = 'main', head = 'a'.repeat(40), base = 'b'.repeat(40);
+  const merged = 'c'.repeat(40), key = 'd'.repeat(64), branch = 'ticket-' + run;
+  const delivery = {run, head, branch, target, source: 'tester', state: 'repair', command: 'test', exit_code: 1,
+    log: path.join(dir, 'gate.log'), receipt: path.join(dir, 'receipt.json')};
+  const attempt = {count: 2, head, branch};
+  const data = {stage: 'ready', tags: ['red'], attempt, delivery, tester: {key, state: 'failed', lease: {token: 'example'}}};
+  const row = (address, revision, data) => ({address, current_revision: revision, kind: address.split(':')[0],
+    document: {revision, present: true, parent: address === task ? ac : 'group:sample', data}});
+  const before = row(task, 4, data), held = row(ac, 7, {tags: ['stop']}), released = row(ac, 8, {tags: []});
+  const stopped = row(ac, 9, {tags: ['stop']});
+  const at = (address, revision) => [before, held, released].find(item =>
+    item.address === address && item.current_revision === revision);
+  fs.writeFileSync(delivery.log, 'failed');
+  fs.writeFileSync(delivery.receipt, JSON.stringify({base: head, tree: head,
+    checks: [{command: 'test', exit_code: 1, sha256: hash('failed')}]}));
+  for (const file of ['input.json', 'lander.json', 'source.bundle'])
+    fs.writeFileSync(path.join(dir, file), JSON.stringify({source: 'tester'}));
+  const source = testerSource(config, delivery, dir);
+  const tester = {kind: 'target_refresh', key, proofHash: 'e'.repeat(64), reason: 'failed', parentTags: [], ...source};
+  const pins = {kind: tester.kind, task, task_revision: 4, ac_revision: 7, branch, target, target_head: base, source_head: head,
+    tester_key: key, source_sha256: source.sourceHash, expected_tree: merged, authorization: {review: 'first'}};
+  const old = {task, run, revision: 4, guards: [[task, 4], [ac, 7]], stage: data.stage, base, target, delivery, attempt,
+    workspace: config.workspace, server: config.joppa.url, pins: [{address: task, head, branch}],
+    parentDigest: contractDigest(held), repairContract: repairContract(before, policy), reviewed: {base, merged, tester},
+    proof: {receiptHash: hash(JSON.stringify(pins)), logHash: hash('log')}};
+  const folder = groupFolder(config, old.proof.receiptHash, false);
+  fs.mkdirSync(folder, {recursive: true});
+  fs.writeFileSync(path.join(folder, 'receipt.json'), JSON.stringify(pins));
+  fs.writeFileSync(path.join(folder, 'plan.json'), JSON.stringify(old));
+  fs.writeFileSync(path.join(folder, 'gate.log'), 'log');
+  const marker = {digest: hash(JSON.stringify(old)), receipt: old.proof.receiptHash, reviewed: true};
+  const node = row(task, 5, {...data, delivery: {...delivery, group_return: marker}});
+  const next = {...pins, previous_return: marker.digest, task_revision: 5, ac_revision: 9, authorization: {review: 'second'}};
+  const check = changes => replacedReturn(config, at, node, stopped, {...next, ...changes});
+  const {previous, guard} = await check({});
+  assert.equal(guard, 9);
+  for (const change of [{authorization: pins.authorization}, {expected_tree: head}, {ac_revision: 8},
+    {kind: 'refresh_conflict'}, {previous_return: key}, {source_head: base}, {task_revision: 6}])
+    await assert.rejects(check(change));
+  const plan = {...old, revision: 5, guards: [[task, 5], [ac, 9]], previous,
+    proof: {receiptHash: hash(JSON.stringify(next))}, reviewed: {...old.reviewed, tester: {...tester, proofHash: key}}};
+  const fresh = groupFolder(config, plan.proof.receiptHash, false);
+  fs.mkdirSync(fresh);
+  fs.writeFileSync(path.join(fresh, 'receipt.json'), JSON.stringify(next));
+  checkPrevious(config, plan);
+  assert.throws(() => checkPrevious(config, {...plan, reviewed: old.reviewed}));
+  stopped.document.data.tags.push('another');
+  await assert.rejects(check({}));
+});
