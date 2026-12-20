@@ -10,7 +10,7 @@ import {repairAttempts, repairEvidence, terminalTester} from './repair-delivery.
 import {taskRepositoryChoice} from './task-contract.mjs';
 import {applyReturn, prepareReturn, returnSettings} from './group-return.mjs';
 import {hash, need, plain} from './group-repair.mjs';
-import {admissionScope, confirmAdmission, refusal} from './admission-repair.mjs';
+import {admissionScope, confirmAdmission, originalDecision, refusal} from './admission-repair.mjs';
 import {repositoryGit} from './publication-guard.mjs';
 
 async function correction(config, repo, head, base, fix, bundle) {
@@ -27,24 +27,25 @@ async function correction(config, repo, head, base, fix, bundle) {
   return {fix, tree, bundleHash};
 }
 
-async function priorDecision(settings, file, node, repo, read, code, base, fix, digest) {
+async function priorDecision(settings, file, node, repo, read, code, base, fix, digest, transition) {
   const {config, landerHash} = settings;
   const data = node.document.data, marker = data.delivery.admission_return;
   const excluded = config.joppa.filter.data_none?.['delivery.branch'];
   need(/^[a-f0-9]{64}$/.test(digest) && marker?.digest === digest &&
     Array.isArray(excluded) && excluded.includes(data.delivery.branch), 'Confirm the previous digest and exclude the delivery branch');
   const {group} = repairEvidence(config, node);
-  const {plan, original, landerHash: replayed} = await confirmAdmission(config, node, group, read);
-  need(replayed === landerHash && plan.admission.config === path.resolve(file) && plan.admission.code === code &&
+  const {plan, original, landerHash: replayed, previous} = transition ?
+    await originalDecision(config, node, group, read, file, settings) : await confirmAdmission(config, node, group, read);
+  need((transition || replayed === landerHash) && plan.admission.config === path.resolve(file) && plan.admission.code === code &&
     plan.admission.used === repairAttempts(config, node) && plan.admission.fix !== fix && plan.base !== base &&
     data.stage === settings.failed.stage && (data.hold ?? null) === (settings.failed.hold ?? null) &&
     Object.entries(plan.changes).every(([key, value]) => equal(data[key], value)),
   'Expected the same admission return, an advanced target and a new correction');
   await repositoryGit(config, repo, ['--no-replace-objects', 'merge-base', '--is-ancestor', plan.base, base]);
-  return {original, moduleHash: plan.admission.moduleHash, previousLanderHash: plan.landerHash};
+  return {original, moduleHash: plan.admission.moduleHash, previousLanderHash: plan.landerHash, ...(transition ? {previous} : {})};
 }
 
-export async function returnAdmission(file, task, revision, head, base, code, fix, bundle, expected, priorDigest) {
+export async function returnAdmission(file, task, revision, head, base, code, fix, bundle, expected, priorDigest, transition = false) {
   need(/^task:[A-Za-z0-9_-]+$/.test(task) && Number.isSafeInteger(revision) && revision > 0 &&
     [head, base, fix].every(value => /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(value)), 'Use a Task, revision and complete Git IDs');
   const settings = returnSettings(file);
@@ -64,14 +65,15 @@ export async function returnAdmission(file, task, revision, head, base, code, fi
   need(repo?.targetBranch === delivery.target && lander.repositories.some(item => item.id === repo.id &&
     item.path === repo.path && item.targetBranch === delivery.target), 'The delivery repository or target changed');
   const refresh = priorDigest !== undefined;
-  const source = () => refresh ? priorDecision(settings, file, node, repo, read, code, base, fix, priorDigest) : {original: node};
+  need(!transition || refresh, 'A transition replaces an existing admission return');
+  const source = () => refresh ? priorDecision(settings, file, node, repo, read, code, base, fix, priorDigest, transition) : {original: node};
   const prior = await source(), {original} = prior;
   const verify = () => correction(config, repo, head, base, fix, path.resolve(bundle));
   const candidate = await verify();
-  const decision = await refusal(lander, original, read, code, fix);
+  const decision = await refusal(lander, original, read, code, fix, prior.previous);
   need(hash(plain(path.resolve(file))) === settings.landerHash && hash(plain(lander.repair_budget)) === settings.configHash,
     'The admission or dispatcher configuration changed');
-  need(!refresh || decision.moduleHash === prior.moduleHash, 'The previous admission module changed');
+  need(!refresh || decision.moduleHash === (transition ? prior.previous.moduleHash : prior.moduleHash), 'The previous admission module changed');
   const log = JSON.stringify(decision);
   const admission = {config: path.resolve(file), code, moduleHash: decision.moduleHash, ...candidate,
     priority: data.priority, used: repairAttempts(config, node), limit: policy.maxAttempts};
@@ -79,15 +81,17 @@ export async function returnAdmission(file, task, revision, head, base, code, fi
   if (refresh) {
     admission.previous = delivery.admission_return;
     admission.previousLanderHash = prior.previousLanderHash;
+    if (transition) admission.transition = {moduleHash: prior.moduleHash, settings: 'unreproduced'};
   }
-  const receipt = JSON.stringify({original, decision, base, candidate, ...(refresh ? {previousNode: node} : {})});
+  const receipt = JSON.stringify({original, decision, base, candidate, ...(refresh ? {previousNode: node} : {}),
+    ...(transition ? {previousDecision: prior.previous} : {})});
   const proof = {receiptHash: hash(receipt), logHash: hash(log)};
   const pins = [{address: task, branch: delivery.branch, head}];
   const info = await prepareReturn(settings, {members: [node], task, run: 'admission-' + proof.receiptHash,
     repo, proof, receipt, log, pins, base, target: delivery.target, admission});
   info.recheck = async () => {
     need(hash(plain(admission.config)) === settings.landerHash && hash(plain(lander.repair_budget)) === settings.configHash &&
-      equal(prior, await source()) && equal(candidate, await verify()) && equal(decision, await refusal(lander, original, read, code, fix)),
+      equal(prior, await source()) && equal(candidate, await verify()) && equal(decision, await refusal(lander, original, read, code, fix, decision)),
     'The admission decision, configuration or correction changed');
   };
   return applyReturn(info, expected);
@@ -96,13 +100,13 @@ export async function returnAdmission(file, task, revision, head, base, code, fi
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const [file, task, revision, head, base, code, fix, bundle, ...args] = process.argv.slice(2);
-    const refresh = args[0] === '--refresh';
+    const refresh = ['--refresh', '--transition'].includes(args[0]);
     const [mode, digest, ...extra] = args.slice(refresh ? 2 : 0);
     need(bundle && (!refresh || /^[a-f0-9]{64}$/.test(args[1])) && !extra.length &&
       (mode === '--dry-run' && digest === undefined || mode === '--apply' && /^[a-f0-9]{64}$/.test(digest ?? '')),
-      'Use repair:admission LANDER.json TASK REVISION HEAD BASE REASON FIX BUNDLE [--refresh PRIOR_DIGEST] (--dry-run | --apply DIGEST)');
+      'Use repair:admission LANDER.json TASK REVISION HEAD BASE REASON FIX BUNDLE [--refresh | --transition PRIOR_DIGEST] (--dry-run | --apply DIGEST)');
     console.log(JSON.stringify(await returnAdmission(file, task, Number(revision), head, base, code, fix, bundle, digest,
-      refresh ? args[1] : undefined), null, 2));
+      refresh ? args[1] : undefined, args[0] === '--transition'), null, 2));
   } catch (error) { console.error(error.message); process.exitCode = 2; }
   finally { closeJoppaClients(); }
 }

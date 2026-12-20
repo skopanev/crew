@@ -88,3 +88,26 @@ A red tag alone cannot authorize a refresh.
 Follow the review and pin steps above. Keep `--refresh PRIOR_DIGEST` when you replace `--dry-run` with `--apply DIGEST`.
 The new receipt links to the old evidence. Keep all earlier receipts, decisions, plans and infrastructure release records.
 Only the delivery reference changes on the Task. Check the new claim revision and contract before you release the branch.
+
+## Re-issue an older return after a module change
+
+Use this path only for an original plan without `admission.previous` and without `admission.scopeHash`.
+Use it when the original Lander file or module bytes are no longer available. A normal refresh stays strict.
+
+```sh
+bun run repair:admission LANDER.json TASK REVISION HEAD BASE REASON FIX BUNDLE --transition PRIOR_DIGEST --dry-run
+```
+
+Crew verifies the stored plan, receipt and decision by their digests, and the confirmed Task revision.
+The decision and correction in each transition receipt must match the decision file and plan.
+Crew checks the Lander path, file digest, module file and input before the module runs.
+The current module must repeat the original decision with the original correction. Only the module digest may differ.
+Then Crew checks the new correction and bundle against the current head and target, as in a refresh.
+The new plan keeps `admission.previous`, `previousLanderHash` and the new `scopeHash`.
+It records `admission.transition` with the original module digest and `settings: "unreproduced"`.
+The receipt keeps the previous Task and the repeated original decision.
+
+Every later check follows this link. The current plan must match the current settings and module.
+The original plan must match its digests, module digest and repeated decision.
+Crew repeats the original control on the original Task with the current module. The result must equal the stored decision.
+A later refresh keeps the transition plan as its previous plan. A second transition is refused.
