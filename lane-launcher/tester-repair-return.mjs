@@ -35,46 +35,122 @@ function readJobs(root, last) {
   }
 }
 
-function attempts(job, workspace, address, chain, revision) {
+function directStop(job, attempt, start, end, stop, proof) {
+  const {key, dir, digest} = job, {token, machine, route, host_app} = start.lease;
+  const folder = path.join(dir, token), details = {attempt, machine};
+  need(!stop.assumed_not_created?.length && !proof.before_docker, 'unconfirmed executor');
+  if (attempt !== 2) {
+    const build = stop.builds[0], exit = json(path.join(folder, 'connector-exit.json'));
+    need(route === 'cloud' && proof.recovered === true && proof.cloud_native && proof.before_docker === false &&
+      proof.result_sha256 === undefined && stop.builds.length === 1 && build.tag === 'tester-' + token &&
+      build.id && build.status === 'FAILURE' && build.host === host_app && (attempt === 1 ? host_app : host_app === undefined) &&
+      equal(json(path.join(folder, build.tag + '.ids.json')), [build.id]) && exit.code === 1 && exit.signal === null,
+    'unconfirmed recovered connector');
+    return {...details, kind: 'hold', build_id: build.id};
+  }
+  const raw = bytes(path.join(dir, 'agent-result-' + token + '.json')), result = JSON.parse(raw);
+  need(route === 'remote' && !host_app && proof.broker && proof.attempt === attempt && result.key === key &&
+    result.token === token && result.machine === machine && result.manifest_sha256 === digest &&
+    result.status === 'infra' && result.route === 'local' && result.attempt === attempt && sha(raw) === end.result_sha256 &&
+    result.receipt.startsWith(folder + path.sep) && path.basename(result.receipt) === 'receipt.json', 'different remote result');
+  const body = bytes(result.receipt), gate = JSON.parse(body), check = gate.checks[0];
+  const log = path.join(path.dirname(result.receipt), '1.log');
+  need(sha(body) === result.receipt_sha256 && gate.tree === job.manifest.tree && gate.checks.length === 1 &&
+    check.command === job.manifest.commands[0] && check.log === log && sha(bytes(log)) === check.sha256,
+  'different remote gate');
+  return {...details, kind: 'result', receipt_sha256: sha(body), log_sha256: check.sha256};
+}
+
+function parentStop(job, retry, workspace, address, direct, token) {
+  const {parent, tags, tag} = direct, ac = saved(retry, workspace, parent.address, 2);
+  need(retry.arguments.operations.length === 4 && ac.revision === parent.revision && !tags.includes(tag) &&
+    equal(ac.data, {tags: [...tags, tag]}) && [address, parent.address].every((target, i) => {
+      const index = i * 2 + 1, note = retry.arguments.operations[index].command;
+      return note.op === 'note' && note.target === target && note.id.startsWith((i ? 'ac-stop-infra-' : 'infra-') + token + '-') &&
+        note.text.includes(path.join(job.dir, 'stop-proof-' + token + '.json')) &&
+        equal(retry.result.results[index].command, {op: 'note', id: note.id, target});
+    }), 'different direct parent stop');
+}
+
+function attempts(job, workspace, address, chain, revision, direct) {
   const {key, digest, dir, files} = job;
-  const receipt = name => saved(json(path.join(dir, name)), workspace, address);
+  const pending = new Set(files.filter(f => /^(claim|heartbeat|retry|hold|result|agent-result|stop-proof)-/.test(f)));
+  const receipt = (name, row = json(path.join(dir, name))) => {
+    const cmd = saved(row, workspace, address);
+    if (direct) {
+      const fields = /^(claim|retry)-/.test(name) ? ['assignee', 'tester'] : ['tester'];
+      need(pending.delete(name) && equal(Object.keys(cmd.data).sort(), fields) &&
+        row.arguments.operations.length === (name === 'retry-' + direct.token + '.json' ? 4 : 1), 'different stop receipt');
+      direct.requests.push(row.arguments.request_id);
+    }
+    return cmd;
+  };
   const claims = files.filter(n => n.startsWith('claim-')).map(name => ({
-    token: name.slice(6, -5), cmd: receipt(name)})).sort((a, b) => a.cmd.revision - b.cmd.revision);
+    token: name.slice(6, -5), name, row: json(path.join(dir, name))})).sort((a, b) =>
+    a.row.arguments.operations[0].command.revision - b.row.arguments.operations[0].command.revision);
   need(claims.length && files.filter(n => n.startsWith('retry-')).length === claims.length, 'incomplete Tester retries');
-  let state;
-  for (const {token, cmd} of claims) {
+  let state = job.entry.arguments.operations[0].command.data.tester;
+  for (const {token, name, row} of claims) {
+    const cmd = receipt(name, row);
     const attempt = chain.length + 1;
     need(tokenId(token) && !chain.some(c => c.token === token) && cmd.revision === revision, 'different Tester lease');
-    const result = receipt('result-' + token + '.json'), retry = receipt('retry-' + token + '.json');
+    const hold = direct && attempt !== 2, kind = hold ? 'hold-' : 'result-';
+    const start = cmd.data.tester;
+    let running = start;
+    if (direct) {
+      const {retry_machine, ...queued} = state;
+      need(state.state === 'queued' && start.lease.sequence === 0 &&
+        cmd.data.assignee === 'crew-tester:' + key.slice(0, 16) + ':' + token &&
+        equal(start, {...queued, state: 'running', attempt, lease: start.lease}), 'different direct claim');
+    }
     const beats = files.filter(n => n.startsWith('heartbeat-' + token + '-'));
-    need(result.revision === cmd.revision + 1 + beats.length, 'incomplete Tester heartbeats');
     for (let i = 1; i <= beats.length; i++) {
       const beat = receipt('heartbeat-' + token + '-' + i + '.json'), row = beat.data.tester;
       need(beat.revision === cmd.revision + i && row.key === key && row.attempt === attempt &&
         row.manifest_sha256 === digest && row.state === 'running' && row.lease.token === token &&
         row.lease.sequence === i && row.infra_failures === attempt - 1, 'different Tester heartbeat');
+      if (direct) need(equal(row, {...start, lease: {...start.lease, sequence: i, expires_at: row.lease.expires_at}}) &&
+        Date.parse(row.lease.expires_at) > Date.parse(running.lease.expires_at), 'different direct heartbeat');
+      running = row;
     }
+    const result = receipt(kind + token + '.json'), retryName = 'retry-' + token + '.json';
+    const batch = json(path.join(dir, retryName)), retry = receipt(retryName, batch);
+    need(result.revision === cmd.revision + 1 + beats.length, 'incomplete Tester heartbeats');
     const raw = bytes(path.join(dir, 'stop-proof-' + token + '.json')), stop = JSON.parse(raw);
     const executor = path.join(dir, token, 'executor-stop.json'), body = bytes(executor), proof = JSON.parse(body);
-    const start = cmd.data.tester, end = result.data.tester;
+    const end = result.data.tester;
     state = retry.data.tester;
     need(start.state === 'running' && end.state === 'infra_hold' && start.lease.token === token &&
       end.lease.token === token && start.infra_failures === attempt - 1 && end.infra_failures === attempt - 1 &&
       result.revision > cmd.revision && retry.revision === result.revision + 1 &&
       [start, end, state].every(t => t.key === key && t.attempt === attempt && t.manifest_sha256 === digest) &&
-      state.lease === null && state.infra_failures === attempt && key64(state.result_sha256) &&
+      state.lease === null && state.infra_failures === attempt && (hold || key64(state.result_sha256)) &&
       state.result_sha256 === end.result_sha256 && (state.state === 'queued' ||
         state.state === 'stuck' && state.reason === 'INFRA_RETRIES_EXHAUSTED' && state.stopped_token === token) &&
       stop.key === key && stop.token === token && stop.attempt === attempt && stop.termination_confirmed === true &&
       stop.external_builds_terminal === true && stop.evidence === executor &&
       proof.key === key && proof.token === token && proof.stopped === true, 'unconfirmed Tester stop');
-    chain.push({key, token, stop_sha256: sha(raw), executor_sha256: sha(body)});
+    const item = {key, token, stop_sha256: sha(raw), executor_sha256: sha(body)};
+    if (direct) {
+      const change = hold ? {reason: 'CONNECTOR_EXIT'} : {result_sha256: end.result_sha256};
+      const final = attempt === 3 ? {state: 'stuck', cause: 'CONNECTOR_EXIT', stopped_token: token, reason: 'INFRA_RETRIES_EXHAUSTED'} :
+        {state: 'queued', retry_machine: start.lease.machine, reason: null};
+      need(equal(end, {...running, state: 'infra_hold', ...change}) && retry.data.assignee === null &&
+        equal(state, {...end, ...final, lease: null, infra_failures: attempt}), 'different direct retry');
+      if (attempt === 3) parentStop(job, batch, workspace, address, direct, token);
+      pending.delete('stop-proof-' + token + '.json');
+      if (!hold) pending.delete('agent-result-' + token + '.json');
+      Object.assign(item, {revision: retry.revision + 1}, directStop(job, attempt, start, end, stop, proof));
+    }
+    chain.push(item);
     revision = retry.revision + 1;
   }
+  if (direct) need(!pending.size && direct.requests.every(Boolean) &&
+    new Set(direct.requests).size === direct.requests.length, 'extra or ambiguous direct evidence');
   return {state, revision};
 }
 
-function confirmedReturn(root, config, node, source, chain, original, revision) {
+function confirmedReturn(root, config, node, source, chain, original, revision, direct) {
   const {address, document: {data, parent}} = node, {tester, delivery} = data, policy = config.repairDelivery;
   const dir = path.join(root, 'returns', tester.key);
   const audit = json(path.join(dir, 'audit.json')), request = json(path.join(dir, 'request.json'));
@@ -88,8 +164,11 @@ function confirmedReturn(root, config, node, source, chain, original, revision) 
     equal(evidence.delivery, delivery) && equal(evidence.chain, chain.map(({key, token}) => ({key, token}))) &&
     evidence.after.length === chain.length && chain.every((row, i) =>
       Object.keys(row).every(k => evidence.after[i][k] === row[k])) &&
-    evidence.hold_mode === 'migrated-ac' && evidence.receipt_revision === revision - 1 &&
-    evidence.infra_failures === data.infra_failures && evidence.repair_attempt === data[policy.attemptField].count &&
+    (direct ? evidence.hold_mode === 'direct-ac' && evidence.receipt_revision === revision &&
+      audit.parent_revision === direct.parent.revision + 1 && equal(audit.parent_tags, direct.tags) &&
+      equal(evidence.after, chain) && evidence.history_sha256 === sha(JSON.stringify(canonical({requests: direct.requests, attempts: chain}))) :
+      evidence.hold_mode === 'migrated-ac' && evidence.receipt_revision === revision - 1) &&
+    evidence.infra_failures === (direct ? null : data.infra_failures) && evidence.repair_attempt === data[policy.attemptField].count &&
     evidence.max_attempts === policy.maxAttempts && task.revision === revision && ac.revision === audit.parent_revision &&
     equal(task.data, {assignee: null, stage: config.joppa.filter.data.stage}) &&
     equal(ac.data, {tags: audit.parent_tags}) && !audit.parent_tags.includes(policy.exhaustedTag) &&
@@ -106,11 +185,16 @@ export function testerRepairReturn(config, node, original, evidence, reason, rep
   const {workspace, repairDelivery: policy} = config, {address, document: {data, parent}} = node;
   const {tester, delivery} = data, old = original.document.data, failed = old.tester, token = failed.lease?.token;
   const budget = data[policy.attemptField], root = path.dirname(path.dirname(path.dirname(evidence)));
+  const unused = budget?.count === 0;
   need(config.laneRuntime === 'host' && tokenId(token) && key64(failed.key) && failed.key !== tester.key &&
     delivery.run === 'tester-' + token && delivery.receipt === path.join(evidence, 'receipt.json') &&
     delivery.operator === undefined && tester.reason === 'INFRA_RETRIES_EXHAUSTED' &&
     Number.isSafeInteger(tester.attempt) && tester.attempt === tester.infra_failures && tester.attempt > 0 &&
-    data.infra_failures === old.infra_failures && budget?.count === old[policy.attemptField]?.count + 1 &&
+    data.infra_failures === old.infra_failures && (unused ?
+      policy.maxAttempts === 2 && data.infra_failures === undefined && tester.attempt === 3 &&
+      equal(data.tags, [policy.redTag]) && equal(old.tags, data.tags) && equal(budget, old[policy.attemptField]) &&
+      equal(budget, {branch: delivery.branch, head: delivery.head, count: 0}) :
+      budget?.count === old[policy.attemptField]?.count + 1) &&
     budget.count < policy.maxAttempts && budget.head === delivery.head && budget.branch === delivery.branch,
   'different Tester repair or budget');
   const prior = path.join(root, 'jobs', failed.key);
@@ -127,22 +211,32 @@ export function testerRepairReturn(config, node, original, evidence, reason, rep
     snapshot.digest === contract && snapshot.revision > failure.revision && source.branch === delivery.branch &&
     equal(repair, {branch: delivery.branch, head: delivery.head, target: delivery.target, reason, run: delivery.run, evidence}),
   'different Tester repair claim');
+  const direct = unused && {parent: snapshot.parent, tags: claim.ticket.parentContext.data.tags ?? [],
+    token: tester.stopped_token, tag: policy.exhaustedTag, requests: [jobs[0].entry.arguments.request_id]};
+  if (direct) need(jobs.length === 1 && snapshot.revision === failure.revision + 2 &&
+    equal(failure.data[policy.attemptField], budget) && equal(failure.data.tags, data.tags) &&
+    first.commands.length === 1 && first.commands[0].endsWith(' task-check') &&
+    claim.ticket.parentContext.address === parent && claim.ticket.parentContext.revision === snapshot.parent.revision,
+  'different direct repair source');
   const chain = [];
   let revision = snapshot.revision, state;
   for (const job of jobs) {
     const m = job.manifest, entry = saved(job.entry, workspace, address), queued = entry.data.tester;
+    if (direct) need(job.entry.arguments.operations.length === 1 && entry.data.assignee === null &&
+      equal(Object.keys(entry.data).sort(), ['assignee', 'stage', 'tester']) && queued.lease === null, 'different direct admission');
     need(m.key === job.key && m.workspace === workspace && m.repository === repository && equal(m.claim, claim) &&
       equal(m.tasks, first.tasks) && Object.keys(source).every(k => m[k] === source[k]) &&
       entry.revision === revision && queued.key === job.key && queued.manifest_sha256 === job.digest &&
       queued.attempt === chain.length && queued.infra_failures === chain.length && queued.state === 'queued',
     'different Tester candidate or refresh');
-    ({revision, state} = attempts(job, workspace, address, chain, revision + 1));
+    ({revision, state} = attempts(job, workspace, address, chain, revision + 1, direct));
   }
   need(equal(state, tester), 'different final Tester stop');
   // The preview reads the held Task after the transfer. Dispatch needs the confirmed return as well.
+  if (!direct) revision++;
   const heldStage = jobs[0].entry.arguments.operations[0].command.data.stage;
   if (heldStage && data.stage === heldStage && heldStage !== config.joppa.filter.data.stage)
-    return !data.assignee && node.current_revision === revision + 1 &&
+    return !data.assignee && node.current_revision === revision &&
       !data.tags?.includes(config.infrastructureHoldTag || 'infra-hold');
-  return confirmedReturn(root, config, node, source, chain, failed, revision + 1);
+  return confirmedReturn(root, config, node, source, chain, failed, revision, direct);
 }
