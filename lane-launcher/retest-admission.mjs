@@ -42,15 +42,19 @@ export function verifyRetestReceipt(receipt, audit, workspace, address, key, fie
   return command;
 }
 
-// Read all four blob IDs from one tree. Never load code or resolve paths from a candidate.
-const replace = ['tester/cloud-platform.mjs', 'tester/shard-host-head.mjs'];
+// Use one installed tree for both the runner files and the import policy.
+const platform = 'tester/cloud-platform.mjs';
+const replace = [platform, 'tester/shard-host-head.mjs'];
 const dependencies = ['tester/backend-full-files.mjs', 'tester/host-consumer-shard.mjs'];
+const policy = 'tester/crew-imports.mjs';
 
-export function retestRefreshMembers(previousMembers, crewRoot) {
+function installedRefresh(previousMembers, crewRoot, withPolicy) {
   const members = new Map(previousMembers.map(row => [row.name, row]));
   check(members.size === previousMembers.length && replace.every(name => members.has(name)) &&
     path.isAbsolute(crewRoot), 'Missing or duplicate retest runner member');
-  const files = [...replace, ...dependencies].sort();
+  const files = [...replace, ...dependencies, ...(withPolicy ? [policy] : [])].sort();
+  const replaced = {}, added = {};
+  let reason;
   const tree = execFileSync('git', ['ls-tree', '-z', 'HEAD', '--', ...files], {
     cwd: crewRoot, encoding: 'utf8', timeout: 5000,
     env: {PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
@@ -61,12 +65,36 @@ export function retestRefreshMembers(previousMembers, crewRoot) {
     const oid = createHash('sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex');
     check(tree[index] === '100644 blob ' + oid + '\t' + name && !(fs.statSync(file).mode & 0o111),
       'Retest runner file differs from the installed commit');
+    if (name === policy) {
+      // Read the literal declaration without executing the coordinator module.
+      const matches = [...bytes.toString().matchAll(/^export const IMPORTS_REASON = '([^'\\\r\n]+)';$/gm)];
+      check(matches.length === 1, 'Expected one installed import reason');
+      reason = matches[0][1];
+      continue;
+    }
     const before = members.get(name), after = {name, mode: 0o644, sha256: hash(bytes)};
     if (before) check(before.mode === after.mode && (replace.includes(name) || equal(before, after)),
       'A frozen retest dependency changed');
+    if (!before) added[name] = after.sha256;
+    else if (name !== platform && before.sha256 !== after.sha256) {
+      replaced[name] = {before: before.sha256, after: after.sha256};
+    }
     members.set(name, after);
   }
-  return [...members.keys()].sort().map(name => members.get(name));
+  const imports = Object.keys(replaced).length || Object.keys(added).length ? {reason, replaced, added} : null;
+  return {members: [...members.keys()].sort().map(name => members.get(name)), imports};
+}
+
+export function retestRefreshMembers(previousMembers, crewRoot) {
+  return installedRefresh(previousMembers, crewRoot, false).members;
+}
+
+// The record describes the exact dependency changes. It cannot authorize another file.
+export function verifyRetestRefresh(previousMembers, nextMembers, crewRoot, imports) {
+  const expected = installedRefresh(previousMembers, crewRoot, imports !== null);
+  check(equal(expected.members, nextMembers), 'Different retest runner files or digests');
+  check(equal(expected.imports, imports), 'Different retest import record');
+  return true;
 }
 
 function fixed(candidate) {
@@ -115,9 +143,11 @@ export function retestAdmission({job, candidate}, node, workspace, config) {
         equal({...queued, key: next.key, manifest_sha256: next.sha}, next.queued),
       'Image update changed the retest host, candidate or queue');
       const {members} = candidate.tooling.crew;
-      if (next) check(equal(retestRefreshMembers(members, path.dirname(config.testerConfigFile)), next.members),
-        'Different retest runner files or digests');
-      next = {host, source, queued, key, sha, members};
+      if (next) verifyRetestRefresh(members, next.members, path.dirname(config.testerConfigFile), next.imports);
+      const recorded = !root && names.includes('refresh-imports.json');
+      const imports = recorded ? read(job, 'refresh-imports.json') : null;
+      check(!recorded || imports !== null, 'Empty retest import record');
+      next = {host, source, queued, key, sha, members, imports};
     }
     if (root) {
       check(!seen.has(audit.previous) && file === 'retest-from-' + audit.previous + '.json', 'Different retest origin');
