@@ -1,6 +1,5 @@
 // A checked branch waits for target integration. It does not complete its Tasks.
-import path from 'node:path';
-import {plain} from './group-repair.mjs';
+import {retestAdmission} from './retest-admission.mjs';
 import {requireSizePublication, requireTesterPass} from './size-handoff.mjs';
 import {isDeepStrictEqual} from 'node:util';
 import {api, batchRequest, contractDigest} from './joppa-common.mjs';
@@ -49,21 +48,13 @@ export function retestChanges(run, objects, sha, branch, retest) {
       delivery.target === repair.target && repair.target === run.repository.targetBranch &&
       (delivery.state === 'pending' || delivery.state === 'repair' && delivery.source === 'tester') : delivery == null),
   'Expected one unchanged Tester candidate with its exhausted repair budget');
-  const {job, candidate} = requireTesterPass(run, node, sha, branch);
-  const read = name => JSON.parse(plain(path.join(job, name)));
-  const audit = read('retest-audit.json');
-  require(audit.address === node.address && audit.commit === sha && audit.tree === candidate.tree &&
-    candidate.tasks[0].digest === frozen && audit.contract === frozen && audit.replacement === key &&
-    isDeepStrictEqual(audit.preserved_repair_attempt, attempt) &&
-    /^[a-f0-9]{64}$/.test(audit.previous) && audit.previous !== key, 'Different retest audit');
-  const receipt = read('retest-from-' + audit.previous + '.json');
-  const command = receipt.arguments.operations[0].command, saved = receipt.result.results[0].object;
-  require(receipt.status === 'confirmed' && command.op === 'save_object' && command.kind + ':' + command.id === node.address &&
-    isDeepStrictEqual(command.data[policy.attemptField], attempt) && command.data.stage === 'to_test' &&
-    command.data.tester?.key === key && command.data.tester.state === 'queued' &&
-    command.data.tester.manifest_sha256 === data.tester.manifest_sha256 && saved.address === node.address &&
-    saved.revision > command.revision && node.current_revision > saved.revision,
-  'Missing confirmed retest admission');
+  const pass = requireTesterPass(run, node, sha, branch);
+  const {audit, command} = retestAdmission(pass, node, run.workspace);
+  require(audit.address === node.address && audit.commit === sha && audit.tree === pass.candidate.tree &&
+    pass.candidate.tasks[0].digest === frozen && audit.contract === frozen &&
+    isDeepStrictEqual(audit.preserved_repair_attempt, attempt), 'Different retest audit');
+  require(isDeepStrictEqual(command.data[policy.attemptField], attempt) && command.data.stage === 'to_test',
+    'Missing confirmed retest admission');
   return {...removeRed(policy, data), [policy.attemptField]: attempt};
 }
 
