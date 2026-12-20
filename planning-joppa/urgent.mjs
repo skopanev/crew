@@ -86,7 +86,7 @@ export function urgentMatches(config, node) {
 }
 
 // The planner requests another page only while it needs more eligible rows.
-export async function* selectionPages(read, query, {selectionIssues = [], paginate = false, snapshot = false, partial = false, signal, config, repository} = {}) {
+export async function* selectionPages(read, query, {selectionIssues = [], paginate = false, snapshot = false, expandSnapshot = true, partial = false, signal, config, repository} = {}) {
   const requested = query.limit ?? 1;
   if (!Number.isSafeInteger(requested) || requested < 1 || requested > 100)
     throw new Error('Selection limit must be an integer from 1 to 100');
@@ -107,7 +107,7 @@ export async function* selectionPages(read, query, {selectionIssues = [], pagina
   };
   const checkedRead = (tool, args) => {
     if (paginate && limit === 1) args = {...args, limit: 1};
-    else if (snapshot && paginate) args = {...args, limit: 100};
+    else if (snapshot && paginate && expandSnapshot) args = {...args, limit: 100};
     return readPage(tool, args);
   };
   if (!paginate) { yield await checkedRead('joppa_objects', {...first, fields, limit}); return; }

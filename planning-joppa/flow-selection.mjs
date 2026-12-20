@@ -16,7 +16,22 @@ export async function* selectionRows(api, config, fields) {
     excludeTags: config.exclude_tags, candidate: Boolean(config.wait_for_dependencies),
     order: (config.order ?? []).map(item => item.field + ' ' + item.direction),
     limit: config.batch && !config.return_filters ? 50 : 1}));
-  for await (const page of selectionPages(read, query, {paginate: true, config})) yield* page.items;
+  // Finish batch discovery before membership and admission checks can invalidate a cursor.
+  const snapshot = Boolean(config.batch);
+  for (let attempt = 0; ; attempt++) {
+    let emitted = false;
+    try {
+      for await (const page of selectionPages(read, query, {paginate: true, snapshot, expandSnapshot: false, config})) {
+        emitted = true;
+        yield* page.items;
+      }
+      return;
+    } catch (error) {
+      // A fresh iterator discards the old order, cursor and revision map. Never replay a visible page.
+      if (!snapshot || emitted || attempt >= 2 ||
+          !String(error.message).includes('object list changed, start again without cursor')) throw error;
+    }
+  }
 }
 
 export async function* selectionUnits(api, config, fields, anchor) {
