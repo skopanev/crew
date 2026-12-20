@@ -107,7 +107,9 @@ export function verifyRetestRefresh(previous, next, root, imports, options) {
       check(name.startsWith('tester/') && !members.has(name), 'Invalid runner plan addition');
     }
   }
-  completeImports(files, name => {
+  // An old image update could leave missing imports. Replay its exact file changes so the next update can repair it.
+  // Staging, recorded updates and the final result still require a complete runner.
+  if (!legacy || options.requireComplete) completeImports(files, name => {
     check(!legacy && !changed.has(name), 'Unresolved or unrecorded runner import');
     const bytes = blob(name);
     if (requestedAdded.has(name)) check(requestedAdded.get(name) === hash(bytes), 'Different runner addition pin');

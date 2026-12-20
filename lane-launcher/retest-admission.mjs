@@ -89,7 +89,8 @@ export function retestAdmission({job, candidate}, node, workspace, config) {
       'Image update changed the retest host, candidate or queue');
       const crew = candidate.tooling.crew;
       if (next) verifyRetestRefresh(crew.members, next.crew.members, path.dirname(config.testerConfigFile),
-        next.imports, {source: crew, nextSource: next.crew});
+        next.imports, {source: crew, nextSource: next.crew,
+          requireComplete: next.key === tester.key && tester.state !== 'queued'});
       const recorded = !root && names.includes('refresh-imports.json');
       const imports = recorded ? read(job, 'refresh-imports.json') : null;
       check(!recorded || imports !== null, 'Empty retest import record');
