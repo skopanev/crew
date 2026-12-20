@@ -130,7 +130,7 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
       confirmed.document.data.stage === policy.defectTaskStage,
       'the acceptance and Task return were not confirmed');
   }
-  if (infrastructure && source.group && !savedChanges.tags && !stopped.has(task.address)) recordGroupRelease(run, claims[0], confirmed, reply);
+  if (infrastructure && source.group && !savedChanges.tags) recordGroupRelease(run, claims[0], confirmed, reply);
   run.releaseConfirmed = true;
   result.released = true; result.repairPending = true; result.held = false; result.blocked = false;
   if (infrastructure) {
