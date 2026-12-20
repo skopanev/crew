@@ -48,6 +48,12 @@ export const DEPENDENCY_FIELDS = Object.freeze(['revision', 'present', 'parent',
 const withTags = Object.freeze([...DEPENDENCY_FIELDS, 'data.tags']);
 export const dependencyFields = profile => profile?.require_done_ac_dependencies === true ? withTags : DEPENDENCY_FIELDS;
 
+// The address cache holds only the current revision. Preserve every history selector and its fields.
+export function repairReader(read, current) {
+  return (tool, args) => args.all_versions || Object.hasOwn(args, 'revision')
+    ? read(tool, args) : current(args.address);
+}
+
 // One verification pass can visit the same parent as a contract and as a dependency.
 // Choose the complete projection before the first visit, regardless of traversal order.
 export function claimReads(read, nodes, extra = [], profile) {

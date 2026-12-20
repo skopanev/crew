@@ -1,7 +1,7 @@
 import {currentContext} from './acceptance-identity.mjs';
 import {api, batchRequest, mutateTasks, claimTasks, sameContract} from './joppa-common.mjs';
 import {excludedNodeTag, nodeAssignee, saveNode} from './joppa-nodes.mjs';
-import {claimReads, remoteDependencyBlocker} from './dependencies.mjs';
+import {claimReads, remoteDependencyBlocker, repairReader} from './dependencies.mjs';
 import {validateRepairTask} from './repair-delivery.mjs';
 import {sourceGapTags} from './source-gap.mjs';
 import {HOLDER_FIELDS, CONTRACT_FIELDS} from './joppa-detail.mjs';
@@ -87,8 +87,8 @@ export async function guardTaskClaims(run, persist) {
       require(parent.address === object.document.parent && contextLive(parent), 'Task parent is unavailable before startup');
       await checkClaimTag(run, persist, parent, claim.parent.address);
     }
-    if (run.repairDelivery) await validateRepairTask(run.config, object, (tool, args) => args.all_versions
-      ? api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}) : currentNode(args.address), run.repairDelivery, undefined, run.workflow);
+    if (run.repairDelivery) await validateRepairTask(run.config, object, repairReader(reader, currentNode),
+      run.repairDelivery, undefined, run.workflow);
     await readyDependency(run, persist, object, dependencies);
     require(sameContract(object, claim, run.claim), 'Task contract changed before lane startup');
   }

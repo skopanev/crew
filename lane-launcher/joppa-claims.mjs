@@ -6,7 +6,7 @@ import {api, batchRequest, mutateTasks, runTasks, contractDigest} from './joppa-
 import {nodeAssignee, nodeStageDone, nodeStage, saveNode, validateFailedTaskStage, doneTaskStage, excludedNodeTag} from './joppa-nodes.mjs';
 import {packageInput, taskInput, testAcceptance} from './joppa-input.mjs';
 import {packageBudget, estimatedNodes, coveredBy, FAILURE_OPERATIONS} from './test-bindings.mjs';
-import {dependencyCheck} from './dependencies.mjs';
+import {dependencyCheck, repairReader} from './dependencies.mjs';
 import {coversSpec, taskCovers, coveredProblem} from './joppa-covers.mjs';
 import {criterionTests, currentCriterionTests} from './test-nodes.mjs';
 import {criterionSources} from './source-context.mjs';
@@ -47,6 +47,7 @@ export async function claimTask(run, persist, runId, options = {}) {
         if (!checked.has(address)) checked.set(address, read(run, address));
         return checked.get(address);
       };
+      const reader = (tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args});
       for (const task of tasks) {
         const object = await preflight(task.address);
         require(object?.address === task.address && current(object) &&
@@ -58,14 +59,13 @@ export async function claimTask(run, persist, runId, options = {}) {
         require(!nodeStageDone(object), `TASK_COMPLETED: ${task.address} is done; no Tasks claimed`);
         require([run.config.joppa.filter.data.stage].flat().includes(nodeStage(object)),
           `TASK_STAGE_CHANGED: ${task.address} no longer waits for implementation; no Tasks claimed`);
-        await validateRepairTask(run.config, object, (tool, args) => args.all_versions
-          ? api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}) : preflight(args.address), undefined, undefined, run.workflow);
+        await validateRepairTask(run.config, object, repairReader(reader, preflight), undefined, undefined, run.workflow);
         selected.push(object);
       }
       const check = dependencyCheck((tool, args) => {
         if (tool === 'joppa_tree') return tree;
         if (checked.has(args.address)) return checked.get(args.address);
-        return api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args});
+        return reader(tool, args);
       }, run.config);
       const sourcePreflight = new Map(), testPreflight = new Set();
       for (const object of selected) {
