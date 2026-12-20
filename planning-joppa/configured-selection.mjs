@@ -21,7 +21,7 @@ export async function configuredSelection(options) {
   }
 }
 
-async function selectConfiguredOnce({config, root, tokenFile, signal, rows, pool, detached, concurrency, attempted, cooldowns, snapshot, partial}) {
+async function selectConfiguredOnce({config, root, tokenFile, signal, rows, pool, detached, concurrency, attempted, cooldowns, snapshot, partial, onSelection}) {
   const active = detached ? pool.runs.filter(run => run.active) : [...pool.active.values()].map(run => ({...run, config:run.config ?? config}));
   const occupied = occupiedSlots(config,active),conflicts=contextAdmission(config);
   const skipRetry=retryFilter(config,rows,attempted,cooldowns),stats={},queue=[],candidates=[];
@@ -131,5 +131,7 @@ async function selectConfiguredOnce({config, root, tokenFile, signal, rows, pool
     if(result.partial){queueComplete=false;break;}
   }
   stats.rejections=[...rejected.values()].filter(row=>!candidates.some(candidate=>candidate.address===row.address));
+  // Full capacity and occupied slots can skip every queue read.
+  if (snapshots.size && !stats.selectionIssues?.some(row => row.code === 'SELECTION_PARTIAL')) onSelection?.();
   return {count,filtered,next,candidates:config.related?candidates.slice(0,1):candidates,queue,occupied,stats,queueComplete};
 }

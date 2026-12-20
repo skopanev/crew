@@ -11,6 +11,30 @@ Set `workflow` to an existing absolute Medulla workflow path.
 Set `mcp_command` to the OAuth connector command.
 The legacy Requirement planner and worker token configuration are removed.
 
+## Confirm a running dispatcher
+
+Use the controller lock for a version change. Keep paused and stopped roles in their current state.
+For each active dashboard with an absolute runtime pin, import `dispatcherVersion` from
+[`dispatcher-version.mjs`](../lane-launcher/dispatcher-version.mjs).
+Wait for a stable owner of `runs_folder/dispatch.lock` before the probe.
+
+```js
+await dispatcherVersion(absoluteConfigFile, fullCommit, {kind: 'planning'})
+```
+
+The probe checks the lock holder, process start time, command, working directory and Git commit twice.
+It expects `bun planning-joppa/dashboard.mjs CONFIG` from the runtime root.
+A dashboard checks the runtime before and after each automatic selection.
+It records the first completed selection in `runs_folder/first-selection.json`.
+An empty queue counts. A capacity wait, a partial read and a failed read do not count.
+
+- Accept only `confirmed` for the expected runtime and the current process.
+- Probe again on `pending`. Keep that dispatcher running.
+- On `mismatch`, verify panel ownership, the pin, process identity and start conditions again.
+  Replace only the stale dispatcher. Detached workers keep their claims.
+  Wait for all inline work to finish before stopping an inline dashboard.
+- If the probe fails, report the role as unverified. Do not send a signal.
+
 ## Selection
 
 `queue.nextConfiguredItem` reads native Joppa pages within one selection pass.

@@ -13,6 +13,7 @@ import {DetachedPlannerRuns, dispatcherId, stopDetachedRun} from './detached-run
 import {hasSlots} from './slots.mjs';
 import {availableCounts} from './availability.mjs';
 import {admissionForItem} from './configured-admission.mjs';
+import {pinnedPlanningSelection} from '../lane-launcher/dispatcher-version.mjs';
 import {configuredSelection} from './configured-selection.mjs';
 import {avgPace} from '../lane-launcher/avg-pace.mjs';
 import {dashboardHeader, reasonCounts} from '../lane-launcher/dashboard-header.mjs';
@@ -25,11 +26,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const tones = {blue: '1;34', yellow: '1;33', orange: '38;5;208', gray: '90', red: '1;31', ready: '1;38;2;70;230;90', finished: '37'};
 const paint = (tone, value) => process.stdout.isTTY && !process.env.NO_COLOR ?
   `\x1b[${tones[tone]}m${value}\x1b[0m` : String(value);
-
 export async function main(argv) {
   const {file, ac, item, stopRun, fixed, once, monitor, dryRun} = dashboardArgs(argv);
-  const configFile = path.resolve(file);
-  const automatic = !fixed && !monitor;
+  const configFile = path.resolve(file), automatic = !fixed && !monitor;
   const bytes = fs.readFileSync(configFile);
   let {config, root, interval, concurrency, tokenFile, digest} = plannerConfig(configFile, {ac, automatic}, bytes);
   const detached = config.execution === 'detached';
@@ -49,8 +48,7 @@ export async function main(argv) {
     process.exitCode = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve); });
     return;
   }
-  const state = {message: fixed ? `Planning ${fixed}` :
-    monitor ? 'Monitoring existing runs' : config.workflow ? 'Checking configured items' : 'Checking ready Requirements', error: null};
+  const state = {message: fixed ? `Planning ${fixed}` : monitor ? 'Monitoring existing runs' : 'Checking configured items', error: null};
   let screen, stopped = false, changed = false, wake, termination, selection, resolveStop;
   const dashboardStopped = new Promise(resolve => { resolveStop = resolve; });
   const attempted = new Set(), cooldowns = new Map();
@@ -99,7 +97,7 @@ export async function main(argv) {
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', terminate);
   if (detached) process.on('SIGHUP', terminate);
-  let ticker, lock, reload;
+  let ticker, lock, reload, select;
   const pause = () => new Promise(resolve => {
     if (changed) { changed = false; resolve(); return; }
     draw();
@@ -111,6 +109,7 @@ export async function main(argv) {
   try {
     if (automatic) {
       lock = await dispatcherLock(root);
+      select = once ? configuredSelection : pinnedPlanningSelection(configFile, config, root, configuredSelection);
       const parse = raw => plannerConfig(configFile, {automatic}, raw);
       reload = configReloader(configFile, parse, plannerIdentity, {config, root, interval, concurrency, tokenFile, digest}, bytes);
     }
@@ -161,7 +160,7 @@ export async function main(argv) {
           else if (config.workflow) {
             // Retry policy affects selection only. Active runs remain excluded.
             selection = new AbortController();
-            const {next, candidates: window, queue, occupied, stats, queueComplete} = await configuredSelection({
+            const {next, candidates: window, queue, occupied, stats, queueComplete} = await select({
               config, root, tokenFile, signal: selection.signal, rows, pool, detached, concurrency, attempted, cooldowns});
             state.occupied = occupied;
             state.queueComplete = queueComplete;
@@ -246,7 +245,6 @@ export async function main(argv) {
     }
   }
 }
-
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main(process.argv.slice(2)).catch(error => { console.error(`planning-joppa: ${error.message}`); process.exitCode = 2; });
 }
