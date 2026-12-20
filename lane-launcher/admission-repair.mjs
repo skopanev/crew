@@ -1,6 +1,9 @@
 // Recheck the configured decision on the original delivery. A general pause cannot identify a branch.
 import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
+import {contractDigest} from './joppa-common.mjs';
+import {CONTRACT_FIELDS} from './joppa-detail.mjs';
+import {previousReviewNode, checkReviewRejection} from './admission-review.mjs';
 import {checkSizeRejection} from './admission-size.mjs';
 import {admissionAllowed, admissionSettings} from '../planning-joppa/configured-admission.mjs';
 import {normalizeSlots} from '../planning-joppa/slots.mjs';
@@ -74,14 +77,18 @@ function loadDecision(config, node, group) {
     recorded.head === plan.delivery.head && recorded.code === admission.code && recorded.moduleHash === admission.moduleHash &&
     recorded.task === plan.task && recorded.revision === original.current_revision;
   const data = node.document.data;
+  need(Object.hasOwn(admission, 'reviewRejection') === Object.hasOwn(receipt, 'reviewProof') &&
+    (!Object.hasOwn(admission, 'reviewRejection') || admission.previous && !admission.transition &&
+      !admission.sizeRejection && !group.reviewed && /^[a-f0-9]{64}$/.test(admission.reviewRejection) &&
+      receipt.reviewProof?.field === config.repairDelivery.attemptField), 'Invalid review replacement marker');
   need(original.address === node.address && equal(original.document.data.delivery, plan.delivery) &&
     data.priority === original.document.data.priority &&
-    equal(data[config.repairDelivery.attemptField], original.document.data[config.repairDelivery.attemptField]) &&
+    equal(data[config.repairDelivery.attemptField], admission.reviewRejection ? receipt.reviewProof.attempt : original.document.data[config.repairDelivery.attemptField]) &&
     config.repairDelivery.maxAttempts === admission.limit, 'The admission scope or budget changed');
   need(Object.hasOwn(admission, 'sizeRejection') === Object.hasOwn(receipt, 'sizeProof') &&
     (!Object.hasOwn(admission, 'sizeRejection') || admission.previous && !admission.transition &&
       /^[a-f0-9]{64}$/.test(admission.sizeRejection)), 'Invalid size replacement marker');
-  return {original, previousNode, previousDecision, plan, recorded, consistent, sizeProof: receipt.sizeProof};
+  return {original, previousNode, previousDecision, plan, recorded, consistent, sizeProof: receipt.sizeProof, reviewProof: receipt.reviewProof};
 }
 
 // Each refresh retains the exact open revision, including any confirmed infrastructure releases.
@@ -89,13 +96,19 @@ function checkHistory(config, current, currentHash, scope, snapshot) {
   const firstHash = current.plan.landerHash, controls = [];
   checkScope(config, current.plan, currentHash, scope, snapshot);
   while (current.plan.admission.previous) {
-    const {plan, original, previousNode, previousDecision, consistent, sizeProof} = current;
+    const {plan, original, previousNode, previousDecision, consistent, sizeProof, reviewProof} = current;
     const {previous, transition} = plan.admission;
     need(previousNode.current_revision === plan.revision && previousNode.address === plan.task &&
       equal(previousNode.document.data.delivery.admission_return, previous), 'Invalid previous admission reference');
-    const {group} = groupEvidence(config, previousNode, plan.repairContract);
-    current = loadDecision(config, previousNode, group);
+    const source = reviewProof ? previousReviewNode(config, previousNode) : previousNode;
+    const {group} = groupEvidence(config, source, plan.repairContract);
+    current = loadDecision(config, source, group);
     const prior = current.plan;
+    if (plan.admission.reviewRejection) {
+      need(consistent && current.consistent, 'Both review receipts must match their decisions');
+      checkReviewRejection(config, plan, prior, previousNode, reviewProof);
+      controls.push({original: current.original, code: prior.admission.code, fix: prior.admission.fix, expected: current.recorded});
+    }
     if (plan.admission.sizeRejection) {
       need(consistent && current.consistent, 'Both correction receipts must match their decisions');
       checkSizeRejection(plan, prior, previousNode, sizeProof);
@@ -138,6 +151,12 @@ export async function confirmAdmission(config, node, group, read, snapshot) {
   const {original, plan, recorded} = current, {admission} = plan;
   const settings = plain(admission.config), landerHash = hash(settings), lander = JSON.parse(settings);
   need(recorded.moduleHash === admission.moduleHash && hash(plain(recorded.file)) === recorded.moduleHash, 'The admission module changed');
+  if (admission.reviewRejection) {
+    const parent = await read('joppa_objects', {address: node.document.parent, fields: CONTRACT_FIELDS});
+    need(parent.address === plan.guards[1][0] && parent.current_revision === plan.guards[1][1] &&
+      parent.document.present && contractDigest(parent) === current.reviewProof.parent.digest &&
+      equal(parent.document.data, current.reviewProof.parentData), 'The restored parent changed');
+  }
   if (snapshot) need(hash(snapshot) === plan.landerHash, 'The original Lander file changed');
   const controls = checkHistory(config, current, landerHash, admissionScope(lander), snapshot);
   const replay = await refusal(lander, original, read, admission.code, admission.fix, recorded);
