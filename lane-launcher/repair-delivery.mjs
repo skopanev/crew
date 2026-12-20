@@ -199,9 +199,9 @@ async function validate(config, object, read, expected, imported, workflow) {
     await deferConflictingRepair(config, taskRepositoryChoice(config, data(object), {required: true}), repair);
   const parent = held ? liveParent : await read('joppa_objects', {address: object.document.parent,
     fields: repair.group?.reviewed ? PARENT_DETAIL_FIELDS : ['revision', 'present', 'computed', 'data.assignee', 'data.stage']});
-  if (repair.group?.reviewed) need(parent?.current_revision === repair.group.reviewParent[1] + 1 &&
+  if (repair.group?.reviewed) need(parent?.current_revision === repair.group.reviewParent[1] + (repair.group.reviewed.history ? 0 : 1) &&
     parent.address === repair.group.reviewParent[0] && contractDigest(parent) === repair.group.parentDigest &&
-    isDeepStrictEqual(parent.document.data.tags ?? [], repair.group.reviewed.tester?.parentTags ?? []), 'Expected only the approved parent release');
+    isDeepStrictEqual(parent.document.data.tags ?? [], repair.group.reviewed.history?.parentTags ?? repair.group.reviewed.tester?.parentTags ?? []), 'Expected only the approved parent release');
   if (repair.group?.sizeParent) need(isDeepStrictEqual(repair.group.sizeParent, [parent?.address, parent?.current_revision]),
     'the parent revision of the refreshed size return changed');
   need(parent?.address === object.document.parent && parent.historical === false &&

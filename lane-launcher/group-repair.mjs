@@ -16,7 +16,6 @@ export const plain = file => {
   need(fs.realpathSync(file) === file && fs.lstatSync(file).isFile(), 'Expected a regular evidence file');
   return fs.readFileSync(file);
 };
-
 export function groupFolder(config, receipt, admission) {
   need(/^[a-f0-9]{64}$/.test(receipt), 'Invalid group receipt');
   const policy = config.repairDelivery;
@@ -62,7 +61,6 @@ export function groupReleaseRecord(run, claim, node, reply) {
     count: command.data.infra_failures, attempt: node.document.data[run.config.repairDelivery.attemptField]});
   return {file, bytes};
 }
-
 export function recordGroupRelease(run, claim, node, reply) {
   const {file, bytes} = groupReleaseRecord(run, claim, node, reply);
   try { fs.writeFileSync(file, bytes, {mode: 0o600, flag: 'wx'}); }
@@ -121,7 +119,6 @@ export function importRoute(group) {
   'Invalid or ambiguous import evidence');
   return true;
 }
-
 export function testerSource(config, delivery, evidence) {
   need(config.repairDelivery.evidenceFolders.some(root => path.join(root, delivery.run, 'artifacts') === evidence) &&
     evidence.startsWith(fs.realpathSync(config.sourceRoot) + path.sep) &&
@@ -137,7 +134,6 @@ export function testerSource(config, delivery, evidence) {
   return {evidence, sourceRun: delivery.run, sourceHash: hash(file('source.bundle')), sourceTree: gate.tree,
     receiptHash: hash(receipt), inputHash: hash(input), stateHash: hash(state)};
 }
-
 export function groupEvidence(config, node, contract) {
   const {group_return, admission_return, ...delivery} = node.document.data.delivery;
   need(!Object.hasOwn(node.document.data.delivery, 'group_return') ||
@@ -154,6 +150,10 @@ export function groupEvidence(config, node, contract) {
   if (plan.reviewed) {
     const data = node.document.data, refresh = tester?.kind === 'target_refresh';
     const pins = JSON.parse(plain(path.join(folder, 'receipt.json')));
+    const history = plan.reviewed.history;
+    need(Boolean(history) === (pins.kind === 'historical_refusal') &&
+      (!history || history.approval?.subjectHash === history.subjectHash && history.approval.verdict === 'CLEAR' &&
+        !plan.previous && (!tester || tester.kind === pins.kind && tester.proofHash === history.subjectHash && tester.key === data.tester.key)), 'Different historical approval');
     const conflict = replacementRoute(config, plan, pins, tester);
     if (refresh) {
       need(pins.task_revision === plan.revision && !plan.proof.bodyReview &&
@@ -167,8 +167,8 @@ export function groupEvidence(config, node, contract) {
     if (Object.hasOwn(plan.reviewed, 'tester')) {
       need(tester && data.tester?.state === 'failed' && delivery.state === 'repair' && delivery.source === 'tester' &&
         delivery.run === 'tester-' + data.tester.lease?.token && delivery.branch === 'ticket-' + delivery.run &&
-        delivery.head === plan.attempt.head && policy.maxAttempts === 2 && (refresh || conflict ? tester.sourceRun : tester.run) === plan.run &&
-        (refresh || conflict || !Object.hasOwn(tester, 'kind') || tester.kind === 'review_loop' && tester.reviewHash === plan.proof.logHash &&
+        delivery.head === plan.attempt.head && policy.maxAttempts === 2 && (refresh || conflict || history ? tester.sourceRun : tester.run) === plan.run &&
+        (refresh || conflict || history || !Object.hasOwn(tester, 'kind') || tester.kind === 'review_loop' && tester.reviewHash === plan.proof.logHash &&
           !tester.manifestHash && !tester.bundleHash && !tester.rejectedFixTree) &&
         (refresh || isDeepStrictEqual(tester, {...tester, ...testerSource(config, delivery, tester.evidence)})),
       'The failed Tester delivery or original evidence changed');
@@ -203,7 +203,7 @@ export function groupEvidence(config, node, contract) {
     hash(plain(path.join(folder, admission ? 'decision.json' : 'gate.log'))) === plan.proof.logHash,
   'The group return expired or no longer matches this Task');
   return {branch: delivery.branch, head: delivery.head, target: delivery.target,
-    reason: tester ? tester.reason : plan.reviewed ? 'MERGE_CONFLICT' : admission ? admission.code : 'GROUP_PREPUSH_FAILED',
+    reason: tester ? tester.reason : plan.reviewed ? plan.reviewed.history?.reason ?? 'MERGE_CONFLICT' : admission ? admission.code : 'GROUP_PREPUSH_FAILED',
     run: tester ? delivery.run : plan.run,
     evidence: tester ? tester.evidence : config.laneRuntime === 'host' ? folder :
       path.join('/workspace', path.basename(config.sourceRoot), path.relative(config.sourceRoot, folder)),

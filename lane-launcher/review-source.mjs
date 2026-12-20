@@ -4,7 +4,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {hash, need, plain} from './group-repair.mjs';
 
-export function reviewGit(tmp, repo, head, tester) {
+export function reviewGit(tmp, repo, head, tester, allowClean = false) {
   const env = {PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
     GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0'};
   const git = (...args) => {
@@ -13,7 +13,7 @@ export function reviewGit(tmp, repo, head, tester) {
     if (args[0] === 'merge-tree' && args.includes('-z')) {
       const [tree, ...paths] = result.stdout?.split('\0').filter(Boolean) ?? [];
       need(!result.error && !result.signal && !result.stderr && /^[a-f0-9]{40}$/.test(tree) &&
-        (result.status === 1 && paths.length || tester && result.status === 0 && !paths.length),
+        (result.status === 1 && paths.length || (tester || allowClean) && result.status === 0 && !paths.length),
       'Expected a source merge tree and its exact conflict paths');
       return [tree, ...paths];
     }

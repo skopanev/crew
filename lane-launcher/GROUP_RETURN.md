@@ -172,3 +172,28 @@ Apply repeats the check and verifies both heads before the revision-guarded batc
 The batch updates only the delivery marker. A new private receipt links to the previous evidence.
 If a branch moves after the last remote read, the claim checks both heads again.
 The repair still requires a new candidate and a confirmed Tester transfer.
+
+## Review a historical refusal without a transfer
+
+Use one Task per review. Preserve all holds, previous failures, attempts and source artifacts.
+Never recreate a tag or claim a past transfer. Do not select this route for an ordinary stopped parent.
+
+1. Run `bun run repair:review LANDER.json RUN AC REVIEW.json --dry-run`.
+   Use the full archived run name. Set `kind` to `historical_refusal` and `status` to `review_only`.
+   Pin `task`, `task_revision`, `ac_revision`, `removal_revision`, `repository`, `branch`, `source_head`, `target` and `target_head`.
+   For a changed delivery head, pin the exact second pass as `pass_revision`.
+   Give the MANUAL_REVIEW report to the reviewer. Its digest cannot return the Task.
+2. Keep the delivery excluded during preparation. Verify product holds and every outstanding failure with the owner.
+   Supply a fresh correction with exactly two parents in order, the delivery head and the current target.
+   Add `bundle` (task-ID.bundle), `bundle_sha256`, `base` (current target), `fix`, `fix_tree` and `expected_tree` (same tree).
+   Preview again. The REVIEW_REQUIRED report binds the current revisions, evidence and correction to `subjectHash`.
+3. Obtain independent clearance for this exact subject. The reviewer records a JSON comment on the existing review node.
+   Include `subjectHash`, `reviewer` (the comment alias), `rationale`, `verdict` (CLEAR), `unresolved` (empty array),
+   `product_hold` (false) and `evidence_sha256` for the nonempty verification record beside the bundle as `task-ID.bundle.evidence`.
+   Set `review_node`, `review_id` (comment ID) and `clearance_sha256` (exact comment text) in REVIEW.json.
+4. Authenticate the reviewer and verify the evidence. Confirm client support for the historical import.
+   Repeat the preview on the pinned engine. Stage the returned manifest and bundle in the manual correction directory.
+   Obtain separate authorization for this Task. Only then substitute `--apply DIGEST` for `--dry-run`.
+5. Check the saved receipt and exact Task revision before normal admission. The operator controls the exclusion.
+   The parent stays at its current revision. Only the reviewed delivery marker changes.
+   The next claim must import the pinned correction and pass normal review and fresh testing.

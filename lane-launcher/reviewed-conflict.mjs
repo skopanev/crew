@@ -41,7 +41,7 @@ function checkExtraEdits(git, files, pins, source, conflicts, delta) {
 
 export function verifyResolution(repo, pins, bundle, rejected) {
   const {source_head: head, target_head: target, base, fix, fix_tree: tree, expected_tree: merged} = pins;
-  need(pins.kind !== 'target_refresh' && (!rejected || rejected.tester) &&
+  need(pins.kind !== 'target_refresh' && pins.kind !== 'historical_refusal' && (!rejected || rejected.tester) &&
     [head, target, base, fix, tree, merged].every(id => typeof id === 'string' && /^[a-f0-9]{40}$/.test(id)) &&
     hash(bundle) === pins.bundle_sha256, 'Invalid review pins or bundle');
   const keys = Object.keys(pins).filter(key => key.startsWith('extra_')).sort();
@@ -213,6 +213,10 @@ export async function inspectReviewed(file, run, ac, review) {
 }
 
 export async function reviewConflict(file, run, ac, review, expected) {
+  if (JSON.parse(bytes(path.resolve(review))).kind === 'historical_refusal') {
+    const {historicalReview} = await import('./historical-review.mjs');
+    return historicalReview(file, run, ac, review, expected);
+  }
   const info = await inspectReviewed(file, run, ac, review);
   if (info.plan.reviewed.tester?.kind === 'target_refresh') return applyReturn(info, expected);
   const {node, config, plan, digest} = info, next = structuredClone(node);

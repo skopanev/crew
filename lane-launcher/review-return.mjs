@@ -50,7 +50,7 @@ export function requireReviewedImport(config, node, group, imported, parent, wor
   const input = files(config, node.address), revision = node.current_revision + (nodeAssignee(node) ? 0 : 1);
   if (group.previous) checkReplacedImport(config, node, group, parent);
   if (group.reviewed.tester?.kind === 'review_loop') confirmLoop(config, node.address, group.reviewed.tester);
-  else if (group.reviewed.tester && group.reviewed.tester.kind !== 'refresh_conflict') {
+  else if (group.reviewed.tester && !group.reviewed.history && group.reviewed.tester.kind !== 'refresh_conflict') {
     const {name, manifestHash, bundleHash, reportHash} = group.reviewed.tester;
     const archive = path.join(input.dir, 'rejected', input.key, name);
     need(hash(read(path.join(archive, input.key + '.reserved-' + name + '.json'))) === manifestHash &&
