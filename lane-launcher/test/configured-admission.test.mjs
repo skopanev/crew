@@ -3,12 +3,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
-import {fileURLToPath, pathToFileURL} from 'node:url';
+import {createHash} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
 import {plannerFixture, planner, watch, pause} from '../test-support/config-reload.fixture.mjs';
 import {admissionAllowed, admissionForItem} from '../../planning-joppa/configured-admission.mjs';
 import {configuredSelection} from '../../planning-joppa/configured-selection.mjs';
 import {nextConfiguredItem, flowSettings} from '../../planning-joppa/queue.mjs';
 import {plannerRows} from '../../planning-joppa/run-rows.mjs';
+
+// Admission loads each module by its content digest.
+const loaded = file => import(file + '?sha256=' + createHash('sha256').update(fs.readFileSync(file)).digest('hex'));
 
 async function fixture(t) {
   const f = await plannerFixture(t);
@@ -72,7 +76,7 @@ test('the reader identity is stable within a pass and fresh across passes or wor
   const f = await fixture(t);
   const module = f.module('export const seen=[]; export const admission=(row,profile,read)=>{seen.push(read);return row.address==="ac:a2";};');
   const config = {...f.config, admission_module: module};
-  const {seen} = await import(pathToFileURL(module).href);
+  const {seen} = await loaded(module);
   const read = async () => ({}), row = {address: 'ac:a2'};
   await admissionAllowed(row, config, read);
   await admissionAllowed(row, config, read);
@@ -149,7 +153,7 @@ test('configured selection uses one reader per pass without implicit candidate d
     {slot:'second',selection:{kind:'ac',data:{stage:'second'}}}]};
   // The fixture uses explicit stages to give each slot one candidate.
   f.objects.get('ac:a1').document.data.stage='first';f.objects.get('ac:a2').document.data.stage='second';
-  const {seen}=await import(pathToFileURL(module).href);
+  const {seen}=await loaded(module);
   const select=()=>configuredSelection({config,root:f.root,tokenFile:config.token_file,rows:[],
     pool:{size:0,active:new Map(),owns:()=>false},detached:false,concurrency:2,
     attempted:new Set(),cooldowns:new Map()});

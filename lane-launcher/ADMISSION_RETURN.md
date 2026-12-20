@@ -47,7 +47,11 @@ The scope excludes the engine location, queue order and repeat notifications.
 A bundled workflow must keep the same relative path. Other workflow paths must match exactly.
 All other Lander settings remain in scope. The module receives the current profile.
 Crew checks the module path, bytes and input before it calls the module.
+Crew loads a new version of the admission module when its entry file changes.
+The absolute path must not contain `?`, `#` or `%`. Crew uses the digest in the import path.
+Crew rejects the decision if it detects an entry file change during import or evaluation.
 The module digest covers its entry file only. Review imported code separately.
+Restart the process after you change an imported dependency.
 The original refusal and the replacement approval must still reproduce the recorded decision.
 A change to the Lander file during replay stops the check.
 

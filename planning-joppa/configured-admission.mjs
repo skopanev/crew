@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {createHash} from 'node:crypto';
 import {api} from '../lane-launcher/joppa.mjs';
 import {dependencySelection} from './dependency-selection.mjs';
 import {normalizeSlots} from './slots.mjs';
@@ -24,6 +25,7 @@ export function admissionSettings(config) {
   if (file === undefined) return;
   need(typeof file === 'string' && path.isAbsolute(file) && fs.statSync(file, {throwIfNoEntry: false})?.isFile(),
     'admission_module must name an existing absolute module file');
+  need(!/[?#%]/.test(file), 'admission_module path must not contain ?, # or %');
   return file;
 }
 
@@ -32,10 +34,15 @@ export async function admissionAllowed(row, profile, read, detail = {}) {
     (row.document?.data?.tags ?? row['data.tags'] ?? row.data?.tags ?? []).includes(profile.urgent_tag)};
   const file = admissionSettings(profile);
   if (!file) return true;
-  const {admission} = await import(pathToFileURL(file).href);
+  // A long process caches each import. The content digest gives changed bytes a new module.
+  const digest = () => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const sha256 = digest();
+  const {admission} = await import(file + '?sha256=' + sha256);
+  need(digest() === sha256, 'admission_module changed during import');
   need(typeof admission === 'function', 'module must export admission');
   const readonly = scopedReader(read, profile.workspace);
   const decision = await admission(structuredClone(row), structuredClone(profile), readonly);
+  need(digest() === sha256, 'admission_module changed during decision');
   if (typeof decision === 'boolean') return decision;
   need(decision && typeof decision === 'object' && !Array.isArray(decision) &&
     Object.keys(decision).every(key => ['allowed', 'reason_code', 'reason_current', 'reason_limit'].includes(key)) &&
