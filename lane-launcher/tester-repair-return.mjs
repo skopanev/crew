@@ -4,21 +4,9 @@ import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {contractDigest} from './joppa-common.mjs';
 import {bytes, need, sha} from './host-pressure.mjs';
-
-const key64 = key => /^[a-f0-9]{64}$/.test(key);
-const tokenId = token => /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(token);
+import {canonical, confirmed, key64, saved, tokenId} from './tester-receipt.mjs';
+import {migratedReturn} from './tester-migrated-return.mjs';
 const json = file => JSON.parse(bytes(file));
-const canonical = v => Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object'
-  ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k])])) : v;
-
-function saved(receipt, workspace, address, index = 0) {
-  const cmd = receipt.arguments.operations[index].command, row = receipt.result.results[index].object;
-  need(receipt.result.results[index].command.op === 'save_object' && receipt.status === 'confirmed' && receipt.arguments.workspace === workspace &&
-    receipt.arguments.operations.length === receipt.result.results.length && cmd.op === 'save_object' &&
-    cmd.kind + ':' + cmd.id === address && row.address === address && Number.isSafeInteger(cmd.revision) &&
-    cmd.revision > 0 && row.revision === cmd.revision + 1, 'different Tester receipt');
-  return cmd;
-}
 
 function readJobs(root, last) {
   const jobs = [];
@@ -29,7 +17,7 @@ function readJobs(root, last) {
     const files = fs.readdirSync(dir), refresh = files.filter(f => f.startsWith('refresh-from-'));
     const name = refresh[0] ?? 'accept.json';
     need(refresh.length <= 1 && (!refresh.length || !files.includes('accept.json')), 'ambiguous Tester admission');
-    jobs.unshift({key, dir, files, manifest: JSON.parse(raw), digest: sha(raw), entry: json(path.join(dir, name))});
+    jobs.unshift({key, dir, files, name, manifest: JSON.parse(raw), digest: sha(raw), entry: json(path.join(dir, name))});
     if (!refresh.length) return jobs;
     key = /^refresh-from-([a-f0-9]{64})(?:-[a-f0-9]{64})?\.json$/.exec(name)?.[1];
   }
@@ -72,16 +60,20 @@ function parentStop(job, retry, workspace, address, direct, token) {
     }), 'different direct parent stop');
 }
 
-function attempts(job, workspace, address, chain, revision, direct) {
+function attempts(job, workspace, address, chain, revision, direct, migration) {
+  const strict = direct || migration;
   const {key, digest, dir, files} = job;
   const pending = new Set(files.filter(f => /^(claim|heartbeat|retry|hold|result|agent-result|stop-proof)-/.test(f)));
   const receipt = (name, row = json(path.join(dir, name))) => {
-    const cmd = saved(row, workspace, address);
-    if (direct) {
+    const last = strict && name === 'retry-' + strict.token + '.json';
+    const count = last ? (migration ? 2 : 4) : 1;
+    const cmd = migration ? confirmed(row, workspace, address, count) : saved(row, workspace, address);
+    if (strict) {
       const fields = /^(claim|retry)-/.test(name) ? ['assignee', 'tester'] : ['tester'];
+      if (migration && last) fields.splice(1, 0, 'tags');
       need(pending.delete(name) && equal(Object.keys(cmd.data).sort(), fields) &&
-        row.arguments.operations.length === (name === 'retry-' + direct.token + '.json' ? 4 : 1), 'different stop receipt');
-      direct.requests.push(row.arguments.request_id);
+        row.arguments.operations.length === count, 'different stop receipt');
+      strict.requests.push(row.arguments.request_id);
     }
     return cmd;
   };
@@ -97,7 +89,7 @@ function attempts(job, workspace, address, chain, revision, direct) {
     const hold = direct && attempt !== 2, kind = hold ? 'hold-' : 'result-';
     const start = cmd.data.tester;
     let running = start;
-    if (direct) {
+    if (strict) {
       const {retry_machine, ...queued} = state;
       need(state.state === 'queued' && start.lease.sequence === 0 &&
         cmd.data.assignee === 'crew-tester:' + key.slice(0, 16) + ':' + token &&
@@ -109,7 +101,7 @@ function attempts(job, workspace, address, chain, revision, direct) {
       need(beat.revision === cmd.revision + i && row.key === key && row.attempt === attempt &&
         row.manifest_sha256 === digest && row.state === 'running' && row.lease.token === token &&
         row.lease.sequence === i && row.infra_failures === attempt - 1, 'different Tester heartbeat');
-      if (direct) need(equal(row, {...start, lease: {...start.lease, sequence: i, expires_at: row.lease.expires_at}}) &&
+      if (strict) need(equal(row, {...start, lease: {...start.lease, sequence: i, expires_at: row.lease.expires_at}}) &&
         Date.parse(row.lease.expires_at) > Date.parse(running.lease.expires_at), 'different direct heartbeat');
       running = row;
     }
@@ -131,7 +123,11 @@ function attempts(job, workspace, address, chain, revision, direct) {
       stop.external_builds_terminal === true && stop.evidence === executor &&
       proof.key === key && proof.token === token && proof.stopped === true, 'unconfirmed Tester stop');
     const item = {key, token, stop_sha256: sha(raw), executor_sha256: sha(body)};
-    if (direct) {
+    if (migration) {
+      migration.verify({start, running, end, stop, proof, batch, retry, item, attempt});
+      pending.delete('stop-proof-' + token + '.json');
+      pending.delete('agent-result-' + token + '.json');
+    } else if (direct) {
       const change = hold ? {reason: 'CONNECTOR_EXIT'} : {result_sha256: end.result_sha256};
       const final = attempt === 3 ? {state: 'stuck', cause: 'CONNECTOR_EXIT', stopped_token: token, reason: 'INFRA_RETRIES_EXHAUSTED'} :
         {state: 'queued', retry_machine: start.lease.machine, reason: null};
@@ -145,8 +141,8 @@ function attempts(job, workspace, address, chain, revision, direct) {
     chain.push(item);
     revision = retry.revision + 1;
   }
-  if (direct) need(!pending.size && direct.requests.every(Boolean) &&
-    new Set(direct.requests).size === direct.requests.length, 'extra or ambiguous direct evidence');
+  if (strict) need(!pending.size && strict.requests.every(Boolean) &&
+    new Set(strict.requests).size === strict.requests.length, 'extra or ambiguous Tester evidence');
   return {state, revision};
 }
 
@@ -181,16 +177,17 @@ function confirmedReturn(root, config, node, source, chain, original, revision, 
   return data.stage === task.data.stage && node.current_revision === revision + (data.assignee ? 2 : 1);
 }
 
-export function testerRepairReturn(config, node, original, evidence, reason, repository) {
+export function testerRepairReturn(config, node, original, evidence, reason, repository, liveParent) {
   const {workspace, repairDelivery: policy} = config, {address, document: {data, parent}} = node;
   const {tester, delivery} = data, old = original.document.data, failed = old.tester, token = failed.lease?.token;
   const budget = data[policy.attemptField], root = path.dirname(path.dirname(path.dirname(evidence)));
   const unused = budget?.count === 0;
+  const migrated = tester.cause === 'GATE_INFRA exit 1' && [0, 1].includes(budget?.count) && equal(budget, old[policy.attemptField]);
   need(config.laneRuntime === 'host' && tokenId(token) && key64(failed.key) && failed.key !== tester.key &&
     delivery.run === 'tester-' + token && delivery.receipt === path.join(evidence, 'receipt.json') &&
     delivery.operator === undefined && tester.reason === 'INFRA_RETRIES_EXHAUSTED' &&
     Number.isSafeInteger(tester.attempt) && tester.attempt === tester.infra_failures && tester.attempt > 0 &&
-    data.infra_failures === old.infra_failures && (unused ?
+    data.infra_failures === old.infra_failures && (migrated ? policy.maxAttempts === 2 && tester.attempt === 3 : unused ?
       policy.maxAttempts === 2 && data.infra_failures === undefined && tester.attempt === 3 &&
       equal(data.tags, [policy.redTag]) && equal(old.tags, data.tags) && equal(budget, old[policy.attemptField]) &&
       equal(budget, {branch: delivery.branch, head: delivery.head, count: 0}) :
@@ -211,6 +208,7 @@ export function testerRepairReturn(config, node, original, evidence, reason, rep
     snapshot.digest === contract && snapshot.revision > failure.revision && source.branch === delivery.branch &&
     equal(repair, {branch: delivery.branch, head: delivery.head, target: delivery.target, reason, run: delivery.run, evidence}),
   'different Tester repair claim');
+  if (migrated) return migratedReturn({config, node, original, failure, jobs, prior, source, root, attempts, liveParent, repository});
   const direct = unused && {parent: snapshot.parent, tags: claim.ticket.parentContext.data.tags ?? [],
     token: tester.stopped_token, tag: policy.exhaustedTag, requests: [jobs[0].entry.arguments.request_id]};
   if (direct) need(jobs.length === 1 && snapshot.revision === failure.revision + 2 &&
