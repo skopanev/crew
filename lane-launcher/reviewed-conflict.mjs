@@ -65,9 +65,12 @@ export function verifyResolution(repo, pins, bundle, rejected) {
     const correction = {base, fix, tree, merged, bundleHash: pins.bundle_sha256};
     if (rejected) {
       for (const ref of [head, target]) git('merge-base', '--is-ancestor', ref, fix);
+      const allowed = name => !/[\s\\\uFFFD]/.test(name) &&
+        withinTaskPaths(name, rejected.roots) && withinTaskPaths(name, repo.paths);
+      const loop = rejected.tester.kind === 'review_loop';
       let reviewed, reviewConflicts = [];
-      if (rejected.tester.kind === 'review_loop') {
-        [reviewed, ...reviewConflicts] = loopTree(git, tmp, rejected, target, tree);
+      if (loop) {
+        [reviewed, ...reviewConflicts] = loopTree(git, tmp, rejected, target, old => files(old, fix).some(allowed));
       } else {
         // Rebuild the rejected import before checking the new correction against the current target.
         const {record, bytes} = rejected.previousKit, previous = record.fix;
@@ -88,12 +91,12 @@ export function verifyResolution(repo, pins, bundle, rejected) {
       const [source, ...conflicts] = git('merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', head, target);
       const sourceDelta = files(source, fix);
       const reviewDelta = files(reviewed, fix);
-      const allowed = name => !/[\s\\\uFFFD]/.test(name) &&
-        withinTaskPaths(name, rejected.roots) && withinTaskPaths(name, repo.paths);
-      need(files(target, fix).length && sourceDelta.length && reviewDelta.length &&
-        sourceDelta.every(allowed) && reviewDelta.every(allowed), 'The correction is empty or outside the Task');
+      // A rejected loop can contain unrelated edits. Only the original source merge defines the tree outside scope.
+      need(files(target, fix).length && sourceDelta.length && sourceDelta.every(allowed) &&
+        reviewDelta.some(allowed) && (loop || reviewDelta.every(allowed)), 'The correction is empty or outside the Task');
       need(conflicts.every(name => allowed(name) && sourceDelta.includes(name)), 'Unresolved or out-of-scope source conflict');
-      need(reviewConflicts.every(name => allowed(name) && reviewDelta.includes(name)), 'Invalid rejected tree conflict');
+      if (loop) reviewConflicts = reviewConflicts.filter(allowed);
+      need(reviewConflicts.every(name => reviewDelta.includes(name)), 'Invalid rejected tree conflict');
       const resolved = new Set([...conflicts, ...reviewConflicts]);
       if (resolved.size) git('--literal-pathspecs', 'diff', '--check', target, fix, '--', ...resolved);
       return {...correction, tester: rejected.tester};

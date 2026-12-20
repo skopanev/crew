@@ -55,7 +55,9 @@ export async function inspectTester(config, node, parent, repo, pins, id, query)
     equal(released.document.data, {...data, tags: changes.tags}) && contractDigest(released) === contractDigest(node) &&
     contractDigest({...saved, document: {...saved.document, data}}) === contractDigest(node), 'Different Task or attempt history');
   const repair = repairEvidence(config, saved);
-  const ac = [parent.address, parent.current_revision - 1], prior = await at(...ac);
+  const prior = await at(parent.address, parent.current_revision - 1);
+  const claimed = await claimedParent(prior, previous.claim.tasks[0].parent, loop, at);
+  const ac = [parent.address, claimed.current_revision];
   // Older manual rejections had no planning return stage. The release below must change only the holder, tags and attempt.
   const frozen = {...policy};
   if (!Object.hasOwn(previous.config.repairDelivery, 'planStage') && !previous.repairPlanReturn) delete frozen.planStage;
@@ -63,7 +65,8 @@ export async function inspectTester(config, node, parent, repo, pins, id, query)
   const parentTags = prior.document.data.tags ?? [];
   need(repair.run === delivery.run && equal(run.claim.ticket.integrationRepair, repair) &&
     run.repairFailureRequest.workspace === config.workspace && !nodeAssignee(prior) &&
-    run.claim.tasks[0].parent.digest === contractDigest(prior) && contractDigest(prior) === contractDigest(parent) &&
+    run.claim.tasks[0].parent.digest === contractDigest(claimed) && contractDigest(prior) === contractDigest(parent) &&
+    (claimed === prior || equal(prior.relations, parent.relations)) &&
     Array.isArray(parentTags) && !parentTags.includes(policy.exhaustedTag) &&
     equal(parent.document.data, {...prior.document.data, tags: [...parentTags, policy.exhaustedTag]}),
   'Expected only the transfer of the Task stop to its original parent');
@@ -76,6 +79,8 @@ export async function inspectTester(config, node, parent, repo, pins, id, query)
   'Supply a different correction on the pinned target');
   const testerProof = {...source, ...rejected, run: id, reason: repair.reason, launchHash: proof.launch,
     parentTags};
+  if (claimed !== prior) testerProof.priorityChange = [claimed, prior].map(row => ({
+    revision: row.current_revision, priority: row.document.data.priority, digest: contractDigest(row)}));
   return {log: report, previousKit, patch, tester: testerProof, roots: run.claim.ticket.paths};
 }
 
@@ -93,4 +98,20 @@ export function testerReviewPause(config, node, ac, run) {
   const {name, reportHash, manifestHash, bundleHash} = tester;
   return {task: node.address, revision: node.current_revision, parent: ac.address, parentRevision: ac.current_revision,
     digest: group.digest, run: tester.run, name, reportHash, manifestHash, bundleHash};
+}
+
+// A loop can span one priority edit before the stop. Verify the claim against its own revision.
+async function claimedParent(prior, held, loop, at) {
+  const {address, revision} = held;
+  need(address === prior.address && Number.isSafeInteger(revision) && revision > 0, 'Invalid claimed parent');
+  if (revision === prior.current_revision) return prior;
+  need(loop && revision + 1 === prior.current_revision, 'Unexpected parent revision gap');
+  const claimed = await at(address, revision);
+  const old = claimed.document.data, data = prior.document.data;
+  need([old.priority, data.priority].every(value => typeof value === 'string' && value.trim()) &&
+    old.priority !== data.priority && equal(data, {...old, priority: data.priority}) &&
+    equal(claimed.relations, prior.relations) && equal(claimed.document.links, prior.document.links) &&
+    contractDigest({...claimed, document: {...claimed.document, data}}) === contractDigest(prior),
+  'Expected exactly one parent priority change');
+  return claimed;
 }

@@ -101,7 +101,7 @@ export function confirmLoop(config, task, tester) {
 }
 
 // Work only in the temporary bare repository. Rebuild the old tree before moving it to the new target.
-export function loopTree(git, tmp, {tester, patch}, target, tree) {
+export function loopTree(git, tmp, {tester, patch}, target, hasScopedChange) {
   const {previousBase, rejectedTree, patchHash} = tester;
   need(hash(patch) === patchHash, 'Different rejected patch');
   git('merge-base', '--is-ancestor', previousBase, target);
@@ -113,7 +113,7 @@ export function loopTree(git, tmp, {tester, patch}, target, tree) {
   const result = git('merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', base, rejectedTree, target);
   if (result.length > 1) {
     const unchanged = git('merge-tree', '--write-tree', '--no-messages', base, '-Xours', rejectedTree, target);
-    need(unchanged !== tree, 'The resolution repeats the rejected changes');
+    need(hasScopedChange(unchanged), 'The resolution repeats the rejected changes');
   }
   return result;
 }
