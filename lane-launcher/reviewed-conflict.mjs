@@ -8,7 +8,8 @@ import {priorityEdit} from './acceptance-identity.mjs';
 import {bodyDecision} from './body-review.mjs';
 import {bytes} from './host-pressure.mjs';
 import {loopTree} from './review-loop.mjs';
-import {reviewGit} from './review-source.mjs';
+import {reviewGit, unpackResolution} from './review-source.mjs';
+import {wholeTaskPreview, previewInput} from './whole-task-preview.mjs';
 import {refreshPins, inspectConflict, inspectRefresh} from './target-refresh.mjs';
 import {replacedReturn, sameTester} from './return-replacement.mjs';
 import {inspectTester} from './tester-review.mjs';
@@ -50,14 +51,9 @@ export function verifyResolution(repo, pins, bundle, rejected) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'review-conflict-'));
   try {
     const git = reviewGit(tmp, repo, head, rejected?.tester);
-    fs.writeFileSync(path.join(tmp, 'fix.bundle'), bundle, {flag: 'wx', mode: 0o600});
-    git('bundle', 'verify', 'fix.bundle');
-    const ref = git('bundle', 'unbundle', 'fix.bundle');
-    need(ref.startsWith(fix + ' refs/heads/') && !ref.includes('\n') &&
-      (rejected && rejected.tester.kind !== 'refresh_conflict' || git('show', '-s', '--format=%P', fix) === head + ' ' + base) &&
-      git('rev-parse', fix + '^{tree}') === tree,
-    'Wrong conflict resolution or parents');
-    git('check-ref-format', ref.slice(fix.length + 1));
+    unpackResolution(git, tmp, bundle, fix, tree);
+    need(rejected && rejected.tester.kind !== 'refresh_conflict' || git('show', '-s', '--format=%P', fix) === head + ' ' + base,
+      'Wrong conflict resolution or parents');
     git('merge-base', '--is-ancestor', base, target);
     const files = (a, b) => git('diff', '--name-only', '--no-renames', '-z', a, b);
     const correction = {base, fix, tree, merged, bundleHash: pins.bundle_sha256};
@@ -128,15 +124,16 @@ export async function firstConflictStop(parent, tag, at) {
   return {stopRevision: revision - 1, ...priorityEdit(held, parent)};
 }
 
-export async function inspectReviewed(file, run, ac, review) {
-  const {config, worker, policy, configHash, landerHash, failed} = returnSettings(file);
+export async function inspectReviewed(file, run, ac, review, allowPreview = false) {
   const receipt = bytes(path.resolve(review)), pins = JSON.parse(receipt);
+  const preview = previewInput(pins, allowPreview);
+  const {config, worker, policy, configHash, landerHash, failed} = returnSettings(file);
   const refresh = pins.kind === 'target_refresh', conflict = pins.kind === 'refresh_conflict';
   const replace = Object.hasOwn(pins, 'previous_return');
   if (refresh) refreshPins(pins);
   const {task, task_revision: revision, ac_revision: parentRevision, source_head: head, branch, target, target_head: base} = pins;
   need(/^[\w-]+$/.test(run) && /^task:[\w-]+$/.test(task) && /^ac:[\w-]+$/.test(ac) &&
-    pins.status === 'review_only' && (refresh || pins.bundle === task.replace(':', '-') + '.bundle') && (!conflict || replace) &&
+    pins.status === 'review_only' && (refresh || preview || pins.bundle === task.replace(':', '-') + '.bundle') && (!conflict || replace) &&
     [revision, parentRevision].every(n => Number.isSafeInteger(n) && n > 1), 'Expected a pinned review and two revisions');
   const decision = bodyDecision(review, pins);
   const read = (address, at) => api(config, worker, 'joppa_objects', {workspace: config.workspace, address,
@@ -195,6 +192,8 @@ export async function inspectReviewed(file, run, ac, review) {
       equal(original.document.data, {...data, tags: [policy.redTag, policy.exhaustedTag]}) &&
       data.tester?.state === 'passed' && delivery.state === 'pending', 'Expected the original conflict stop transfer');
   }
+  if (preview) return {preview: await wholeTaskPreview({config, configHash, landerHash, node, parent, repo, pins, read, run,
+    review, receipt, log, firstPriorityEdit, attempt})};
   if (!refresh) reviewed = verifyResolution(repo, pins, bytes(path.resolve(path.dirname(review), pins.bundle)), rejected);
   need(!old || sameTester(old.prior.reviewed.tester, reviewed.tester) && Boolean(decision) === Boolean(old.prior.proof.bodyReview),
     'A replacement keeps the route, the source evidence and a fresh body review');
@@ -217,7 +216,8 @@ export async function reviewConflict(file, run, ac, review, expected) {
     const {historicalReview} = await import('./historical-review.mjs');
     return historicalReview(file, run, ac, review, expected);
   }
-  const info = await inspectReviewed(file, run, ac, review);
+  const info = await inspectReviewed(file, run, ac, review, expected === undefined);
+  if (info.preview) return info.preview;
   if (info.plan.reviewed.tester?.kind === 'target_refresh') return applyReturn(info, expected);
   const {node, config, plan, digest} = info, next = structuredClone(node);
   const {delivery} = returnChanges(plan, digest);
@@ -229,7 +229,7 @@ export async function reviewConflict(file, run, ac, review, expected) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [file, run, ac, review, mode, digest, ...rest] = process.argv.slice(2);
   try {
-    need(!rest.length && (mode === '--dry-run' && !digest || mode === '--apply' && /^[0-9a-f]{64}$/.test(digest)),
+    need(!rest.length && (mode === '--dry-run' && digest === undefined || mode === '--apply' && /^[0-9a-f]{64}$/.test(digest)),
       'Use LANDER.json RUN AC REVIEW.json --dry-run or --apply DIGEST');
     console.log(JSON.stringify(await reviewConflict(file, run, ac, review, digest), null, 2));
   } finally { closeJoppaClients(); }

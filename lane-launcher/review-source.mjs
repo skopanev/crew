@@ -35,3 +35,12 @@ export function reviewGit(tmp, repo, head, tester, allowClean = false) {
   }
   return git;
 }
+
+export function unpackResolution(git, tmp, bundle, fix, tree) {
+  fs.writeFileSync(path.join(tmp, 'fix.bundle'), bundle, {flag: 'wx', mode: 0o600});
+  git('bundle', 'verify', 'fix.bundle');
+  const ref = git('bundle', 'unbundle', 'fix.bundle');
+  need(ref.startsWith(fix + ' refs/heads/') && !ref.includes('\n') &&
+    git('rev-parse', fix + '^{tree}') === tree, 'Wrong conflict resolution or parents');
+  git('check-ref-format', ref.slice(fix.length + 1));
+}

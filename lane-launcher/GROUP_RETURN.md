@@ -197,3 +197,27 @@ Never recreate a tag or claim a past transfer. Do not select this route for an o
 5. Check the saved receipt and exact Task revision before normal admission. The operator controls the exclusion.
    The parent stays at its current revision. Only the reviewed delivery marker changes.
    The next claim must import the pinned correction and pass normal review and fresh testing.
+
+## Preview a whole Task after the target adds a conflict
+
+Run `bun run repair:review LANDER.json RUN AC REVIEW.json --dry-run`.
+This preview covers the first archived Lander conflict after two attempts.
+The Task must still have its original pending delivery and one linked Test.
+The parent must keep its stop. One later priority edit is permitted.
+
+1. Set `kind` to `whole_task_preview` and `status` to `review_only`.
+   Supply `task`, `task_revision`, `ac_revision`, `repository`, `branch`, `source_head`, `target` and `target_head`.
+   Set `base` to the archived conflicting head. Keep it separate from the current target.
+2. Supply `source`, `source_revision`, `test` and `test_revision` for the policy and the sibling Test.
+   Set `step` to a positive integer. Put the exact unique instruction in `before` and its proposed replacement in `after`.
+   Both strings must fit on one line. The preview keeps the stored Task body unchanged.
+3. List all source paths in `paths`, sorted by name from the common ancestor to the source head.
+   Omit all bundle fields for the first check. Expect `BUNDLE_REQUIRED`.
+4. To check a correction, include `bundle`, `bundle_sha256`, `fix`, `fix_tree` and `expected_tree` together.
+   Use the sibling file `task-ID.bundle`. Give the fix two parents in order, source head then current target.
+   Both tree fields must identify the resulting tree. Resolve every current conflict. Preserve all other automatic merge results.
+5. Expect `REVIEW_REQUIRED` after the bundle checks. An independent reviewer must check the proposed instruction, policy, Test and entire tree together.
+   Any later authorization must bind the same subject hash and require a separate operator decision.
+
+Both results have `applicable: false`. The command refuses `--apply`. It cannot approve, queue or publish work.
+Keep the stop, counters and history. Require a fresh full Tester run before landing.
