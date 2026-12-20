@@ -6,7 +6,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {repositoryGit} from './publication-guard.mjs';
 import {contractDigest} from './joppa-common.mjs';
 import {nodeAssignee} from './joppa-nodes.mjs';
-import {checkPrevious} from './return-replacement.mjs';
+import {replacementRoute} from './return-replacement.mjs';
 
 export const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 export const need = (condition, message) => {
@@ -152,15 +152,9 @@ export function groupEvidence(config, node, contract) {
   need((marker.reviewed === true) === Boolean(plan.reviewed), 'Inconsistent manual review marker');
   const tester = plan.reviewed?.tester;
   if (plan.reviewed) {
-    const data = node.document.data, refresh = tester?.kind === 'target_refresh', conflict = tester?.kind === 'refresh_conflict';
+    const data = node.document.data, refresh = tester?.kind === 'target_refresh';
     const pins = JSON.parse(plain(path.join(folder, 'receipt.json')));
-    need(refresh === (pins.kind === 'target_refresh') && conflict === (pins.kind === 'refresh_conflict') &&
-      Object.hasOwn(plan, 'previous') === Object.hasOwn(pins, 'previous_return') && (!conflict || Boolean(plan.previous)),
-    'Inconsistent target refresh marker');
-    if (plan.previous) {
-      need(pins.previous_return === plan.previous.digest && pins.task_revision === plan.revision, 'Different replaced return');
-      checkPrevious(config, plan);
-    }
+    const conflict = replacementRoute(config, plan, pins, tester);
     if (refresh) {
       need(pins.task_revision === plan.revision && !plan.proof.bodyReview &&
         pins.tester_key === data.tester.key && tester.key === pins.tester_key && tester.sourceHash === pins.source_sha256 &&
@@ -215,8 +209,7 @@ export function groupEvidence(config, node, contract) {
       path.join('/workspace', path.basename(config.sourceRoot), path.relative(config.sourceRoot, folder)),
     group: {base: plan.base, target: plan.target, pins: plan.pins, digest: marker.digest,
       ...(plan.reviewed ? {reviewed: plan.reviewed, attempt: plan.attempt, reviewParent: plan.guards[1],
-        parentDigest: plan.parentDigest} : {}),
-      ...(plan.previous ? {previous: plan.previous} : {}),
+        parentDigest: plan.parentDigest, ...(plan.previous && {previous: plan.previous})} : {}),
       ...(plan.sizeRefusal ? {sizeRefusal: true} : {}),
       ...(plan.sizeRefresh ? {sizeParent: plan.guards[1]} : {}),
       ...(plan.last ? {last: plan.last} : {}),

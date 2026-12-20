@@ -60,8 +60,12 @@ Crew checks the old plan, receipt and log by their digests. The Task must be exa
 It must have no assignee, no reserved manual kit and no change other than the old marker. This proves no claim or import.
 The parent may show one stop release, or one release and one new stop with only the tag changed.
 Pin `ac_revision` to the old guard after one release, or to the live revision after a new stop.
+The target branch, workspace and server stay the same. The new target head must differ from the old base.
 Crew repeats the original checks on the old Task and parent revisions. It checks the new pins on fresh refs and trees.
-The route stays the same: a manual correction or a review loop needs a new correction on the new target.
+The parent relations must stay the same across the release and the new stop.
+The route and the source evidence stay the same: a manual correction or a review loop needs a new correction on the new target.
+A rejected manual kit is replayed from its archive folder and native run artifacts. Crew does not move the files back.
+A manual route with a body review needs a fresh body review of the new correction.
 
 A target refresh with a real conflict on the new target uses `kind: refresh_conflict`.
 The pins add `fix`, `fix_tree`, `base`, `bundle` and `bundle_sha256`. `base` and `target_head` are the new target.

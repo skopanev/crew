@@ -9,7 +9,7 @@ import {bytes} from './host-pressure.mjs';
 import {loopTree} from './review-loop.mjs';
 import {reviewGit} from './review-source.mjs';
 import {refreshPins, inspectConflict, inspectRefresh} from './target-refresh.mjs';
-import {replacedReturn} from './return-replacement.mjs';
+import {replacedReturn, sameTester} from './return-replacement.mjs';
 import {inspectTester} from './tester-review.mjs';
 import {groupFolder, hash, need, verifyPins} from './group-repair.mjs';
 import {applyReturn, returnChanges, returnSettings} from './group-return.mjs';
@@ -141,9 +141,7 @@ export async function inspectReviewed(file, run, ac, review) {
     log = tested.log;
   } else if (['rejection_sha256', 'review_loop_sha256', 'gate_sha256'].some(key => Object.hasOwn(pins, key))) {
     const query = (method, args) => api(config, worker, method, {workspace: config.workspace, ...args});
-    rejected = await inspectTester(config, subject, stopped, repo, pins, run, query, decision);
-    need(!old || old.prior.reviewed.tester && rejected.tester.kind === old.prior.reviewed.tester.kind,
-      'A replacement keeps the review route');
+    rejected = await inspectTester(config, subject, stopped, repo, pins, run, query, decision, old?.prior.reviewed.tester?.name);
     log = rejected.log;
   } else {
     need(!replace, 'Only a Tester return can be replaced');
@@ -166,6 +164,8 @@ export async function inspectReviewed(file, run, ac, review) {
       data.tester?.state === 'passed' && delivery.state === 'pending', 'Expected the original conflict stop transfer');
   }
   if (!refresh) reviewed = verifyResolution(repo, pins, bytes(path.resolve(path.dirname(review), pins.bundle)), rejected);
+  need(!old || sameTester(old.prior.reviewed.tester, reviewed.tester) && Boolean(decision) === Boolean(old.prior.proof.bodyReview),
+    'A replacement keeps the route, the source evidence and a fresh body review');
   const proof = {receiptHash: hash(receipt), logHash: hash(log)};
   if (decision) proof.bodyReview = decision;
   const plan = {schema: 1, workspace: config.workspace, server: config.joppa.url, run, task, revision,

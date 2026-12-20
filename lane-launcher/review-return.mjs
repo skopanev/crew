@@ -12,7 +12,7 @@ import {hash, need, plain, groupFolder} from './group-repair.mjs';
 import {hostWriterGone} from './host-cleanup.mjs';
 import {confirmRefresh} from './target-refresh.mjs';
 import {confirmLoop} from './review-loop.mjs';
-import {checkPrevious, previousPlan} from './return-replacement.mjs';
+import {checkReplacedImport} from './return-replacement.mjs';
 import {read} from './initial-evidence.mjs';
 import {exists} from './host-pressure.mjs';
 import {laneAssignee} from './claim-files.mjs';
@@ -48,11 +48,7 @@ export function requireReplacement(config, node, group, imported) {
 export function requireReviewedImport(config, node, group, imported, parent, workflow) {
   if (group.reviewed.tester?.kind === 'target_refresh') return confirmRefresh(config, node, parent, group, imported, checkedRun, workflow);
   const input = files(config, node.address), revision = node.current_revision + (nodeAssignee(node) ? 0 : 1);
-  if (group.previous) {
-    const marker = node.document.data.delivery.group_return, {plan} = previousPlan(config, marker);
-    need(marker.digest === group.digest && equal(plan.previous, group.previous), 'The replaced return changed');
-    checkPrevious(config, plan);
-  }
+  if (group.previous) checkReplacedImport(config, node, group);
   if (group.reviewed.tester?.kind === 'review_loop') confirmLoop(config, node.address, group.reviewed.tester);
   else if (group.reviewed.tester && group.reviewed.tester.kind !== 'refresh_conflict') {
     const {name, manifestHash, bundleHash, reportHash} = group.reviewed.tester;
@@ -212,11 +208,14 @@ export async function rejectionProof(settings, launch, node, prior, repo, report
   return {repair, saved, rejection, packet, roots: run.claim.ticket.paths};
 }
 
-export function rejectedKit(config, saved, repair, run, proof, target, reportHash, correction) {
-  const task = saved.address;
-  const {dir, key, reserved, open, bundle} = files(config, task);
-  need(!exists(open) && reserved.length === 1, 'Expected only the rejected reservation');
-  const raw = read(path.join(dir, reserved[0])), original = JSON.parse(raw), base = original.base;
+// archived names the run of a rejected kit that an approved return moved to the rejected archive.
+export function rejectedKit(config, saved, repair, run, proof, target, reportHash, correction, archived) {
+  const task = saved.address, {dir, key, reserved: live, open, bundle: liveBundle} = files(config, task);
+  const folder = archived ? path.join(dir, 'rejected', key, archived) : dir;
+  const reserved = archived ? [key + '.reserved-' + archived + '.json'] : live, bundle = path.join(folder, key + '.bundle');
+  need(archived ? /^[\w-]+$/.test(archived) && !live.length && fs.realpathSync(folder) === folder :
+    !exists(open) && live.length === 1 && bundle === liveBundle, 'Expected only the rejected reservation');
+  const raw = read(path.join(folder, reserved[0])), original = JSON.parse(raw), base = original.base;
   const name = reserved[0].slice(key.length + '.reserved-'.length, -5), digest = hash(raw);
   const artifact = file => read(path.join(run.runFolder, name, 'artifacts', file));
   need(/^[\w-]+$/.test(name), 'Invalid rejected run name');

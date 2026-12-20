@@ -12,6 +12,14 @@ import {repairContract} from './repair-delivery.mjs';
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const tags = row => row.document.data.tags ?? [];
 const untagged = row => ({...row.document.data, tags: null});
+const SOURCE = ['evidence', 'sourceRun', 'sourceHash', 'sourceTree', 'receiptHash', 'inputHash', 'stateHash', 'parentTags', 'reason'];
+
+// A manual route replays the same rejection proof. A refresh route keeps the same Tester source and key.
+export function sameTester(prior, next) {
+  if (!prior || !next) return false;
+  if (!['target_refresh', 'refresh_conflict'].includes(next.kind)) return equal(prior, next);
+  return prior.kind === 'target_refresh' && prior.key === next.key && SOURCE.every(key => equal(prior[key], next[key]));
+}
 
 // The stored evidence of a reviewed return, checked by the digests in its marker.
 export function previousPlan(config, marker) {
@@ -44,6 +52,8 @@ export async function replacedReturn(config, at, node, parent, pins) {
   const previous = previousPlan(config, marker), prior = previous.plan;
   const [[task, revision], [ac, stop]] = prior.guards;
   need(prior.task === node.address && task === node.address && revision === prior.revision && ac === parent.address &&
+    prior.workspace === config.workspace && prior.server === config.joppa?.url && prior.target === pins.target &&
+    prior.base !== pins.target_head &&
     node.document.parent === ac && Number.isSafeInteger(revision) && Number.isSafeInteger(stop) &&
     node.current_revision === revision + 1 && pins.task_revision === node.current_revision && !nodeAssignee(node) &&
     equal(prior.delivery, delivery) && equal(prior.pins, [{address: task, head: delivery.head, branch: delivery.branch}]) &&
@@ -62,7 +72,7 @@ export async function replacedReturn(config, at, node, parent, pins) {
     equal(parentTags, prior.reviewed.tester?.parentTags ?? parentTags), 'Different stopped parent');
   // Every later parent revision changes only the stop tag. A separate release must still follow the new guard.
   const same = (row, expected) => !nodeAssignee(row) && contractDigest(row) === prior.parentDigest &&
-    equal(untagged(row), untagged(stopped)) && equal(tags(row), expected);
+    equal(row.relations, stopped.relations) && equal(untagged(row), untagged(stopped)) && equal(tags(row), expected);
   let guard = stop;
   if (parent.current_revision === stop + 1) need(same(parent, parentTags), 'The parent changed beyond its stop release');
   else {
@@ -75,13 +85,35 @@ export async function replacedReturn(config, at, node, parent, pins) {
     node: before, parent: stopped, guard};
 }
 
-// Claim and import bind the new return to the unchanged old evidence.
+// Claim and import bind the new return to the unchanged old evidence on a moved target.
 export function checkPrevious(config, plan) {
   const prior = previousPlan(config, {...plan.previous, reviewed: true}).plan;
   const [ac, stop] = prior.guards[1], kind = plan.reviewed?.tester?.kind;
   need(plan.reviewed && prior.task === plan.task && prior.revision + 1 === plan.revision &&
+    prior.workspace === plan.workspace && prior.server === plan.server && prior.target === plan.target &&
+    prior.base !== plan.base && sameTester(prior.reviewed.tester, plan.reviewed.tester) &&
     equal(prior.delivery, plan.delivery) && equal(prior.pins, plan.pins) && equal(prior.attempt, plan.attempt) &&
     prior.repairContract === plan.repairContract && prior.parentDigest === plan.parentDigest &&
     plan.guards[1][0] === ac && [stop, stop + 2].includes(plan.guards[1][1]) &&
     (kind !== 'refresh_conflict' || prior.reviewed.tester?.kind === 'target_refresh'), 'The previous return changed');
+}
+
+// groupEvidence: the receipt kind and the replaced return agree with the plan. Returns true for a conflict refresh.
+export function replacementRoute(config, plan, pins, tester) {
+  const conflict = tester?.kind === 'refresh_conflict';
+  need((tester?.kind === 'target_refresh') === (pins.kind === 'target_refresh') && conflict === (pins.kind === 'refresh_conflict') &&
+    Object.hasOwn(plan, 'previous') === Object.hasOwn(pins, 'previous_return') && (!conflict || Boolean(plan.previous)),
+  'Inconsistent target refresh marker');
+  if (plan.previous) {
+    need(pins.previous_return === plan.previous.digest && pins.task_revision === plan.revision, 'Different replaced return');
+    checkPrevious(config, plan);
+  }
+  return conflict;
+}
+
+// The import reads the current plan again by its marker and checks the replaced return.
+export function checkReplacedImport(config, node, group) {
+  const marker = node.document.data.delivery.group_return, {plan} = previousPlan(config, marker);
+  need(marker.digest === group.digest && equal(plan.previous, group.previous), 'The replaced return changed');
+  checkPrevious(config, plan);
 }

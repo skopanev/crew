@@ -13,8 +13,8 @@ import {failedRepairChanges, repairEvidence} from './repair-delivery.mjs';
 import {checkNativeRepair, reviewLoop} from './review-loop.mjs';
 import {rejectedKit, stopped} from './review-return.mjs';
 
-function rejection(config, saved, repair, run, proof, reportHash) {
-  const kit = rejectedKit(config, saved, repair, run, proof, run.recoveryBase, reportHash);
+function rejection(config, saved, repair, run, proof, reportHash, archived) {
+  const kit = rejectedKit(config, saved, repair, run, proof, run.recoveryBase, reportHash, undefined, archived);
   const {name, artifact, report, record, feedback, claim, correction} = kit;
   const dir = path.join(run.runFolder, name), text = file => read(path.join(dir, file)).toString();
   checkNativeRepair(config, run, repair, dir, claim, JSON.parse(artifact('integration-repair-prepared.json')));
@@ -25,7 +25,7 @@ function rejection(config, saved, repair, run, proof, reportHash) {
     rejectedTree: correction.merged, rejectedFixTree: correction.tree, reviewHash: hash(JSON.stringify(review))}};
 }
 
-export async function inspectTester(config, node, parent, repo, pins, id, query, decision) {
+export async function inspectTester(config, node, parent, repo, pins, id, query, decision, archived) {
   const policy = config.repairDelivery, field = policy.attemptField;
   const {delivery, tester} = node.document.data, attempt = node.document.data[field], task = node.address;
   const owner = laneAssignee(id), file = path.join(config.stateDir, 'runs', id, 'launch.json');
@@ -73,7 +73,7 @@ export async function inspectTester(config, node, parent, repo, pins, id, query,
     equal(parent.document.data, {...prior.document.data, tags: [...parentTags, policy.exhaustedTag]}),
   'Expected only the transfer of the Task stop to its original parent');
   const {report, previousKit, patch, rejected} = loop ? reviewLoop(config, run, pins.review_loop_sha256, pins.gate_sha256) :
-    rejection(config, saved, repair, run, proof, pins.rejection_sha256);
+    rejection(config, saved, repair, run, proof, pins.rejection_sha256, archived);
   const source = testerSource(config, delivery, repair.evidence);
   need(proof.launch === hash(launch) && pins.bundle_sha256 !== rejected.bundleHash &&
     ![rejected.rejectedTree, rejected.rejectedFixTree, source.sourceTree].includes(pins.fix_tree) &&
