@@ -159,8 +159,18 @@ These repository options are independent. Omit both to keep the previous timing 
 }
 ```
 
-With either option, `gateTimeoutSeconds` limits the complete gate plan, including waits, samples and confirmation.
+By default, `gateTimeoutSeconds` limits the complete gate plan, including waits, samples and confirmation.
 The workflow deadline can shorten this limit. A sample alone cannot authorize a push.
+
+For a separate wait limit, set `gateWaitSeconds` to a positive integer with `gateResourceIndex`.
+The full gate then uses `gateWaitSeconds` plus the sum of `gateTimeouts`, subject to the workflow deadline.
+Only the resource command receives the remaining gate time in `gate_timeout_seconds`, rounded up to whole seconds.
+The absolute deadline still applies. Keep `gateTimeoutSeconds` for other commands and separate checks.
+
+If the command reports allocation after some work, set `gateMarkerGraceSeconds` (default zero).
+The engine waits for the marker for at most the wait limit plus this grace period.
+The grace period cannot exceed the command timeout. It adds no time to the gate or to the command.
+The allocation time must fit the wait limit. The engine allows up to one second of rounding within the grace period.
 
 Set `gateResourceIndex` to the zero-based index of the command that writes the configured JUnit report.
 Only that command gets a unique absolute `CREW_GATE_RESOURCE_FILE` inside `CREW_TEST_REPORT_DIR`.

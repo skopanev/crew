@@ -47,12 +47,22 @@ export function settings(root) {
   require(repo.gateResourceIndex === undefined || Number.isSafeInteger(repo.gateResourceIndex) &&
     repo.gateResourceIndex >= 0 && repo.gateResourceIndex < repo.gateCommands.length && repo.gateTimeouts && repo.testReport,
     'gateResourceIndex needs a valid command index, gateTimeouts and testReport');
+  if (repo.gateWaitSeconds !== undefined) {
+    require(repo.gateResourceIndex !== undefined && Number.isSafeInteger(repo.gateWaitSeconds) && repo.gateWaitSeconds > 0,
+      'gateWaitSeconds needs a resource command and a positive integer');
+    const total = repo.gateTimeouts.reduce((sum, seconds) => sum + seconds, repo.gateWaitSeconds);
+    require(total * 1000 + 30000 <= 2147483647, 'Resource gate exceeds the process timer range');
+  }
+  require(repo.gateMarkerGraceSeconds === undefined || repo.gateWaitSeconds !== undefined &&
+    Number.isSafeInteger(repo.gateMarkerGraceSeconds) && repo.gateMarkerGraceSeconds >= 0 &&
+    repo.gateMarkerGraceSeconds <= repo.gateTimeouts[repo.gateResourceIndex],
+    'gateMarkerGraceSeconds needs gateWaitSeconds and must fit within the resource command timeout');
   require(repo.retryFailedFileFirst === undefined || typeof repo.retryFailedFileFirst === 'boolean',
     'retryFailedFileFirst must be boolean');
   require(!repo.retryFailedFileFirst || repo.notReproduced && !repo.noNewRed,
     'retryFailedFileFirst needs notReproduced and cannot use noNewRed');
   require(!(repo.retryFailedFileFirst || repo.gateResourceIndex !== undefined) || repo.gateTimeoutSeconds,
-    'Resource waits and file confirmation need a total gateTimeoutSeconds limit');
+    'Resource waits and file confirmation need a gateTimeoutSeconds limit');
   require(repo.prepushTimeoutSeconds === undefined || Number.isSafeInteger(repo.prepushTimeoutSeconds) && repo.prepushTimeoutSeconds > 0,
     'prepushTimeoutSeconds must be positive');
   if (repo.compilerFailurePatterns !== undefined) require(Array.isArray(repo.compilerFailurePatterns) &&

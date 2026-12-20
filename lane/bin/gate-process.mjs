@@ -58,6 +58,16 @@ export async function execute(argv, log, seconds, {structured = false, sample = 
   const cap = Number(process.env.GATE_DEADLINE_MS || Infinity), start = Date.now();
   if (!(cap > start)) throw Object.assign(new Error('Gate budget exhausted'), {code: 124});
   const env = {...process.env};
+  const separate = resourceFile && env.LANDER_GATE_METADATA && env.GATE_RESOURCE_WAIT_MS;
+  const wait = separate ? Number(env.GATE_RESOURCE_WAIT_MS) : Infinity;
+  const grace = separate ? Number(env.GATE_MARKER_GRACE_MS) : 0;
+  delete env.GATE_RESOURCE_WAIT_MS;
+  delete env.GATE_MARKER_GRACE_MS;
+  if (separate) {
+    if (!Number.isSafeInteger(wait) || wait <= 0 || !Number.isSafeInteger(grace) || grace < 0 || !Number.isFinite(cap))
+      throw new Error('Invalid resource wait budget');
+    env.gate_timeout_seconds = String(Math.ceil((cap - start) / 1000));
+  }
   const host = env.LANE_RUNTIME === 'host';
   delete env.CREW_HOST_BUILD_ID;
   if (build) env.CREW_HOST_BUILD_ID = build.id;
@@ -113,10 +123,14 @@ export async function execute(argv, log, seconds, {structured = false, sample = 
     const remainingTime = () => {
       const now = Date.now();
       if (!resourceFile) return Math.min(cap - now, deadline - performance.now());
+      if (!resource && now > start + wait + grace) return 0;
       try { resource = resourceMarker(resourceFile, start, now, resource); }
       catch (error) { invalid = true; console.error('Resource marker refused:', error.message); }
-      const end = resource?.acquired_at_ms + seconds * 1000;
-      return Math.min(cap, end || Infinity) - now;
+      // A phased runner can publish its allocation time after some work. Only the marker gets the grace period.
+      // Allow one second of rounding inside that period for runners that report whole seconds.
+      if (resource?.wait_ms > wait + Math.min(grace, 1000)) return 0;
+      const end = resource?.acquired_at_ms === undefined ? start + wait + grace : resource.acquired_at_ms + seconds * 1000;
+      return Math.min(cap, end) - now;
     };
     const schedule = () => {
       const remaining = remainingTime();

@@ -21,6 +21,7 @@ export function environment(state, repo, attempt) {
     project_dir: repo.path, module_name: '.', gate_commands: JSON.stringify(repo.gateCommands),
     gate_timeout_seconds: String(repo.gateTimeoutSeconds || 900), VERIFY_ONLY: 'false',
     LANE_TEST_BINDINGS_REQUIRED: 'false',
+    GATE_RESOURCE_WAIT_MS: '', GATE_MARKER_GRACE_MS: '',
     GATE_RESOURCE_INDEX: String(repo.gateResourceIndex ?? ''), GATE_DEADLINE_MS: '', CREW_GATE_RESOURCE_FILE: '',
     GATE_RETRY_FILE_FIRST: !repo.failureReviewFolder && repo.retryFailedFileFirst ? '1' : '',
     // An inherited host flag must not enable the comparison for another repository.
@@ -34,12 +35,16 @@ export function runGate(state, repo, attempt, log, commands, extraEnv = {}, cand
   const controlled = full && (repo.retryFailedFileFirst || repo.gateResourceIndex !== undefined);
   const prepush = full && candidate && repo.prepushFailure;
   const now = Date.now();
-  const budget = controlled ? Math.min(repo.gateTimeoutSeconds * 1000, (state.checkDeadline || Infinity) - now)
+  const separate = full && repo.gateWaitSeconds !== undefined;
+  const total = separate ? repo.gateWaitSeconds * 1000 + gateBudget(repo) : repo.gateTimeoutSeconds * 1000;
+  const budget = controlled ? Math.min(total, (state.checkDeadline || Infinity) - now)
     : gateBudget(repo, commands, full ? state.resumeReceipt : null);
   if (controlled && budget <= 0) return {passed: false, infrastructure: 'GATE_BUDGET_LOW'};
   const env = {...environment(state, repo, attempt),
     ...(full ? {} : {test_report: '', NO_NEW_RED: '', NOT_REPRODUCED: '', GATE_RETRY_FILE_FIRST: '', GATE_RESOURCE_INDEX: ''}),
     ...(controlled ? {GATE_DEADLINE_MS: String(now + budget)} : {}),
+    ...(separate ? {GATE_RESOURCE_WAIT_MS: String(repo.gateWaitSeconds * 1000),
+      GATE_MARKER_GRACE_MS: String((repo.gateMarkerGraceSeconds ?? 0) * 1000)} : {}),
     ...extraEnv, GATE_PREPUSH_EXIT: prepush && (controlled || prepush.early) ? String(prepush.exitCode) : '',
     LANDER_GATE_METADATA: path.join(attempt, 'gate-metadata.json'), gate_commands: JSON.stringify(commands),
     ...(full ? {GATE_CHECKPOINT_DIR: state.checkpoint?.proofFolder || '',
