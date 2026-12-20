@@ -1,3 +1,4 @@
+import {testerRepairReturn} from './tester-repair-return.mjs';
 // A configured red pending branch keeps its Task and its reviewed scope during integration repair.
 import {groupEvidence, verifyPins} from './group-repair.mjs';
 import {deferConflictingRepair} from './repair-conflict.mjs';
@@ -28,12 +29,17 @@ export const terminalTester = tester => ['passed', 'failed'].includes(tester?.st
   (tester.lease == null || typeof tester.lease.expires_at === 'string' &&
     Date.parse(tester.lease.expires_at) <= Date.now() && /^[a-f0-9]{64}$/.test(tester.result_sha256));
 
-function sameRepairContract(original, node, policy, expected, {input, state, name}) {
+function sameRepairContract(original, node, policy, expected, {input, state, name, config, actualArtifacts}) {
   if (repairContract(original, policy) === expected) return true;
   const saved = original.document.data, {tester, delivery} = node.document.data;
   if (input.source !== 'tester' || state.source !== 'tester' || delivery.source !== 'tester' ||
       delivery.state !== 'repair' || delivery.run !== name || saved.commit !== delivery.head ||
       !isDeepStrictEqual(saved.delivery, delivery)) return false;
+  if (saved.tester?.state === 'failed' && terminalTester(saved.tester) && stoppedTester(tester)) {
+    return original.kind === node.kind && original.document.present && node.document.present && node.historical === false &&
+      repairContract(original, policy, true) === repairContract(node, policy, true) &&
+      testerRepairReturn(config, node, original, actualArtifacts, state.failed[node.address], state.repository);
+  }
   if (!stoppedTester(saved.tester) || !stoppedTester(tester) || name !== 'tester-' + saved.tester.stopped_token ||
       saved.tester.key === tester.key || saved.tester.stopped_token === tester.stopped_token) return false;
   if (original.kind !== node.kind || original.document.present !== true || node.document.present !== true ||
@@ -106,7 +112,7 @@ export function repairEvidence(config, node) {
       if (!original || original.document?.data?.delivery?.branch !== delivery.branch ||
           original.document.data.delivery.head !== delivery.head || state.repository !== repo.id || state.target !== delivery.target ||
           !state.failed?.[node.address] || !state.pins?.some(pin => pin.address === node.address && pin.head === delivery.head && pin.branch === delivery.branch)) return null;
-      if (!sameRepairContract(original, node, policy, expected, {input, state, name})) {
+      if (!sameRepairContract(original, node, policy, expected, {input, state, name, config, actualArtifacts})) {
         contractChanged = true;
         return null;
       }
