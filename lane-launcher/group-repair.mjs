@@ -37,7 +37,7 @@ export async function verifyPins(config, repo, group) {
 }
 
 // Only a confirmed infrastructure release can advance the exact pair of allowed revisions.
-export function recordGroupRelease(run, claim, node, reply) {
+export function groupReleaseRecord(run, claim, node, reply) {
   const {group_return, admission_return} = node.document.data.delivery;
   const marker = admission_return ?? group_return;
   const request = run.repairFailureRequest;
@@ -54,6 +54,11 @@ export function recordGroupRelease(run, claim, node, reply) {
   const bytes = JSON.stringify({task: claim.address, digest: marker.digest, request: request.request_id,
     claim: claim.revision, released: revision, contract: claim.digest,
     count: command.data.infra_failures, attempt: node.document.data[run.config.repairDelivery.attemptField]});
+  return {file, bytes};
+}
+
+export function recordGroupRelease(run, claim, node, reply) {
+  const {file, bytes} = groupReleaseRecord(run, claim, node, reply);
   try { fs.writeFileSync(file, bytes, {mode: 0o600, flag: 'wx'}); }
   catch (error) { if (error.code !== 'EEXIST') throw error; }
   need(plain(file).toString() === bytes, 'Different infrastructure release already recorded');

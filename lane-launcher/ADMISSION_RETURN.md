@@ -115,3 +115,21 @@ Every later check follows this link. The current plan must match the current set
 The original plan must match its digests, module digest and repeated decision.
 Crew repeats the original control on the original Task with the current module. The result must equal the stored decision.
 A later refresh keeps the transition plan as its previous plan. A second transition is refused.
+
+## Recover a missing infrastructure release
+
+Use this command only for the third infrastructure failure of an admission repair.
+The Task must still be free at the release revision. The owning AC must still have its original stop.
+The first two release records must exist. The repair attempt field must be absent.
+
+1. Get the original batch receipt export and its SHA256 from the server operator.
+   Keep the file private with mode `0600`. Use the workspace UUID from the server.
+2. Use the run directory name as `RUN`. Use the Task revision after release as `REVISION`.
+   Run `bun run repair:release LANDER.json RUN TASK REVISION WORKSPACE_UUID RECEIPT.json RECEIPT_SHA256 --dry-run`.
+3. Check the request ID, journal positions, parent revision, file path and digest against the approved evidence.
+   The digest covers the exact bytes of the missing record.
+4. To restore the record, replace `--dry-run` with `--apply DIGEST` after approval.
+   The command repeats the checks and creates only the release file. It accepts an identical file and refuses different bytes.
+
+The command never resends the batch or changes the Task, AC or counters.
+The parent stop still blocks admission. Repeat `repair:admission:check` after the owner clears the stop.

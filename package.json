@@ -20,6 +20,7 @@
     "flow:recover": "bun planning-joppa/interrupted-recovery.mjs",
     "flow:recover-claim": "bun planning-joppa/interrupted-claim.mjs",
     "repair:admission": "bun lane-launcher/admission-return.mjs",
+    "repair:release": "bun lane-launcher/recover-release.mjs",
     "repair:admission:check": "bun lane-launcher/admission-check.mjs",
     "repair:size": "bun lane-launcher/size-return.mjs",
     "repair:last": "bun lane-launcher/last-member.mjs",
