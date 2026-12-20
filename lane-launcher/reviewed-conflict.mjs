@@ -111,6 +111,27 @@ export function verifyResolution(repo, pins, bundle, rejected) {
   } finally { fs.rmSync(tmp, {recursive: true, force: true}); }
 }
 
+// A first conflict transfer can precede one priority edit. Never search for an older matching stop.
+export async function firstConflictStop(parent, tag, at) {
+  const {address, current_revision: revision} = parent;
+  const held = await at(address, revision - 1);
+  const tags = [tag], current = parent.document.data;
+  const edited = equal(held.document.data.tags, tags);
+  const stopped = edited ? held : parent;
+  const before = edited ? await at(address, revision - 2) : held;
+  need(!nodeAssignee(before) && !nodeAssignee(stopped) && !nodeAssignee(parent) &&
+    equal(before.document.data.tags ?? [], []) && equal(stopped.document.data, {...before.document.data, tags}) &&
+    equal(before.relations, stopped.relations) && contractDigest(before) === contractDigest(stopped),
+  'Expected the original conflict stop transfer');
+  if (!edited) return;
+  const from = held.document.data.priority, to = current.priority;
+  const reverted = {...parent, document: {...parent.document, data: {...current, priority: from}}};
+  need([from, to].every(value => typeof value === 'string' && value.trim()) && from !== to &&
+    equal(current, {...held.document.data, priority: to}) && equal(held.relations, parent.relations) &&
+    contractDigest(held) === contractDigest(reverted), 'Expected only a priority edit after the first stop');
+  return {stopRevision: revision - 1, from, to, previousDigest: contractDigest(held), currentDigest: contractDigest(parent)};
+}
+
 export async function inspectReviewed(file, run, ac, review) {
   const {config, worker, policy, configHash, landerHash, failed} = returnSettings(file);
   const receipt = bytes(path.resolve(review)), pins = JSON.parse(receipt);
@@ -150,7 +171,7 @@ export async function inspectReviewed(file, run, ac, review) {
     delivery.head === head && delivery.branch === branch && data.commit === head &&
     config.laneRuntime === 'host' && config.deferredOutcome?.module && config.deferredOutcome.artifact === 'tester-offer.json',
   'Expected the original exhausted delivery and the exact transfer of its stop to the parent');
-  let log, rejected, reviewed;
+  let log, rejected, reviewed, firstPriorityEdit;
   if (refresh) {
     ({reviewed, log} = await inspectRefresh(config, subject, stopped, pins, run));
   } else if (conflict) {
@@ -172,13 +193,9 @@ export async function inspectReviewed(file, run, ac, review) {
       history.item_revisions[task] === revision - 1 && history.failed_tasks[task] === 'MERGE_CONFLICT' &&
       !history.landed_tasks.includes(task) && history.merge_order.some(entry => entry.head === pins.base),
     'No matching archived conflict');
-    const original = await read(task, revision - 1), prior = await read(ac, parentRevision - 1);
-    for (const [current, old, id, rev] of [[node, original, task, revision], [parent, prior, ac, parentRevision]]) {
-      need(old.address === id && old.document.revision === rev - 1 && old.document.present &&
-        !nodeAssignee(old) && contractDigest(current) === contractDigest(old),
-      'The archived or current revision changed');
-    }
-    need(equal(prior.document.data.tags ?? [], []) && equal(parent.document.data, {...prior.document.data, tags: [policy.exhaustedTag]}) &&
+    const original = await at(task, revision - 1);
+    firstPriorityEdit = await firstConflictStop(parent, policy.exhaustedTag, at);
+    need(!nodeAssignee(original) && contractDigest(original) === contractDigest(node) &&
       equal(original.document.data, {...data, tags: [policy.redTag, policy.exhaustedTag]}) &&
       data.tester?.state === 'passed' && delivery.state === 'pending', 'Expected the original conflict stop transfer');
   }
@@ -186,6 +203,7 @@ export async function inspectReviewed(file, run, ac, review) {
   need(!old || sameTester(old.prior.reviewed.tester, reviewed.tester) && Boolean(decision) === Boolean(old.prior.proof.bodyReview),
     'A replacement keeps the route, the source evidence and a fresh body review');
   const proof = {receiptHash: hash(receipt), logHash: hash(log)};
+  if (firstPriorityEdit) proof.firstPriorityEdit = firstPriorityEdit;
   if (old?.priorityEdit) proof.priorityEdit = old.priorityEdit;
   if (decision) proof.bodyReview = decision;
   const plan = {schema: 1, workspace: config.workspace, server: config.joppa.url, run, task, revision,
