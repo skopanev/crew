@@ -60,3 +60,7 @@ export function taskContract(data) {
   if (checks.length) lines.push('', 'Checks:', ...checks);
   return lines.join('\n');
 }
+
+// Each changed file stays inside the writable roots of the old and the new Task contract.
+export const withinTaskPaths = (file, roots) => Array.isArray(roots) && roots.length > 0 && file.length > 0 && !/[\r\n]/.test(file) &&
+  !file.split('/').includes('..') && roots.some(scope => scope === '.' || file === scope || file.startsWith(scope.replace(/\/+$/, '') + '/'));

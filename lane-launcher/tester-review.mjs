@@ -24,7 +24,7 @@ function rejection(config, saved, repair, run, proof, reportHash) {
   const review = {record, report: report.toString(), feedback, reviewed: artifact('reviewed-tree.txt').toString(),
     journal: text('journal.jsonl'), outcome: JSON.parse(text('outcome.json')), log: text('steps/007-reject_gate/attempt-1-shell.txt')};
   checkReview(review, correction, correction.merged);
-  return {report, rejected: {name, reportHash, manifestHash: record.manifest_sha256, bundleHash: correction.bundleHash,
+  return {report, previousKit: {bytes: kit.bytes, record}, rejected: {name, reportHash, manifestHash: record.manifest_sha256, bundleHash: correction.bundleHash,
     rejectedTree: correction.merged, rejectedFixTree: correction.tree, reviewHash: hash(JSON.stringify(review))}};
 }
 
@@ -67,7 +67,7 @@ export async function inspectTester(config, node, parent, repo, pins, id, query)
     Array.isArray(parentTags) && !parentTags.includes(policy.exhaustedTag) &&
     equal(parent.document.data, {...prior.document.data, tags: [...parentTags, policy.exhaustedTag]}),
   'Expected only the transfer of the Task stop to its original parent');
-  const {report, rejected} = rejection(config, saved, repair, run, proof, pins.rejection_sha256);
+  const {report, previousKit, rejected} = rejection(config, saved, repair, run, proof, pins.rejection_sha256);
   const source = testerSource(config, delivery, repair.evidence);
   need(proof.launch === hash(launch) && pins.bundle_sha256 !== rejected.bundleHash &&
     ![rejected.rejectedTree, rejected.rejectedFixTree, source.sourceTree].includes(pins.fix_tree) &&
@@ -75,7 +75,7 @@ export async function inspectTester(config, node, parent, repo, pins, id, query)
   'Supply a different correction on the pinned target');
   const testerProof = {...source, ...rejected, run: id, reason: repair.reason, launchHash: proof.launch,
     parentTags};
-  return {log: report, tester: testerProof, roots: run.claim.ticket.paths};
+  return {log: report, previousKit, tester: testerProof, roots: run.claim.ticket.paths};
 }
 
 // The operator archives the old inputs only after approval and before releasing the parent.

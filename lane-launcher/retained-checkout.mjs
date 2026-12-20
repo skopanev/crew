@@ -1,3 +1,4 @@
+import {withinTaskPaths as within} from './task-contract.mjs';
 // A failed Task run can leave its clean checkout for the next run of the same Task.
 // The failed launch state records the checkout; a later claim of that Task reuses it only on an exact match.
 import fs from 'node:fs';
@@ -77,10 +78,6 @@ function route({node, signal, artifacts}) {
   const last = rounds.at(-1);
   return !last || REJECT.test(last) || HIGH.test(last) ? 'coder' : 'review';
 }
-
-// Each changed file stays inside the writable roots of the old and the new Task contract.
-const within = (file, roots) => Array.isArray(roots) && roots.length > 0 && file.length > 0 && !/[\r\n]/.test(file) &&
-  !file.split('/').includes('..') && roots.some(scope => scope === '.' || file === scope || file.startsWith(scope.replace(/\/+$/, '') + '/'));
 
 const contexts = claim => (claim.contexts || []).map(item => `${item.address}=${item.digest}`).sort().join(',');
 const repository = run => JSON.stringify([run.repository?.id, run.repository?.path, run.repository?.targetBranch]);

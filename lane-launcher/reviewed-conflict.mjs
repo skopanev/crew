@@ -16,7 +16,7 @@ import {PARENT_DETAIL_FIELDS, requireCurrentParent} from './parent-state.mjs';
 import {nodeAssignee, nodeStage} from './joppa-nodes.mjs';
 import {repairAttempts, repairCandidate, repairContract, repairParentReady, terminalTester} from './repair-delivery.mjs';
 import {manifest} from './review-return.mjs';
-import {taskRepositoryChoice} from './task-contract.mjs';
+import {taskRepositoryChoice, withinTaskPaths} from './task-contract.mjs';
 
 export function verifyResolution(repo, pins, bundle, rejected) {
   const {source_head: head, target_head: target, base, fix, fix_tree: tree, expected_tree: merged} = pins;
@@ -58,10 +58,26 @@ export function verifyResolution(repo, pins, bundle, rejected) {
     const correction = {base, fix, tree, merged, bundleHash: pins.bundle_sha256};
     if (rejected) {
       for (const ref of [head, target]) git('merge-base', '--is-ancestor', ref, fix);
-      const changed = files(target, fix);
-      need(changed.length && changed.every(name => !/[\s\\\uFFFD]/.test(name) &&
-        [repo.paths, rejected.roots].every(roots => roots.some(root => name === root || name.startsWith(root + '/')))),
-      'The correction is empty or outside the Task');
+      // Rebuild the rejected import before checking the new correction against the current target.
+      const {record, bytes} = rejected.previousKit, previous = record.fix;
+      need([previous, record.target].every(id => /^[a-f0-9]{40}$/.test(id)) &&
+        hash(bytes) === rejected.tester.bundleHash, 'Different rejected kit');
+      fs.writeFileSync(path.join(tmp, 'previous.bundle'), bytes, {flag: 'wx', mode: 0o600});
+      git('bundle', 'verify', 'previous.bundle');
+      const old = git('bundle', 'unbundle', 'previous.bundle');
+      const merge = (a, b) => git('merge-tree', '--write-tree', '--no-messages', a, b);
+      need(old.startsWith(previous + ' ') && !old.includes('\n') &&
+        git('rev-parse', previous + '^{tree}') === record.fix_tree &&
+        merge(previous, record.target) === record.expected_tree, 'The rejected import changed');
+      git('merge-base', '--is-ancestor', head, previous);
+      git('merge-base', '--is-ancestor', record.target, target);
+      // Target updates alone must not qualify as a correction. Outside both scopes only the clean merge may survive.
+      const sourceDelta = files(merge(head, target), fix);
+      const reviewDelta = files(merge(previous, target), fix);
+      const allowed = name => !/[\s\\\uFFFD]/.test(name) &&
+        withinTaskPaths(name, rejected.roots) && withinTaskPaths(name, repo.paths);
+      need(files(target, fix).length && sourceDelta.length && reviewDelta.length &&
+        sourceDelta.every(allowed) && reviewDelta.every(allowed), 'The correction is empty or outside the Task');
       return {...correction, tester: rejected.tester};
     }
     const [, ...conflicts] = git('merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', head, base);

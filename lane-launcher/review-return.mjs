@@ -229,5 +229,5 @@ export function rejectedKit(config, saved, repair, run, proof, target, reportHas
     equal(artifact('reviewed-tree.txt').toString().trim().split(/\s+/), [candidate.tree, candidate.head]) &&
     Object.values(reviews).some(r => r.verdict === 'REJECT' && r.tree === candidate.tree), 'Unconfirmed review rejection');
   const packet = keepPacket && JSON.stringify({manifest: raw.toString(), report: report.toString(), bundle: bytes.toString('base64')});
-  return {base, packet, name, artifact, report, record, feedback, claim, correction};
+  return {base, packet, name, artifact, report, record, feedback, claim, correction, bytes};
 }
