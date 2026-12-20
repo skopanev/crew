@@ -1,7 +1,8 @@
-// Only completed local attempts qualify. The client also checks the executor and the migration policy.
+// Verify the same migration failure on three local attempts or three confirmed native builds.
 import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {bytes, exists, need, sha} from './host-pressure.mjs';
+import {cloudAttempt} from './tester-migration-cloud.mjs';
 import {checkedNote, digest, key64, tokenId} from './tester-receipt.mjs';
 
 function failedSelection(manifest, result, log) {
@@ -39,23 +40,26 @@ function failedSelection(manifest, result, log) {
   return {guard: guards[0], ids: [...ids].sort(), outputs: result.live_backend.outputs};
 }
 
-function localGate(job, {start, end, stop, proof, item, attempt}) {
+function migrationGate(job, row) {
+  const {start, end, stop, proof, item, attempt} = row;
   const {key, digest: manifestHash, manifest: m, dir} = job, {token, machine, route} = start.lease;
   const run = path.join(dir, token, 'worker', key + '-' + token, 'run');
   const raw = bytes(path.join(dir, 'agent-result-' + token + '.json')), result = JSON.parse(raw);
-  need(route === 'local' && !start.lease.cloud_native && !start.lease.cloud_project && !start.lease.broker_binding &&
+  const build = route === 'cloud' ? cloudAttempt(job, row, result, raw) : null;
+  if (route !== 'cloud') need(route === 'local' && !start.lease.cloud_native && !start.lease.cloud_project && !start.lease.broker_binding &&
     !proof.remote && !proof.broker && !exists(path.join(dir, token, 'cloud-ledger')) &&
     !stop.cloud_project && equal(stop.builds, []) && equal(stop.assumed_not_created, []) &&
     proof.code === 0 && !proof.cloud_native && !proof.cloud_project && !proof.before_docker &&
     proof.build_id === undefined && proof.image === m.environment.image &&
-    (proof.attempt === undefined || proof.attempt === attempt) &&
-    sha(raw) === end.result_sha256 && result.key === key && result.token === item.token && result.token === token &&
+    (proof.attempt === undefined || proof.attempt === attempt) && result.route === route && result.cloud_native == null,
+  'Expected a confirmed local executor');
+  need(sha(raw) === end.result_sha256 && result.key === key && result.token === item.token && result.token === token &&
     result.manifest_sha256 === manifestHash && result.run === run && result.attempt === attempt &&
-    result.machine === machine && result.route === route && result.cloud_native == null &&
+    result.machine === machine &&
     result.status === 'infra' && result.passed === false && result.exit_code === 1 && result.timed_out === false &&
     /^[a-f0-9]{40}$/.test(m.shared_types_sha) && result.live_backend.backend_sha === m.shared_types_sha &&
     Object.keys(result.live_backend.outputs).length && Object.values(result.live_backend.outputs).every(key64),
-  'Expected a confirmed local infrastructure failure');
+  'Expected a confirmed infrastructure failure');
   const folder = path.dirname(result.receipt), log = path.join(folder, '1.log');
   need(path.dirname(folder) === path.join(run, 'artifacts/gates') && /^[a-f0-9]{32}$/.test(path.basename(folder)) &&
     result.receipt === path.join(folder, 'receipt.json'), 'Different gate directory');
@@ -68,7 +72,7 @@ function localGate(job, {start, end, stop, proof, item, attempt}) {
     check.termination_confirmed !== false && check.timed_out === false && check.log === log, 'Different migration gate');
   const output = bytes(log);
   need(sha(output) === check.sha256, 'Different migration log');
-  return {selection: failedSelection(m, result, output.toString()), log, receipt: result.receipt,
+  return {build, selection: failedSelection(m, result, output.toString()), log, receipt: result.receipt,
     failure: {token, route, log_sha256: check.sha256, receipt_sha256: result.receipt_sha256}};
 }
 
@@ -76,7 +80,7 @@ export function migrationChecks(job, node, policy, requests) {
   const {tester, tags} = node.document.data, token = tester.stopped_token;
   const gates = [], after = [];
   function verify(row) {
-    const {running, end, batch, retry, item, attempt} = row;
+    const {start, running, end, batch, retry, item, attempt} = row;
     const final = attempt === 3, change = final ?
       {state: 'stuck', stopped_token: token, reason: 'INFRA_RETRIES_EXHAUSTED', cause: 'GATE_INFRA exit 1'} :
       {state: 'queued', retry_machine: running.lease.machine, reason: null};
@@ -89,7 +93,12 @@ export function migrationChecks(job, node, policy, requests) {
       need(equal(retry.data.tags, [...tags, policy.exhaustedTag]) &&
         note.includes(path.join(job.dir, 'stop-proof-' + token + '.json')), 'Expected the original Task stop');
     }
-    const gate = localGate(job, row);
+    const route = start.lease.route;
+    need(!gates.length || route === gates[0].failure.route, 'Mixed migration routes');
+    if (route === 'cloud') need(node.document.data[policy.attemptField]?.count === 1 &&
+      policy.maxAttempts === 2 && job.name === 'accept.json', 'Expected the original cloud repair at one attempt');
+    const gate = migrationGate(job, row);
+    need(!gate.build || gates.every(previous => previous.build !== gate.build), 'Reused cloud build');
     need(!gates.length || equal(gate.selection, gates[0].selection), 'Migration failures differ');
     gates.push(gate);
     after.push({token: item.token, receipt: gate.failure.receipt_sha256, stop: item.stop_sha256, revision: retry.revision + 1});
