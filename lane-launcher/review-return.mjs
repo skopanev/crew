@@ -10,6 +10,7 @@ import {taskRepositoryChoice} from './task-contract.mjs';
 import {failedRepairChanges, repairEvidence, repairAttempts} from './repair-delivery.mjs';
 import {hash, need, plain, groupFolder} from './group-repair.mjs';
 import {hostWriterGone} from './host-cleanup.mjs';
+import {confirmLoop} from './review-loop.mjs';
 import {read} from './initial-evidence.mjs';
 import {exists} from './host-pressure.mjs';
 import {laneAssignee} from './claim-files.mjs';
@@ -44,7 +45,8 @@ export function requireReplacement(config, node, group, imported) {
 
 export function requireReviewedImport(config, node, group, imported) {
   const input = files(config, node.address), revision = node.current_revision + (nodeAssignee(node) ? 0 : 1);
-  if (group.reviewed.tester) {
+  if (group.reviewed.tester?.kind === 'review_loop') confirmLoop(config, node.address, group.reviewed.tester);
+  else if (group.reviewed.tester) {
     const {name, manifestHash, bundleHash, reportHash} = group.reviewed.tester;
     const archive = path.join(input.dir, 'rejected', input.key, name);
     need(hash(read(path.join(archive, input.key + '.reserved-' + name + '.json'))) === manifestHash &&
