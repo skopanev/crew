@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {verifyRetestRefresh} from './retest-refresh.mjs';
+import {verifyRetry} from './retest-retry.mjs';
 export {verifyRetestRefresh};
 import {isDeepStrictEqual as equal} from 'node:util';
 import {hash, plain} from './group-repair.mjs';
@@ -36,7 +37,8 @@ export function verifyRetestReceipt(receipt, audit, workspace, address, key, fie
   verifyAuditNote(receipt, address, audit);
   const {data} = command, restored = audit.restore?.[field] ?? null;
   check(data.stage === 'to_test' && data.tester?.state === 'queued' && data.tester.key === key &&
-    data.tester.lease === null && key64(data.tester.manifest_sha256) && equal(data[field] ?? null, restored) &&
+    data.tester.attempt === 0 && data.tester.infra_failures === 0 && data.tester.lease === null &&
+    key64(data.tester.manifest_sha256) && equal(data[field] ?? null, restored) &&
     (audit.preserved_repair_attempt == null || equal(audit.preserved_repair_attempt, restored)),
   'Different retest queue or restored repair budget');
   return command;
@@ -59,7 +61,7 @@ export function retestAdmission({job, candidate}, node, workspace, config) {
   const current = plain(path.join(job, 'candidate.json'));
   check(hash(current) === tester.manifest_sha256 && equal(JSON.parse(current), candidate),
     'Different active retest manifest');
-  let sha = tester.manifest_sha256, limit = node.current_revision, next;
+  let sha = tester.manifest_sha256, limit = node.historical ? node.revision : node.current_revision, next;
   for (;;) {
     const key = candidate.key;
     check(key64(key) && !seen.has(key), 'Invalid or cyclic retest update');
@@ -78,15 +80,18 @@ export function retestAdmission({job, candidate}, node, workspace, config) {
     // A dispatch can read the queue at its admission revision. A result always needs a later revision.
     const waiting = !next && tester.state === 'queued';
     check(queued.key === key && queued.manifest_sha256 === sha && queued.state === 'queued' &&
-      (waiting ? equal(tester, queued) && command.revision + 1 <= limit : command.revision + 1 < limit),
+      Number.isSafeInteger(limit) && command.revision + 1 <= (waiting ? limit : limit - 1),
     'Different retest queue receipt or revision');
+    // An image update carries the entire queue state except the key and manifest digest.
+    const expected = next ? {...next.queued, key, manifest_sha256: sha} : tester;
+    if (waiting || next) verifyRetry({job, names, candidate, address, workspace, command, expected,
+      limit: next ? limit - 1 : limit});
     if (next || !root) {
       const manifest = path.join(path.dirname(jobs), 'candidates', key, 'manifest.json');
       check(hash(plain(manifest)) === sha, 'Different retest manifest');
       const host = read(job, 'host-run.json'), source = fixed(candidate);
-      check(!next || equal(host, next.host) && equal(source, next.source) &&
-        equal({...queued, key: next.key, manifest_sha256: next.sha}, next.queued),
-      'Image update changed the retest host, candidate or queue');
+      check(!next || equal(host, next.host) && equal(source, next.source),
+        'Image update changed the retest host or candidate');
       const crew = candidate.tooling.crew;
       if (next) verifyRetestRefresh(crew.members, next.crew.members, path.dirname(config.testerConfigFile),
         next.imports, {source: crew, nextSource: next.crew,
@@ -98,6 +103,10 @@ export function retestAdmission({job, candidate}, node, workspace, config) {
     }
     if (root) {
       check(!seen.has(audit.previous) && file === 'retest-from-' + audit.previous + '.json', 'Different retest origin');
+      if (tester.state === 'queued' && audit.preserved_repair_attempt != null) {
+        check(equal(node.document.data[config.repairDelivery.attemptField], audit.preserved_repair_attempt),
+          'Different queued retest repair budget');
+      }
       return {audit, command};
     }
     check(queued.lease === null && equal(command.data, {tester: queued}) && digest(operations) === match[2],
