@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {hash, need, verifyPins} from './group-repair.mjs';
+import {clearance} from './review-clearance.mjs';
 import {bytes} from './host-pressure.mjs';
 import {contractDigest} from './joppa-common.mjs';
 import {requireCurrentParent} from './parent-state.mjs';
@@ -17,11 +18,20 @@ const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const line = value => typeof value === 'string' && value.length && value.trim() === value && !/[\r\n\0]/.test(value);
 
-export function previewInput(pins, allowed) {
+const patchFields = ['test_path', 'before_blob', 'after_blob', 'patch_sha256', 'review_node', 'review_id'];
+const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+
+export function previewInput(pins, allowed, testReview) {
+  need(testReview === undefined || pins.kind === 'whole_task_preview', 'Unexpected separate review');
   if (pins.kind !== 'whole_task_preview') return false;
   need(allowed === true, 'A whole Task preview requires --dry-run');
   const bundled = Object.hasOwn(pins, 'bundle');
-  need(equal(Object.keys(pins).sort(), fields.concat(bundled ? kit : []).sort()) &&
+  const extra = testReview !== undefined;
+  if (extra) need(bundled && digest(testReview) && digest(pins.patch_sha256) &&
+    sha(pins.before_blob) && sha(pins.after_blob) && pins.before_blob !== pins.after_blob &&
+    line(pins.test_path) && /\.test\.[cm]?[jt]sx?$/.test(pins.test_path) &&
+    /^bug:[\w-]+$/.test(pins.review_node) && line(pins.review_id), 'Expected one pinned Test patch and separate review');
+  need(equal(Object.keys(pins).sort(), fields.concat(bundled ? kit : [], extra ? patchFields : []).sort()) &&
     pins.status === 'review_only' && /^source:[\w-]+$/.test(pins.source) && /^test:[\w-]+$/.test(pins.test) &&
     [pins.source_revision, pins.test_revision, pins.step].every(positive) &&
     [pins.before, pins.after].every(line) && pins.before !== pins.after &&
@@ -54,7 +64,26 @@ export function previewInstruction(node, source, test, pins) {
     changeHash: hash(JSON.stringify([body, proposed]))};
 }
 
-export function previewMerges(repo, pins, bundle) {
+// The reviewer signs a separate subject before the operator supplies the comment hash.
+export function testPatchSubject(pins) {
+  return hash(JSON.stringify([pins.task, pins.task_revision, pins.ac_revision, pins.source, pins.source_revision,
+    pins.test, pins.test_revision, pins.source_head, pins.target_head, pins.test_path, pins.before_blob,
+    pins.after_blob, pins.patch_sha256]));
+}
+
+function verifyTestPatch(git, automatic, current, pins, auth) {
+  const {test_path: file, fix, before_blob: before, after_blob: after} = pins;
+  need(auth?.subjectHash === testPatchSubject(pins) && auth.evidence_sha256 === pins.patch_sha256 &&
+    auth.verdict === 'CLEAR' && pins.paths.includes(file) && !current.includes(file),
+  'No matching independent Test patch review');
+  const blob = (tree, id) => equal(git('--literal-pathspecs', 'ls-tree', '-z', tree, '--', file),
+    ['100644 blob ' + id + '\t' + file]);
+  need(blob(automatic, before) && blob(pins.source_head, before) && blob(fix, after) &&
+    hash(git.patch(automatic, fix, file)) === pins.patch_sha256, 'The independently reviewed Test diff changed');
+  return {file, before, after, patchHash: pins.patch_sha256, reviewer: auth.reviewer, subjectHash: auth.subjectHash};
+}
+
+export function previewMerges(repo, pins, bundle, auth) {
   const {source_head: head, target_head: target, base, paths, fix, fix_tree: tree} = pins;
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'whole-task-'));
   try {
@@ -79,7 +108,12 @@ export function previewMerges(repo, pins, bundle) {
     unpackResolution(git, tmp, bundle, fix, tree);
     need(git('show', '-s', '--format=%P', fix) === head + ' ' + target &&
       git('rev-parse', fix + '^{tree}') === pins.expected_tree, 'Expected source and current target parents');
-    need(equal(files(automatic, fix), current) && equal(files(target, fix), paths),
+    const permitted = [...current];
+    if (Object.hasOwn(pins, 'test_path')) {
+      result.testPatch = verifyTestPatch(git, automatic, current, pins, auth);
+      permitted.push(pins.test_path);
+    }
+    need(equal(files(automatic, fix), permitted.sort()) && equal(files(target, fix), paths),
       'Resolve all conflicts and preserve every other automatic merge result');
     git('--literal-pathspecs', 'diff', '--check', target, fix, '--', ...paths);
     return {...result, fix, tree, bundleHash: pins.bundle_sha256};
@@ -96,7 +130,9 @@ export async function wholeTaskPreview(context) {
   const source = await read(pins.source), test = await read(pins.test);
   const instruction = previewInstruction(node, source, test, pins);
   const bundle = pins.bundle ? bytes(path.resolve(path.dirname(review), pins.bundle)) : null;
-  const merges = previewMerges(repo, pins, bundle);
+  const auth = context.testReview === undefined ? undefined : await clearance(config, context.worker, review,
+    {...pins, clearance_sha256: context.testReview}, testPatchSubject(pins));
+  const merges = previewMerges(repo, pins, bundle, auth);
   await verifyPins(config, repo, {target, base, pins: [{address: task, head, branch}]});
   const guards = [node, parent, source, test];
   for (const row of guards) {
@@ -108,7 +144,7 @@ export async function wholeTaskPreview(context) {
     taskDigest: contractDigest(node), ac: parent.address, acRevision: pins.ac_revision, acDigest: contractDigest(parent),
     priority: parent.document.data.priority, firstPriorityEdit, attempt, repository: repo.id, branch, head,
     archivedBase: pins.base, target, targetHead: base, instruction, merges, configHash, landerHash,
-    historyHash: hash(log), inputHash: hash(receipt)};
+    testReview: context.testReview, historyHash: hash(log), inputHash: hash(receipt)};
   return {status: bundle ? 'REVIEW_REQUIRED' : 'BUNDLE_REQUIRED', applicable: false,
     subject, subjectHash: hash(JSON.stringify(subject))};
 }

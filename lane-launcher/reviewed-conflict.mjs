@@ -124,9 +124,9 @@ export async function firstConflictStop(parent, tag, at) {
   return {stopRevision: revision - 1, ...priorityEdit(held, parent)};
 }
 
-export async function inspectReviewed(file, run, ac, review, allowPreview = false) {
+export async function inspectReviewed(file, run, ac, review, allowPreview = false, testReview) {
   const receipt = bytes(path.resolve(review)), pins = JSON.parse(receipt);
-  const preview = previewInput(pins, allowPreview);
+  const preview = previewInput(pins, allowPreview, testReview);
   const {config, worker, policy, configHash, landerHash, failed} = returnSettings(file);
   const refresh = pins.kind === 'target_refresh', conflict = pins.kind === 'refresh_conflict';
   const replace = Object.hasOwn(pins, 'previous_return');
@@ -193,7 +193,7 @@ export async function inspectReviewed(file, run, ac, review, allowPreview = fals
       data.tester?.state === 'passed' && delivery.state === 'pending', 'Expected the original conflict stop transfer');
   }
   if (preview) return {preview: await wholeTaskPreview({config, configHash, landerHash, node, parent, repo, pins, read, run,
-    review, receipt, log, firstPriorityEdit, attempt})};
+    review, receipt, log, firstPriorityEdit, attempt, worker, testReview})};
   if (!refresh) reviewed = verifyResolution(repo, pins, bytes(path.resolve(path.dirname(review), pins.bundle)), rejected);
   need(!old || sameTester(old.prior.reviewed.tester, reviewed.tester) && Boolean(decision) === Boolean(old.prior.proof.bodyReview),
     'A replacement keeps the route, the source evidence and a fresh body review');
@@ -211,12 +211,14 @@ export async function inspectReviewed(file, run, ac, review, allowPreview = fals
   return {config, worker, repo, plan, digest, folder, receipt, log, bytes: raw, node, members: [node], parent, recheck};
 }
 
-export async function reviewConflict(file, run, ac, review, expected) {
-  if (JSON.parse(bytes(path.resolve(review))).kind === 'historical_refusal') {
+export async function reviewConflict(file, run, ac, review, expected, testReview) {
+  const kind = JSON.parse(bytes(path.resolve(review))).kind;
+  need(testReview === undefined || kind === 'whole_task_preview' && expected === undefined, 'Unexpected test review');
+  if (kind === 'historical_refusal') {
     const {historicalReview} = await import('./historical-review.mjs');
     return historicalReview(file, run, ac, review, expected);
   }
-  const info = await inspectReviewed(file, run, ac, review, expected === undefined);
+  const info = await inspectReviewed(file, run, ac, review, expected === undefined, testReview);
   if (info.preview) return info.preview;
   if (info.plan.reviewed.tester?.kind === 'target_refresh') return applyReturn(info, expected);
   const {node, config, plan, digest} = info, next = structuredClone(node);
@@ -229,8 +231,9 @@ export async function reviewConflict(file, run, ac, review, expected) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [file, run, ac, review, mode, digest, ...rest] = process.argv.slice(2);
   try {
-    need(!rest.length && (mode === '--dry-run' && digest === undefined || mode === '--apply' && /^[0-9a-f]{64}$/.test(digest)),
+    const separate = mode === '--dry-run' && digest === '--test-review' && rest.length === 1 && /^[0-9a-f]{64}$/.test(rest[0]);
+    need(separate || !rest.length && (mode === '--dry-run' && digest === undefined || mode === '--apply' && /^[0-9a-f]{64}$/.test(digest)),
       'Use LANDER.json RUN AC REVIEW.json --dry-run or --apply DIGEST');
-    console.log(JSON.stringify(await reviewConflict(file, run, ac, review, digest), null, 2));
+    console.log(JSON.stringify(await reviewConflict(file, run, ac, review, separate ? undefined : digest, rest[0]), null, 2));
   } finally { closeJoppaClients(); }
 }

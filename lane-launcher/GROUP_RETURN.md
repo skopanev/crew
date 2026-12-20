@@ -221,3 +221,34 @@ The parent must keep its stop. One later priority edit is permitted.
 
 Both results have `applicable: false`. The command refuses `--apply`. It cannot approve, queue or publish work.
 Keep the stop, counters and history. Require a fresh full Tester run before landing.
+
+### Check a separately reviewed Test patch
+
+Only the whole Task preview can check one additional existing Test file.
+The file must belong to the source change. It must keep its source blob in the automatic merge.
+Keep the normal preview unchanged if the Test file needs no edit.
+
+1. Reconstruct the automatic merge of the source and current target in an isolated repository.
+   Save the exact output of the following command as the sibling file `task-ID.bundle.evidence`.
+   Keep the final newline.
+
+   ```sh
+   git --literal-pathspecs diff --binary --full-index --no-renames --no-ext-diff --no-textconv AUTO_TREE FIX -- PATH
+   ```
+
+2. Add `test_path`, `before_blob`, `after_blob`, `patch_sha256`, `review_node` and `review_id` to the complete bundle input.
+   Use the original and corrected blob IDs. Use the SHA256 of the exact evidence bytes.
+   Name the Bug and its independent review comment. No other path can change outside the conflicts.
+3. Have the reviewer verify the patch and all retained assertions before the preview.
+   The reviewer records the seven clearance fields from the historical review protocol.
+   Use the patch hash for `evidence_sha256`. Compute `subjectHash` with `testPatchSubject` in `whole-task-preview.mjs`.
+   It hashes the UTF-8 JSON array below with SHA256. Use the actual field values and no extra whitespace.
+
+   ```js
+   [task, task_revision, ac_revision, source, source_revision, test, test_revision,
+     source_head, target_head, test_path, before_blob, after_blob, patch_sha256]
+   ```
+
+4. Verify the reviewer's identity separately. Supply the SHA256 of the exact comment text outside the input file.
+   Use `--dry-run --test-review COMMENT_SHA256`. The command checks the recorded alias, verdict and evidence again.
+   A matching Test review still requires independent review of the entire plan and tree. It never authorizes a return.
