@@ -54,17 +54,33 @@ export function confirmSizeTransfer(run, file, offer, receipt) {
 // Only the Tester coordinator can publish a checked repair. It uses the original lane record.
 export function requireSizePublication(run, objects, sha, branch) {
   if (!sizeRepair(run)) return;
-  const repair = run.repairDelivery, proposed = run.config.pendingDeliveryData?.tester;
-  const node = objects[0], data = node?.document?.data, current = data?.tester;
-  const key = current?.key, token = current?.lease?.token;
+  const repair = run.repairDelivery, node = objects[0], data = node?.document?.data;
   need(objects.length === 1 && fresh(repair) && equal(repair, run.claim?.ticket?.integrationRepair) &&
     repair.group.pins.length === 1 && repair.group.pins[0].address === node.address &&
     oid(sha) && sha !== repair.head && branch === repair.branch &&
     data.delivery?.head === repair.head && data.delivery.branch === branch &&
-    data.delivery.group_return?.digest === repair.group.digest && data.stage === 'to_test' &&
+    data.delivery.group_return?.digest === repair.group.digest, 'The size repair delivery changed');
+  const {job, candidate} = requireTesterPass(run, node, sha, branch);
+  const current = data.tester, key = current.key;
+  const accept = read(path.join(job, 'accept.json')), command = accept.arguments?.operations?.[0]?.command;
+  const saved = accept.result?.results?.[0]?.object;
+  need((!repair.group.reviewed || candidate.tree === repair.group.reviewed.merged) &&
+    accept.status === 'confirmed' && accept.arguments.operations.length === 1 && command.op === 'save_object' &&
+    command.kind + ':' + command.id === node.address && command.data.stage === 'to_test' &&
+    command.data.assignee === null && command.data.tester?.state === 'queued' &&
+    command.data.tester?.key === key && command.data.tester.manifest_sha256 === current.manifest_sha256 &&
+    saved?.address === node.address && saved.revision > command.revision && node.current_revision > saved.revision,
+  'Missing the size repair admission');
+}
+
+export function requireTesterPass(run, node, sha, branch) {
+  const repair = run.repairDelivery, proposed = run.config.pendingDeliveryData?.tester;
+  const data = node.document.data, current = data.tester;
+  const key = current?.key, token = current?.lease?.token;
+  need(oid(sha) && data.stage === 'to_test' &&
     current?.state === 'awaiting_verification' && /^[a-f0-9]{64}$/.test(key) && /^[a-f0-9-]{36}$/.test(token) &&
     data.assignee === 'crew-tester:' + key.slice(0, 16) + ':' + token && run.claim.assignee === data.assignee,
-  'Only the current Tester job can publish a size repair');
+  'Only the current Tester job can publish a repair');
   const expected = {...current, state: 'passed'};
   delete expected.local_retry;
   need(equal(proposed, expected), 'The proposed Tester pass differs from its active attempt');
@@ -72,20 +88,13 @@ export function requireSizePublication(run, objects, sha, branch) {
   need(path.isAbsolute(root), 'Expected the Tester state directory');
   const job = path.join(root, 'jobs', key);
   const bytes = plain(path.join(job, 'candidate.json')), candidate = JSON.parse(bytes);
-  const accept = read(path.join(job, 'accept.json')), command = accept.arguments?.operations?.[0]?.command;
-  const saved = accept.result?.results?.[0]?.object;
   const result = plain(path.join(job, 'agent-result-' + token + '.json')), proof = JSON.parse(result);
   need(hash(bytes) === current.manifest_sha256 && candidate.key === key && candidate.commit === sha &&
-    (!repair.group.reviewed || candidate.tree === repair.group.reviewed.merged) &&
     candidate.branch === branch && candidate.repository === run.repository.id &&
     candidate.claim?.id === run.executionId && equal(candidate.claim.ticket?.integrationRepair, repair) &&
     candidate.tasks?.length === 1 && candidate.tasks[0].address === node.address &&
-    accept.status === 'confirmed' && accept.arguments.operations.length === 1 && command.op === 'save_object' &&
-    command.kind + ':' + command.id === node.address && command.data.stage === 'to_test' &&
-    command.data.assignee === null && command.data.tester?.state === 'queued' &&
-    command.data.tester?.key === key && command.data.tester.manifest_sha256 === current.manifest_sha256 &&
-    saved?.address === node.address && saved.revision > command.revision && node.current_revision > saved.revision &&
     hash(result) === current.result_sha256 && proof.key === key && proof.token === token &&
     proof.manifest_sha256 === current.manifest_sha256 && proof.attempt === current.attempt &&
     proof.status === 'completed' && proof.passed === true, 'Missing a matching Tester pass for this repair commit');
+  return {job, candidate};
 }
