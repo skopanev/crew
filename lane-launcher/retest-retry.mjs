@@ -28,9 +28,10 @@ function stopped(job, candidate, running) {
     need(!proof.builds.length && !proof.assumed_not_created?.length &&
       !fs.existsSync(path.join(folder, 'cloud-ledger')), 'unexpected external builds');
   }
+  let remote;
   if (lease.broker_binding !== undefined || stop.broker) {
     const file = path.join(folder, 'remote.json');
-    const remote = fs.existsSync(file) && read(file);
+    remote = fs.existsSync(file) && read(file);
     need(lease.route === 'remote' && stop.broker === true &&
       (remote ? remote.machine.id === lease.machine && remote.key === key && remote.token === token &&
         remote.attempt === attempt && remote.image === stop.image && remote.container === stop.container
@@ -45,10 +46,31 @@ function stopped(job, candidate, running) {
         'app-host.request.json', 'app-host.grant.json'].some(name => fs.existsSync(path.join(folder, name))),
     'unproven deferral');
   }
-  return stop;
+  return {stop, remote};
 }
 
-function paused(job, held, stop) {
+// A storage pause requires evidence from the same broker version and the same attempt.
+function brokerStoragePause(job, held, remote) {
+  if (held.reason !== 'CONNECTOR_EXIT' || remote?.phase !== 'dispatching' || remote.entered !== true) return false;
+  const {id, host, transport, remote_root, switch_version: version} = remote.machine;
+  if (typeof version !== 'string' || !version || transport !== 'broker' || path.basename(id) !== id ||
+    digest({id, host, transport, remote_root}) !== held.lease.broker_binding) return false;
+
+  const root = path.dirname(path.dirname(job)), folder = path.join(job, held.lease.token);
+  need(path.isAbsolute(job) && job === path.join(root, 'jobs', held.key), 'different broker job');
+  const file = path.join(root, 'fleet', id + '.storage-' + digest(version) + '.json');
+  const log = path.join(folder, 'connector.log');
+  if (!fs.existsSync(file) || !fs.existsSync(log)) return false;
+  const storage = read(file);
+  if (storage.version !== version || storage.status !== 'offline' || storage.reason !== 'storage-failed') return false;
+
+  const lines = plain(log).toString().split(/\r?\n/);
+  const failure = "ENOSPC: no space left on device, mkdir '" + path.join(folder, 'air-export') + "'";
+  const metadata = /^(?:time="[^"\r\n]+" level=error msg="Error waiting for container: |docker: Error response from daemon: )(?:write|open) \/var\/lib\/(?:desktop-containerd|containerd|docker)\/[^"\r\n]*\/meta\.db: (?:read-only file system|no space left on device)"?$/;
+  return lines.includes(failure) && lines.some(line => metadata.test(line));
+}
+
+function paused(job, held, {stop, remote}) {
   const {key, lease, reason} = held, {token, machine} = lease;
   if (reason === 'OPERATOR_RESTART') return true;
   if (stop.deferred) return stop.deferred !== 'BACKEND_SEED_MISS';
@@ -68,14 +90,16 @@ function paused(job, held, stop) {
       return true;
     }
   }
-  return false;
+  return brokerStoragePause(job, held, remote);
 }
 
-function returnState(job, held, queued, stop) {
+function returnState(job, held, queued, evidence) {
   const {lease, attempt, infra_failures: previous} = held, {infra_failures, shard_retry, shard_timeouts} = queued;
-  need(Number.isSafeInteger(infra_failures) && infra_failures === previous + Number(!paused(job, held, stop)),
+  need(Number.isSafeInteger(infra_failures) && infra_failures === previous + Number(!paused(job, held, evidence)),
     'different infrastructure counter');
   const state = {...held, state: 'queued', lease: null, reason: null, infra_failures};
+  // Earlier coordinators recorded the stopped machine until the next claim.
+  if (queued.retry_machine !== undefined) state.retry_machine = lease.machine;
   delete state.shard_retry;
   if (!equal(shard_timeouts, held.shard_timeouts)) {
     need(lease.cloud_native && Array.isArray(shard_timeouts) && shard_timeouts.length &&
@@ -178,10 +202,10 @@ export function verifyRetry({job, names, candidate, address, workspace, command,
         ? verifyActiveResult(job, last, take('result-' + token)) : last;
       break;
     }
-    const stop = stopped(job, candidate, last);
-    const held = hold(job, last, stop, take, has);
+    const evidence = stopped(job, candidate, last);
+    const held = hold(job, last, evidence.stop, take, has);
     const retry = take('retry-' + token);
-    state = returnState(job, held, retry.tester, stop);
+    state = returnState(job, held, retry.tester, evidence);
     need(equal(retry, {assignee: null, tester: state}), 'different queued state');
   }
   need(!rows.size && equal(expected, state), 'Different retest queue receipt or revision');
