@@ -27,11 +27,13 @@ export function previousPlan(config, marker) {
     digest(marker.digest) && digest(marker.receipt), 'Invalid previous return marker');
   const folder = groupFolder(config, marker.receipt, false);
   const bytes = plain(path.join(folder, 'plan.json')), receipt = plain(path.join(folder, 'receipt.json')), plan = JSON.parse(bytes);
+  const pins = JSON.parse(receipt), whole = pins.kind === 'whole_task_decision';
   need(fs.realpathSync(folder) === folder && hash(bytes) === marker.digest && hash(receipt) === marker.receipt &&
     plan.proof?.receiptHash === marker.receipt && hash(plain(path.join(folder, 'gate.log'))) === plan.proof.logHash &&
-    plan.reviewed && typeof plan.reviewed === 'object' && !Array.isArray(plan.reviewed) && plan.guards?.length === 2,
+    plan.reviewed && typeof plan.reviewed === 'object' && !Array.isArray(plan.reviewed) &&
+    Boolean(plan.reviewed.whole) === whole && plan.guards?.length === (whole ? 4 : 2),
   'The previous return evidence changed');
-  return {plan, pins: JSON.parse(receipt)};
+  return {plan, pins};
 }
 
 function noImport(config, task) {
@@ -78,7 +80,7 @@ export async function replacedReturn(config, at, node, parent, pins) {
   const previous = previousPlan(config, marker), prior = previous.plan;
   const [[task, revision], [ac, stop]] = prior.guards;
   const sameBase = prior.base === pins.target_head;
-  need(prior.task === node.address && task === node.address && revision === prior.revision && ac === parent.address &&
+  need(!prior.reviewed.whole && prior.task === node.address && task === node.address && revision === prior.revision && ac === parent.address &&
     prior.workspace === config.workspace && prior.server === config.joppa?.url && prior.target === pins.target &&
     node.document.parent === ac && Number.isSafeInteger(revision) && Number.isSafeInteger(stop) &&
     (sameBase || node.current_revision === revision + 1) && pins.task_revision === node.current_revision && !nodeAssignee(node) &&
@@ -159,6 +161,10 @@ export function checkPrevious(config, plan) {
 // groupEvidence: the receipt kind and the replaced return agree with the plan. Returns true for a conflict refresh.
 export function replacementRoute(config, plan, pins, tester) {
   const conflict = tester?.kind === 'refresh_conflict';
+  need(pins.kind !== 'whole_task_preview' && Object.hasOwn(plan.reviewed, 'whole') === (pins.kind === 'whole_task_decision') &&
+    (!Object.hasOwn(plan.reviewed, 'whole') || plan.reviewed.whole?.subjectHash && !tester && !plan.previous &&
+      !plan.reviewed.history && plan.attempt.count === 2 && config.repairDelivery.maxAttempts === 2),
+  'Different whole Task decision route');
   need((tester?.kind === 'target_refresh') === (pins.kind === 'target_refresh') && conflict === (pins.kind === 'refresh_conflict') &&
     Object.hasOwn(plan, 'previous') === Object.hasOwn(pins, 'previous_return') && (!conflict || Boolean(plan.previous)),
   'Inconsistent target refresh marker');

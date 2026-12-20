@@ -197,3 +197,8 @@ Never recreate a tag or claim a past transfer. Do not select this route for an o
 5. Check the saved receipt and exact Task revision before normal admission. The operator controls the exclusion.
    The parent stays at its current revision. Only the reviewed delivery marker changes.
    The next claim must import the pinned correction and pass normal review and fresh testing.
+
+## Return a whole Task after the target adds a conflict
+
+Follow the [whole Task procedure](WHOLE_TASK_RETURN.md) for a complete preview and independent review.
+Require a separate operator decision before the return. Keep both attempts and require a fresh full Tester run.

@@ -11,6 +11,14 @@ export const sizeRepair = run => fresh(run.repairDelivery) || fresh(run.claim?.t
 
 function refreshCandidate(repair, candidate) {
   const {reviewed, base} = repair.group;
+  if (reviewed?.whole) {
+    const scope = candidate.selection;
+    need(candidate.base === base && candidate.tree === reviewed.merged && candidate.key !== reviewed.whole.previousKey &&
+      candidate.gate?.verify_only === false && typeof scope?.profile === 'string' && scope.profile.trim() &&
+      !scope.localUnits && !scope.appFocused &&
+      (!scope.backendPlan || scope.backendPlan.scope === 'full') && (!scope.scope || scope.scope === 'full'),
+    'A whole Task return requires a fresh full Tester candidate');
+  }
   if (reviewed?.tester?.kind === 'target_refresh') need(candidate.base === base && candidate.key !== reviewed.tester.key,
     'A target refresh needs a different Tester key on the pinned target');
 }
@@ -26,6 +34,8 @@ export function sizeOffer(run, file) {
     oid(request.commit) && request.commit !== repair.head && oid(request.tree) &&
     (!repair.group.reviewed || request.tree === repair.group.reviewed.merged) &&
     request.gate?.verify_only === false, 'A size repair requires a fresh candidate for Tester');
+  if (repair.group.reviewed?.whole) need(request.branch === repair.branch && request.base === repair.group.base &&
+    request.commit !== request.base, 'The whole Task offer needs the reviewed branch and target');
   if (repair.group.reviewed?.tester?.kind === 'target_refresh') {
     const prepared = read(path.join(path.dirname(file), 'integration-repair-prepared.json'));
     need(request.branch === repair.branch && request.base === repair.group.base && request.commit !== request.base &&

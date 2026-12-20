@@ -4,7 +4,7 @@ import {isDeepStrictEqual as equal} from 'node:util';
 import {api} from './joppa-common.mjs';
 import {hash, need, plain} from './group-repair.mjs';
 
-export async function clearance(config, worker, review, pins, subjectHash) {
+export async function reviewComment(config, worker, pins) {
   const {review_node: address, review_id: id} = pins;
   need(typeof address === 'string' && /^[\w-]+:[\w-]+$/.test(address) && typeof id === 'string' && id.trim(),
     'Pin the independent review node and comment');
@@ -14,8 +14,16 @@ export async function clearance(config, worker, review, pins, subjectHash) {
   need(current.address === address && current.historical === false && current.document.present &&
     row?.id === id && row.alias && typeof row.text === 'string' && hash(row.text) === pins.clearance_sha256,
   'The recorded clearance is absent or changed');
+  return row;
+}
+
+export async function clearance(config, worker, review, pins, subjectHash, savedEvidence) {
+  const row = await reviewComment(config, worker, pins);
+  return checkClearance(row, subjectHash, savedEvidence ?? plain(path.resolve(path.dirname(review), pins.bundle + '.evidence')));
+}
+
+export function checkClearance(row, subjectHash, evidence) {
   const auth = JSON.parse(row.text);
-  const evidence = plain(path.resolve(path.dirname(review), pins.bundle + '.evidence'));
   const keys = ['evidence_sha256', 'product_hold', 'rationale', 'reviewer', 'subjectHash', 'unresolved', 'verdict'];
   need(auth && equal(Object.keys(auth).sort(), keys) && typeof row.alias === 'string' && row.alias.trim() &&
     auth.verdict === 'CLEAR' && auth.reviewer === row.alias && typeof auth.rationale === 'string' &&

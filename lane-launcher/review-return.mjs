@@ -19,7 +19,7 @@ import {laneAssignee} from './claim-files.mjs';
 import {laneRunFolder} from './scope.mjs';
 import {alive, liveRunDirectories} from './runtime.mjs';
 
-function files(config, task) {
+export function files(config, task) {
   const dir = path.join(config.sourceRoot, '.medulla', 'manual-fixes'), key = task.replace(':', '-');
   need(/^task-[\w-]+$/.test(key) && fs.realpathSync(dir) === dir, 'Invalid manual fix location');
   const reserved = fs.readdirSync(dir).filter(name => name.startsWith(key + '.reserved-') && name.endsWith('.json'));
@@ -59,7 +59,9 @@ export function requireReviewedImport(config, node, group, imported, parent, wor
     'The rejected kit archive or report changed');
   }
   need(hash(read(input.bundle)) === group.reviewed.bundleHash, 'The reviewed bundle changed');
-  return requireImport(config, node, group, imported, input, revision, group.reviewed.base, group.reviewed);
+  requireImport(config, node, group, imported, input, revision, group.reviewed.base, group.reviewed);
+  if (group.reviewed.whole) return import('./whole-task-decision.mjs').then(m =>
+    m.confirmWholeTask(config, node, parent, group, input, imported));
 }
 
 export function requireAdmissionImport(config, node, group, imported) {
