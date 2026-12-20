@@ -20,7 +20,6 @@ export const repairContract = (node, policy, omitTester = false) => {
   if (omitTester) delete authored.tester;
   return contractDigest({...node, document: {...node.document, data: authored}});
 };
-
 // A later stopped job can reuse the same failed delivery. Claims still hash the complete Tester record.
 const stoppedTester = tester => tester?.state === 'stuck' && tester.lease === null &&
   text(tester.key) && /^[a-f0-9]{64}$/.test(tester.key) && text(tester.stopped_token);
@@ -30,7 +29,7 @@ export const terminalTester = tester => ['passed', 'failed'].includes(tester?.st
   (tester.lease == null || typeof tester.lease.expires_at === 'string' &&
     Date.parse(tester.lease.expires_at) <= Date.now() && /^[a-f0-9]{64}$/.test(tester.result_sha256));
 
-function sameRepairContract(original, node, policy, expected, {input, state, name, config, actualArtifacts}) {
+function sameRepairContract(original, node, policy, expected, {input, state, name, config, actualArtifacts, liveParent}) {
   if (repairContract(original, policy) === expected) return true;
   const saved = original.document.data, {tester, delivery} = node.document.data;
   if (input.source !== 'tester' || state.source !== 'tester' || delivery.source !== 'tester' ||
@@ -39,7 +38,7 @@ function sameRepairContract(original, node, policy, expected, {input, state, nam
   if (saved.tester?.state === 'failed' && terminalTester(saved.tester) && stoppedTester(tester)) {
     return original.kind === node.kind && original.document.present && node.document.present && node.historical === false &&
       repairContract(original, policy, true) === repairContract(node, policy, true) &&
-      testerRepairReturn(config, node, original, actualArtifacts, state.failed[node.address], state.repository);
+      testerRepairReturn(config, node, original, actualArtifacts, state.failed[node.address], state.repository, liveParent);
   }
   if (!stoppedTester(saved.tester) || !stoppedTester(tester) || name !== 'tester-' + saved.tester.stopped_token ||
       saved.tester.key === tester.key || saved.tester.stopped_token === tester.stopped_token) return false;
@@ -79,7 +78,7 @@ export function repairParentReady(config, node) {
   return !policy || nodeStage(node) === policy.parentStage;
 }
 
-export function repairEvidence(config, node) {
+export function repairEvidence(config, node, liveParent) {
   const policy = repairSettings(config);
   need(repairCandidate(config, node), 'the Task no longer has its configured red pending marker');
   const delivery = data(node).delivery, repo = taskRepositoryChoice(config, data(node), {required: true});
@@ -113,7 +112,7 @@ export function repairEvidence(config, node) {
       if (!original || original.document?.data?.delivery?.branch !== delivery.branch ||
           original.document.data.delivery.head !== delivery.head || state.repository !== repo.id || state.target !== delivery.target ||
           !state.failed?.[node.address] || !state.pins?.some(pin => pin.address === node.address && pin.head === delivery.head && pin.branch === delivery.branch)) return null;
-      if (!sameRepairContract(original, node, policy, expected, {input, state, name, config, actualArtifacts})) {
+      if (!sameRepairContract(original, node, policy, expected, {input, state, name, config, actualArtifacts, liveParent})) {
         contractChanged = true;
         return null;
       }
@@ -168,7 +167,9 @@ async function validate(config, object, read, expected, imported) {
   if (expected) need(repairCandidate(config, object) && object.document.data.delivery.branch === expected.branch &&
     object.document.data.delivery.head === expected.head, 'the frozen repair marker or branch changed');
   if (!repairCandidate(config, object)) return;
-  const repair = repairEvidence(config, object);
+  const held = stoppedTester(data(object).tester) && data(object).tester.cause === 'GATE_INFRA exit 1' && !data(object).delivery.group_return;
+  const liveParent = held && await read('joppa_objects', {address: object.document.parent, fields: PARENT_DETAIL_FIELDS});
+  const repair = repairEvidence(config, object, liveParent);
   if (imported) need(isDeepStrictEqual(expected, repair), 'the imported repair differs from the original claim');
   if (expected?.group || repair.group) {
     if (expected) need(expected.group?.digest === repair.group?.digest, 'the group return changed during the claim');
@@ -200,7 +201,7 @@ async function validate(config, object, read, expected, imported) {
   // Dispatch preflight and the worker both check before the claim. Never interrupt a held repair.
   if (!expected && !repair.group?.reviewed && repair.reason === 'MERGE_CONFLICT')
     await deferConflictingRepair(config, taskRepositoryChoice(config, data(object), {required: true}), repair);
-  const parent = await read('joppa_objects', {address: object.document.parent,
+  const parent = held ? liveParent : await read('joppa_objects', {address: object.document.parent,
     fields: repair.group?.reviewed ? PARENT_DETAIL_FIELDS : ['revision', 'present', 'computed', 'data.assignee', 'data.stage']});
   if (repair.group?.reviewed) need(parent?.current_revision === repair.group.reviewParent[1] + 1 &&
     parent.address === repair.group.reviewParent[0] && contractDigest(parent) === repair.group.parentDigest &&
