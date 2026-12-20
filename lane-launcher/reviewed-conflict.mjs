@@ -8,7 +8,8 @@ import {bodyDecision} from './body-review.mjs';
 import {bytes} from './host-pressure.mjs';
 import {loopTree} from './review-loop.mjs';
 import {reviewGit} from './review-source.mjs';
-import {refreshPins, inspectRefresh} from './target-refresh.mjs';
+import {refreshPins, inspectConflict, inspectRefresh} from './target-refresh.mjs';
+import {replacedReturn} from './return-replacement.mjs';
 import {inspectTester} from './tester-review.mjs';
 import {groupFolder, hash, need, verifyPins} from './group-repair.mjs';
 import {applyReturn, returnChanges, returnSettings} from './group-return.mjs';
@@ -33,7 +34,8 @@ export function verifyResolution(repo, pins, bundle, rejected) {
     git('bundle', 'verify', 'fix.bundle');
     const ref = git('bundle', 'unbundle', 'fix.bundle');
     need(ref.startsWith(fix + ' refs/heads/') && !ref.includes('\n') &&
-      (rejected || git('show', '-s', '--format=%P', fix) === head + ' ' + base) && git('rev-parse', fix + '^{tree}') === tree,
+      (rejected && rejected.tester.kind !== 'refresh_conflict' || git('show', '-s', '--format=%P', fix) === head + ' ' + base) &&
+      git('rev-parse', fix + '^{tree}') === tree,
     'Wrong conflict resolution or parents');
     git('check-ref-format', ref.slice(fix.length + 1));
     git('merge-base', '--is-ancestor', base, target);
@@ -41,11 +43,15 @@ export function verifyResolution(repo, pins, bundle, rejected) {
     const correction = {base, fix, tree, merged, bundleHash: pins.bundle_sha256};
     if (rejected) {
       for (const ref of [head, target]) git('merge-base', '--is-ancestor', ref, fix);
+      const [source, ...conflicts] = git('merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', head, target);
+      // A conflict refresh has no rejected import. Its resolution can touch only the new conflict paths.
+      const only = rejected.tester.kind === 'refresh_conflict';
       const allowed = name => !/[\s\\\uFFFD]/.test(name) &&
-        withinTaskPaths(name, rejected.roots) && withinTaskPaths(name, repo.paths);
+        withinTaskPaths(name, rejected.roots) && withinTaskPaths(name, repo.paths) && (!only || conflicts.includes(name));
       const loop = rejected.tester.kind === 'review_loop';
       let reviewed, reviewConflicts = [];
-      if (loop) {
+      if (only) need(conflicts.length, 'Expected a real conflict on the current target');
+      else if (loop) {
         [reviewed, ...reviewConflicts] = loopTree(git, tmp, rejected, target, old => files(old, fix).some(allowed));
       } else {
         // Rebuild the rejected import before checking the new correction against the current target.
@@ -64,12 +70,11 @@ export function verifyResolution(repo, pins, bundle, rejected) {
         reviewed = merge(previous, target);
       }
       // Target updates alone must not qualify as a correction. Outside both scopes only the clean merge may survive.
-      const [source, ...conflicts] = git('merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', head, target);
       const sourceDelta = files(source, fix);
-      const reviewDelta = files(reviewed, fix);
+      const reviewDelta = only ? [] : files(reviewed, fix);
       // A rejected loop can contain unrelated edits. Only the original source merge defines the tree outside scope.
       need(files(target, fix).length && sourceDelta.length && sourceDelta.every(allowed) &&
-        reviewDelta.some(allowed) && (loop || reviewDelta.every(allowed)), 'The correction is empty or outside the Task');
+        (only || reviewDelta.some(allowed) && (loop || reviewDelta.every(allowed))), 'The correction is empty or outside the Task');
       need(conflicts.every(name => allowed(name) && sourceDelta.includes(name)), 'Unresolved or out-of-scope source conflict');
       if (loop) reviewConflicts = reviewConflicts.filter(allowed);
       need(reviewConflicts.every(name => reviewDelta.includes(name)), 'Invalid rejected tree conflict');
@@ -90,11 +95,12 @@ export function verifyResolution(repo, pins, bundle, rejected) {
 export async function inspectReviewed(file, run, ac, review) {
   const {config, worker, policy, configHash, landerHash, failed} = returnSettings(file);
   const receipt = bytes(path.resolve(review)), pins = JSON.parse(receipt);
-  const refresh = pins.kind === 'target_refresh';
+  const refresh = pins.kind === 'target_refresh', conflict = pins.kind === 'refresh_conflict';
+  const replace = Object.hasOwn(pins, 'previous_return');
   if (refresh) refreshPins(pins);
   const {task, task_revision: revision, ac_revision: parentRevision, source_head: head, branch, target, target_head: base} = pins;
   need(/^[\w-]+$/.test(run) && /^task:[\w-]+$/.test(task) && /^ac:[\w-]+$/.test(ac) &&
-    pins.status === 'review_only' && (refresh || pins.bundle === task.replace(':', '-') + '.bundle') &&
+    pins.status === 'review_only' && (refresh || pins.bundle === task.replace(':', '-') + '.bundle') && (!conflict || replace) &&
     [revision, parentRevision].every(n => Number.isSafeInteger(n) && n > 1), 'Expected a pinned review and two revisions');
   const decision = bodyDecision(review, pins);
   const read = (address, at) => api(config, worker, 'joppa_objects', {workspace: config.workspace, address,
@@ -102,15 +108,24 @@ export async function inspectReviewed(file, run, ac, review) {
   const node = await read(task), parent = await read(ac);
   for (const [current, id, rev] of [[node, task, revision], [parent, ac, parentRevision]]) {
     requireCurrentParent(current);
-    need(current.address === id && current.historical === false && current.current_revision === rev &&
+    need(current.address === id && current.historical === false && (replace && current === parent || current.current_revision === rev) &&
       current.document.present && !nodeAssignee(current), 'The current revision or owner changed');
   }
-  const data = node.document.data, {delivery} = data, attempt = data[policy.attemptField];
+  const at = async (address, number) => {
+    const row = await read(address, number);
+    need(row.address === address && row.document.present && row.document.revision === number, 'Missing return history');
+    return {...row, current_revision: number, historical: false};
+  };
+  // A replacement repeats the original checks on the reviewed Task and its stopped parent.
+  // A refresh route also needs the live parent stopped at the new guard.
+  const old = replace ? await replacedReturn(config, at, node, parent, pins) : null;
+  const subject = old ? old.node : node, stopped = old && !refresh && !conflict ? old.parent : parent;
+  const data = subject.document.data, {delivery} = data, attempt = data[policy.attemptField];
   const repo = taskRepositoryChoice(config, data, {required: true});
-  need(node.document.parent === ac && parent.kind === 'ac' && repairParentReady(config, parent) &&
-    equal(data.tags, [policy.redTag]) &&
-    repairCandidate(config, node) && nodeStage(node) === failed.stage && repairAttempts(config, node) === policy.maxAttempts &&
-    (refresh ? attempt.head === head : attempt.branch === branch) && /^[a-f0-9]{40}$/.test(attempt.head) && terminalTester(data.tester) &&
+  need(node.document.parent === ac && parent.kind === 'ac' && repairParentReady(config, stopped) &&
+    equal(data.tags, [policy.redTag]) && (!old || (refresh || conflict) === (old.prior.reviewed.tester?.kind === 'target_refresh')) &&
+    repairCandidate(config, subject) && nodeStage(subject) === failed.stage && repairAttempts(config, subject) === policy.maxAttempts &&
+    (refresh || conflict ? attempt.head === head : attempt.branch === branch) && /^[a-f0-9]{40}$/.test(attempt.head) && terminalTester(data.tester) &&
     repo.id === pins.repository && repo.targetBranch === target && delivery.target === target &&
     !Object.hasOwn(delivery, 'group_return') && !Object.hasOwn(delivery, 'admission_return') &&
     delivery.head === head && delivery.branch === branch && data.commit === head &&
@@ -118,12 +133,20 @@ export async function inspectReviewed(file, run, ac, review) {
   'Expected the original exhausted delivery and the exact transfer of its stop to the parent');
   let log, rejected, reviewed;
   if (refresh) {
-    ({reviewed, log} = await inspectRefresh(config, node, parent, pins, run));
+    ({reviewed, log} = await inspectRefresh(config, subject, stopped, pins, run));
+  } else if (conflict) {
+    const tested = await inspectConflict(config, subject, parent, pins, run, old,
+      bytes(path.resolve(path.dirname(review), pins.bundle)));
+    rejected = {tester: tested.tester, roots: repo.paths ?? ['.']};
+    log = tested.log;
   } else if (['rejection_sha256', 'review_loop_sha256', 'gate_sha256'].some(key => Object.hasOwn(pins, key))) {
     const query = (method, args) => api(config, worker, method, {workspace: config.workspace, ...args});
-    rejected = await inspectTester(config, node, parent, repo, pins, run, query, decision);
+    rejected = await inspectTester(config, subject, stopped, repo, pins, run, query, decision);
+    need(!old || old.prior.reviewed.tester && rejected.tester.kind === old.prior.reviewed.tester.kind,
+      'A replacement keeps the review route');
     log = rejected.log;
   } else {
+    need(!replace, 'Only a Tester return can be replaced');
     log = bytes(path.join(policy.historyFolder || policy.runsFolder + '-history', run + '.json'));
     const history = JSON.parse(log);
     need(history.schema === 1 && history.source === 'lander' && history.run_id === run &&
@@ -148,7 +171,7 @@ export async function inspectReviewed(file, run, ac, review) {
   const plan = {schema: 1, workspace: config.workspace, server: config.joppa.url, run, task, revision,
     delivery, repairContract: repairContract(node, policy), target, base, pins: [{address: task, head, branch}], proof,
     guards: [[task, revision], [ac, parentRevision]], changes: {}, configHash, landerHash, reviewed, attempt,
-    parentDigest: contractDigest(parent), stage: data.stage};
+    parentDigest: contractDigest(parent), stage: data.stage, ...(old ? {previous: old.previous} : {})};
   const raw = JSON.stringify(plan), digest = hash(raw), folder = groupFolder(config, proof.receiptHash, false);
   await verifyPins(config, repo, plan);
   const recheck = async () => need((await inspectReviewed(file, run, ac, review)).digest === digest, 'The review changed');

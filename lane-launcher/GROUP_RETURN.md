@@ -50,6 +50,28 @@ Each record covers one exact claim and release. A retry requires the complete se
 An infrastructure hold stops retries. Missing evidence or an unrelated edit also stops the claim.
 Keep the original plan. Check any external correction against the new claim revision before retrying.
 
+## Replace a stale reviewed return before its first claim
+
+A target change before the first claim makes a reviewed return fail its pin check. A new review can replace it.
+Add `previous_return` with the full digest of the current `delivery.group_return` to the new pins.
+Use the live Task revision as `task_revision`. Run `bun run repair:review` with the new review, first with `--dry-run`.
+
+Crew checks the old plan, receipt and log by their digests. The Task must be exactly one revision after the old plan.
+It must have no assignee, no reserved manual kit and no change other than the old marker. This proves no claim or import.
+The parent may show one stop release, or one release and one new stop with only the tag changed.
+Pin `ac_revision` to the old guard after one release, or to the live revision after a new stop.
+Crew repeats the original checks on the old Task and parent revisions. It checks the new pins on fresh refs and trees.
+The route stays the same: a manual correction or a review loop needs a new correction on the new target.
+
+A target refresh with a real conflict on the new target uses `kind: refresh_conflict`.
+The pins add `fix`, `fix_tree`, `base`, `bundle` and `bundle_sha256`. `base` and `target_head` are the new target.
+Crew replays the old clean merge with the old pins. The resolution must have the source and the new target as parents.
+It can change only the new conflict paths inside the Task and repository paths. The prerequisite blobs must survive.
+The workflow verifier approves the review phase with a new clearance. The parent must stay stopped at the new guard.
+The claim uses the normal manual manifest and import. A separate release must follow the new guard.
+
+Keep the old folder, both repair attempts and the old receipt. Claim and import check the old evidence again.
+
 ## Refresh the last of seven deliveries
 
 Keep the persistent exclusion and the original empty checkout. Confirm that the dispatcher loaded the exclusion.

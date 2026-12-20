@@ -6,6 +6,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {repositoryGit} from './publication-guard.mjs';
 import {contractDigest} from './joppa-common.mjs';
 import {nodeAssignee} from './joppa-nodes.mjs';
+import {checkPrevious} from './return-replacement.mjs';
 
 export const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 export const need = (condition, message) => {
@@ -151,9 +152,15 @@ export function groupEvidence(config, node, contract) {
   need((marker.reviewed === true) === Boolean(plan.reviewed), 'Inconsistent manual review marker');
   const tester = plan.reviewed?.tester;
   if (plan.reviewed) {
-    const data = node.document.data, refresh = tester?.kind === 'target_refresh';
+    const data = node.document.data, refresh = tester?.kind === 'target_refresh', conflict = tester?.kind === 'refresh_conflict';
     const pins = JSON.parse(plain(path.join(folder, 'receipt.json')));
-    need(refresh === (pins.kind === 'target_refresh'), 'Inconsistent target refresh marker');
+    need(refresh === (pins.kind === 'target_refresh') && conflict === (pins.kind === 'refresh_conflict') &&
+      Object.hasOwn(plan, 'previous') === Object.hasOwn(pins, 'previous_return') && (!conflict || Boolean(plan.previous)),
+    'Inconsistent target refresh marker');
+    if (plan.previous) {
+      need(pins.previous_return === plan.previous.digest && pins.task_revision === plan.revision, 'Different replaced return');
+      checkPrevious(config, plan);
+    }
     if (refresh) {
       need(pins.task_revision === plan.revision && !plan.proof.bodyReview &&
         pins.tester_key === data.tester.key && tester.key === pins.tester_key && tester.sourceHash === pins.source_sha256 &&
@@ -166,8 +173,8 @@ export function groupEvidence(config, node, contract) {
     if (Object.hasOwn(plan.reviewed, 'tester')) {
       need(tester && data.tester?.state === 'failed' && delivery.state === 'repair' && delivery.source === 'tester' &&
         delivery.run === 'tester-' + data.tester.lease?.token && delivery.branch === 'ticket-' + delivery.run &&
-        delivery.head === plan.attempt.head && policy.maxAttempts === 2 && (refresh ? tester.sourceRun : tester.run) === plan.run &&
-        (refresh || !Object.hasOwn(tester, 'kind') || tester.kind === 'review_loop' && tester.reviewHash === plan.proof.logHash &&
+        delivery.head === plan.attempt.head && policy.maxAttempts === 2 && (refresh || conflict ? tester.sourceRun : tester.run) === plan.run &&
+        (refresh || conflict || !Object.hasOwn(tester, 'kind') || tester.kind === 'review_loop' && tester.reviewHash === plan.proof.logHash &&
           !tester.manifestHash && !tester.bundleHash && !tester.rejectedFixTree) &&
         (refresh || isDeepStrictEqual(tester, {...tester, ...testerSource(config, delivery, tester.evidence)})),
       'The failed Tester delivery or original evidence changed');
@@ -178,7 +185,7 @@ export function groupEvidence(config, node, contract) {
       isDeepStrictEqual(plan.pins, [{address: node.address, head: delivery.head, branch: delivery.branch}]) &&
       plan.target === delivery.target && plan.guards[1][0] === node.document.parent && plan.stage === data.stage &&
       isDeepStrictEqual(data.tags, [policy.redTag]) &&
-      (refresh || plan.attempt?.branch === delivery.branch) && plan.attempt.count === policy.maxAttempts &&
+      (refresh || conflict || plan.attempt?.branch === delivery.branch) && plan.attempt.count === policy.maxAttempts &&
       isDeepStrictEqual(data[policy.attemptField], plan.attempt), 'The reviewed conflict, budget or Tester handoff changed');
   }
   if (plan.sizeRefresh) {
@@ -209,6 +216,7 @@ export function groupEvidence(config, node, contract) {
     group: {base: plan.base, target: plan.target, pins: plan.pins, digest: marker.digest,
       ...(plan.reviewed ? {reviewed: plan.reviewed, attempt: plan.attempt, reviewParent: plan.guards[1],
         parentDigest: plan.parentDigest} : {}),
+      ...(plan.previous ? {previous: plan.previous} : {}),
       ...(plan.sizeRefusal ? {sizeRefusal: true} : {}),
       ...(plan.sizeRefresh ? {sizeParent: plan.guards[1]} : {}),
       ...(plan.last ? {last: plan.last} : {}),

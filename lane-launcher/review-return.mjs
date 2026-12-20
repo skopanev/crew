@@ -12,6 +12,7 @@ import {hash, need, plain, groupFolder} from './group-repair.mjs';
 import {hostWriterGone} from './host-cleanup.mjs';
 import {confirmRefresh} from './target-refresh.mjs';
 import {confirmLoop} from './review-loop.mjs';
+import {checkPrevious, previousPlan} from './return-replacement.mjs';
 import {read} from './initial-evidence.mjs';
 import {exists} from './host-pressure.mjs';
 import {laneAssignee} from './claim-files.mjs';
@@ -47,8 +48,13 @@ export function requireReplacement(config, node, group, imported) {
 export function requireReviewedImport(config, node, group, imported, parent, workflow) {
   if (group.reviewed.tester?.kind === 'target_refresh') return confirmRefresh(config, node, parent, group, imported, checkedRun, workflow);
   const input = files(config, node.address), revision = node.current_revision + (nodeAssignee(node) ? 0 : 1);
+  if (group.previous) {
+    const marker = node.document.data.delivery.group_return, {plan} = previousPlan(config, marker);
+    need(marker.digest === group.digest && equal(plan.previous, group.previous), 'The replaced return changed');
+    checkPrevious(config, plan);
+  }
   if (group.reviewed.tester?.kind === 'review_loop') confirmLoop(config, node.address, group.reviewed.tester);
-  else if (group.reviewed.tester) {
+  else if (group.reviewed.tester && group.reviewed.tester.kind !== 'refresh_conflict') {
     const {name, manifestHash, bundleHash, reportHash} = group.reviewed.tester;
     const archive = path.join(input.dir, 'rejected', input.key, name);
     need(hash(read(path.join(archive, input.key + '.reserved-' + name + '.json'))) === manifestHash &&

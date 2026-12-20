@@ -1,0 +1,87 @@
+// A target change before the first claim makes an approved reviewed return stale. A new review can replace it once.
+// The old plan, receipt and log stay in place. The Task must show only the old return write: no claim, no release
+// of a claim and no imported kit. The parent may show one stop release, or one release and one new stop.
+import fs from 'node:fs';
+import path from 'node:path';
+import {isDeepStrictEqual as equal} from 'node:util';
+import {groupFolder, hash, need, plain} from './group-repair.mjs';
+import {contractDigest} from './joppa-common.mjs';
+import {nodeAssignee} from './joppa-nodes.mjs';
+import {repairContract} from './repair-delivery.mjs';
+
+const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const tags = row => row.document.data.tags ?? [];
+const untagged = row => ({...row.document.data, tags: null});
+
+// The stored evidence of a reviewed return, checked by the digests in its marker.
+export function previousPlan(config, marker) {
+  need(marker && equal(Object.keys(marker).sort(), ['digest', 'receipt', 'reviewed']) && marker.reviewed === true &&
+    digest(marker.digest) && digest(marker.receipt), 'Invalid previous return marker');
+  const folder = groupFolder(config, marker.receipt, false);
+  const bytes = plain(path.join(folder, 'plan.json')), receipt = plain(path.join(folder, 'receipt.json')), plan = JSON.parse(bytes);
+  need(fs.realpathSync(folder) === folder && hash(bytes) === marker.digest && hash(receipt) === marker.receipt &&
+    plan.proof?.receiptHash === marker.receipt && hash(plain(path.join(folder, 'gate.log'))) === plan.proof.logHash &&
+    plan.reviewed && typeof plan.reviewed === 'object' && !Array.isArray(plan.reviewed) && plan.guards?.length === 2,
+  'The previous return evidence changed');
+  return {plan, pins: JSON.parse(receipt)};
+}
+
+function noImport(config, task) {
+  const dir = path.join(config.sourceRoot, '.medulla', 'manual-fixes'), key = task.replace(':', '-');
+  let names;
+  try { names = fs.readdirSync(dir); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  need(fs.realpathSync(dir) === dir && !names.some(name => name.startsWith(key + '.reserved-')),
+    'A claim already reserved or imported a manual correction');
+}
+
+// at(address, revision) reads one exact historical revision. Returns the Task and parent rows of the old review.
+export async function replacedReturn(config, at, node, parent, pins) {
+  const policy = config.repairDelivery, hold = policy.exhaustedTag;
+  const {group_return: marker, ...delivery} = node.document.data.delivery;
+  need(marker?.digest === pins.previous_return && !Object.hasOwn(delivery, 'admission_return'),
+    'Pin the current reviewed return');
+  const previous = previousPlan(config, marker), prior = previous.plan;
+  const [[task, revision], [ac, stop]] = prior.guards;
+  need(prior.task === node.address && task === node.address && revision === prior.revision && ac === parent.address &&
+    node.document.parent === ac && Number.isSafeInteger(revision) && Number.isSafeInteger(stop) &&
+    node.current_revision === revision + 1 && pins.task_revision === node.current_revision && !nodeAssignee(node) &&
+    equal(prior.delivery, delivery) && equal(prior.pins, [{address: task, head: delivery.head, branch: delivery.branch}]) &&
+    prior.attempt?.count === policy.maxAttempts && equal(node.document.data[policy.attemptField], prior.attempt) &&
+    repairContract(node, policy) === prior.repairContract && contractDigest(parent) === prior.parentDigest,
+  'The previous return was claimed, released or changed');
+  noImport(config, task);
+  const before = await at(task, revision), stopped = await at(ac, stop);
+  need(!nodeAssignee(before) && before.document.parent === ac && repairContract(before, policy) === prior.repairContract &&
+    equal(before.relations, node.relations) && equal(before.document.data.delivery, delivery) &&
+    equal(node.document.data, {...before.document.data, delivery: {...delivery, group_return: marker}}),
+  'The Task changed beyond the previous return');
+  const parentTags = tags(stopped).filter(tag => tag !== hold);
+  need(!nodeAssignee(stopped) && contractDigest(stopped) === prior.parentDigest &&
+    tags(stopped).filter(tag => tag === hold).length === 1 &&
+    equal(parentTags, prior.reviewed.tester?.parentTags ?? parentTags), 'Different stopped parent');
+  // Every later parent revision changes only the stop tag. A separate release must still follow the new guard.
+  const same = (row, expected) => !nodeAssignee(row) && contractDigest(row) === prior.parentDigest &&
+    equal(untagged(row), untagged(stopped)) && equal(tags(row), expected);
+  let guard = stop;
+  if (parent.current_revision === stop + 1) need(same(parent, parentTags), 'The parent changed beyond its stop release');
+  else {
+    need(parent.current_revision === stop + 2 && same(await at(ac, stop + 1), parentTags) && same(parent, tags(stopped)),
+      'The parent changed beyond one release and one new stop');
+    guard = parent.current_revision;
+  }
+  need(pins.ac_revision === guard, 'Pin the parent revision that the new return guards');
+  return {previous: {digest: marker.digest, receipt: marker.receipt}, prior, priorPins: previous.pins,
+    node: before, parent: stopped, guard};
+}
+
+// Claim and import bind the new return to the unchanged old evidence.
+export function checkPrevious(config, plan) {
+  const prior = previousPlan(config, {...plan.previous, reviewed: true}).plan;
+  const [ac, stop] = prior.guards[1], kind = plan.reviewed?.tester?.kind;
+  need(plan.reviewed && prior.task === plan.task && prior.revision + 1 === plan.revision &&
+    equal(prior.delivery, plan.delivery) && equal(prior.pins, plan.pins) && equal(prior.attempt, plan.attempt) &&
+    prior.repairContract === plan.repairContract && prior.parentDigest === plan.parentDigest &&
+    plan.guards[1][0] === ac && [stop, stop + 2].includes(plan.guards[1][1]) &&
+    (kind !== 'refresh_conflict' || prior.reviewed.tester?.kind === 'target_refresh'), 'The previous return changed');
+}

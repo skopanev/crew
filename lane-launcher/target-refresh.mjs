@@ -21,7 +21,9 @@ const fields = ['status', 'kind', 'task', 'task_revision', 'ac_revision', 'repos
 
 export function refreshPins(pins) {
   const {authorization, path: file} = pins;
-  need(equal(Object.keys(pins).sort(), fields) && pins.status === 'review_only' && pins.kind === 'target_refresh' &&
+  // A replacement of a stale reviewed return also names the old return digest.
+  const names = Object.keys(pins).filter(name => name !== 'previous_return' || !digest(pins.previous_return)).sort();
+  need(equal(names, fields) && pins.status === 'review_only' && pins.kind === 'target_refresh' &&
     [pins.source_head, pins.target_head, pins.expected_tree, pins.prerequisite, pins.old_blob, pins.new_blob].every(oid) &&
     pins.old_blob !== pins.new_blob && digest(pins.tester_key) && digest(pins.source_sha256) &&
     authorization && typeof authorization === 'object' && !Array.isArray(authorization) && Object.keys(authorization).length &&
@@ -41,7 +43,12 @@ function cleanRefresh(git, repo, pins, tester) {
   const source = new Set(files(ancestor, head)), changed = files(base, merged);
   need(changed.length && changed.every(name => source.has(name) && !/[\s\\\uFFFD]/.test(name) &&
     withinTaskPaths(name, repo.paths)), 'The refresh is empty or outside the original change');
-  // The verifier can check additional fixes against the same objects without access to the Git runner.
+  return prerequisites(git, repo, pins, ancestor, merged);
+}
+
+// The verifier can check additional fixes against the same objects without access to the Git runner.
+function prerequisites(git, repo, pins, ancestor, merged) {
+  const {source_head: head, target_head: base} = pins;
   const check = ({commit, path: file, old_blob: before, new_blob: after}) => {
     need([commit, before, after].every(oid) && before !== after && validPath(file) && withinTaskPaths(file, repo.paths) &&
       git('cat-file', '-t', commit) === 'commit', 'Invalid prerequisite commit, path or blobs');
@@ -65,6 +72,23 @@ function cleanRefresh(git, repo, pins, tester) {
   return {verifyPrerequisite, confirmed: () => confirmed};
 }
 
+// A resolution of a new target conflict. Both parents are the source and the current target. The prerequisite
+// entries must survive in the resolved tree.
+function conflictRefresh(git, repo, pins, tester, tmp, bundle) {
+  const {source_head: head, target_head: base, fix, fix_tree: tree} = pins;
+  need(tester.kind === 'refresh_conflict' && tester.sourceHash === pins.source_sha256 && tester.key === pins.tester_key &&
+    hash(bundle) === pins.bundle_sha256, 'Different conflict refresh source or bundle');
+  fs.writeFileSync(path.join(tmp, 'fix.bundle'), bundle, {flag: 'wx', mode: 0o600});
+  git('bundle', 'verify', 'fix.bundle');
+  const ref = git('bundle', 'unbundle', 'fix.bundle');
+  need(ref.startsWith(fix + ' refs/heads/') && !ref.includes('\n') && git('show', '-s', '--format=%P', fix) === head + ' ' + base &&
+    git('rev-parse', fix + '^{tree}') === tree, 'Wrong conflict resolution or parents');
+  const [, ...conflicts] = git('merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', head, base);
+  const ancestor = git('merge-base', '--all', head, base);
+  need(conflicts.length && oid(ancestor), 'Expected one merge base and a real conflict on the current target');
+  return prerequisites(git, repo, pins, ancestor, tree);
+}
+
 function noKit(config, task) {
   const dir = path.join(config.sourceRoot, '.medulla', 'manual-fixes'), key = task.replace(':', '-');
   let names;
@@ -75,7 +99,7 @@ function noKit(config, task) {
 }
 
 // Only the configured workflow selects the verifier. The review cannot supply code or a module path.
-async function approval(config, node, parent, pins, tester, phase, workflow, saved) {
+async function approval(config, node, parent, pins, tester, phase, workflow, saved, inspect = cleanRefresh) {
   noKit(config, node.address);
   const adapter = config.deferredOutcome.module;
   need(typeof adapter === 'string' && !path.isAbsolute(adapter) &&
@@ -100,7 +124,7 @@ async function approval(config, node, parent, pins, tester, phase, workflow, sav
   let result;
   try {
     const sourceGit = reviewGit(tmp, repo, pins.source_head, tester);
-    const {verifyPrerequisite, confirmed} = cleanRefresh(sourceGit, repo, pins, tester);
+    const {verifyPrerequisite, confirmed} = inspect(sourceGit, repo, pins, tester, tmp);
     result = await verifyTargetRefresh({config: {...config, workflow: source}, node, parent,
       pins: structuredClone(pins), phase, verifyPrerequisite});
     need(confirmed(), 'The workflow did not check the pinned prerequisite');
@@ -111,7 +135,7 @@ async function approval(config, node, parent, pins, tester, phase, workflow, sav
   return {proofHash, log: Buffer.from(JSON.stringify({moduleHash, proofHash}))};
 }
 
-export async function inspectRefresh(config, node, parent, pins, run) {
+function refreshEvidence(config, node, parent, pins, run, kind) {
   const policy = config.repairDelivery, data = node.document.data, attempt = data[policy.attemptField];
   const {delivery, tester} = data, tags = parent.document.data.tags;
   need(policy.maxAttempts === 2 && attempt.count === 2 && attempt.head === delivery.head &&
@@ -130,10 +154,35 @@ export async function inspectRefresh(config, node, parent, pins, run) {
     input.items.length === 1 && state.pins.length === 1 &&
     equal(items[0].document.data.delivery, delivery) && state.pins.some(pin => pin.address === node.address &&
       pin.branch === delivery.branch && pin.head === delivery.head), 'Different original Tester delivery');
-  const evidence = {kind: 'target_refresh', ...source, key: tester.key};
+  return {evidence: {kind, ...source, key: tester.key}, reason, parentTags: tags.filter(tag => tag !== policy.exhaustedTag)};
+}
+
+export async function inspectRefresh(config, node, parent, pins, run) {
+  const {evidence, reason, parentTags} = refreshEvidence(config, node, parent, pins, run, 'target_refresh');
   const {log, proofHash} = await approval(config, node, parent, pins, evidence, 'review');
-  const parentTags = tags.filter(tag => tag !== policy.exhaustedTag);
   return {log, reviewed: {base: pins.target_head, merged: pins.expected_tree, tester: {...evidence, proofHash, parentTags, reason}}};
+}
+
+// Only a proved target refresh can become a conflict refresh. The old pins replay the old clean merge.
+export async function inspectConflict(config, node, parent, pins, run, previous, bundle) {
+  const prior = previous.priorPins, plan = previous.prior;
+  refreshPins(prior);
+  const {kind, previous_return: marker, base, fix, fix_tree: tree, bundle: name, bundle_sha256: bundleHash, ...rest} = pins;
+  refreshPins({...rest, kind: 'target_refresh'});
+  need(kind === 'refresh_conflict' && marker === previous.previous.digest && [base, fix, tree].every(oid) && digest(bundleHash) &&
+    name === pins.task.replace(':', '-') + '.bundle' && base === pins.target_head && pins.expected_tree === tree &&
+    plan.reviewed.tester?.kind === 'target_refresh' && plan.base === prior.target_head && plan.reviewed.merged === prior.expected_tree &&
+    previous.guard === parent.current_revision && pins.ac_revision === parent.current_revision &&
+    pins.target_head !== prior.target_head && ['task', 'repository', 'branch', 'source_head', 'target', 'tester_key',
+      'source_sha256', 'prerequisite', 'path', 'old_blob', 'new_blob'].every(key => pins[key] === prior[key]),
+  'Expected one conflict refresh of the previous target refresh with its parent stopped');
+  const {evidence, reason, parentTags} = refreshEvidence(config, node, parent, pins, run, 'refresh_conflict');
+  const replay = (git, repo, current, tester, tmp) => {
+    cleanRefresh(git, repo, prior, {...tester, kind: 'target_refresh'});
+    return conflictRefresh(git, repo, current, tester, tmp, bundle);
+  };
+  const {log, proofHash} = await approval(config, node, parent, pins, evidence, 'review', undefined, undefined, replay);
+  return {log, tester: {...evidence, proofHash, parentTags, reason}};
 }
 
 function checkCheckout(config, run, prepared) {
