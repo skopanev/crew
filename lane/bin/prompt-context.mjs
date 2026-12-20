@@ -24,5 +24,6 @@ const instructions = fs.readFileSync(template, 'utf8')
 fs.writeFileSync(instructionsFile, instructions, {mode: 0o600});
 const temp = `${file}.${process.pid}.tmp`;
 fs.writeFileSync(temp, JSON.stringify({...values, artifacts, perspective, instructions_file: instructionsFile,
+  ...(role === 'reviewer' && input.assignment ? {assignment: input.assignment} : {}),
   handoff: env.MEDULLA_LAST_MESSAGE ?? ''}, null, 2) + '\n', {mode: 0o600});
 fs.renameSync(temp, file);

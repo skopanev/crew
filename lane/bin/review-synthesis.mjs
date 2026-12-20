@@ -1,5 +1,6 @@
 // Require one complete verdict and a coverage report from every configured reviewer.
 import fs from 'node:fs';
+import {synthesize} from './review-response.mjs';
 import path from 'node:path';
 
 export function main() {
@@ -7,6 +8,8 @@ export function main() {
   if (!manifest || !fs.statSync(manifest, {throwIfNoEntry: false})?.isFile()) throw new Error('Review manifest is missing');
   const rows = fs.readFileSync(manifest, 'utf8').split('\n').filter(line => line.trim()).map(line => JSON.parse(line));
   const inputs = JSON.parse(fs.readFileSync(path.join(path.dirname(manifest), 'inputs.json'), 'utf8'));
+  if (process.argv.includes('--structured'))
+    return synthesize(path.join(process.env.MEDULLA_RUN_DIR, 'artifacts'), inputs, rows);
   const expected = inputs.map(item => item.slug), verdicts = new Set(['CLEAR', 'REJECT', 'SCOPE_MISMATCH', 'SOURCE_GAP']);
   const gaps = [];
   if (!expected.length || new Set(expected).size !== expected.length ||

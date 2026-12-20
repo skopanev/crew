@@ -586,7 +586,7 @@ nodes:
     # Retry a reviewer that returns no verdict.
     max_attempts: 2
     inputs:
-      shell: printf '%s\n' "$REVIEWERS_JSON"
+      shell: bun "$TOOLING_ROOT/lane/bin/review-response.mjs"
     env:
       CODEX_HOME: /tmp/codex-home
       LANE_MEMORY_CONFIG: '{{var:LANE_MEMORY_CONFIG}}'
@@ -629,7 +629,7 @@ nodes:
       __timeout__: notify_failure
       __default__: notify_failure
     shell: |
-      bun run --cwd "$TOOLING_ROOT" review:synthesis
+      bun run --cwd "$TOOLING_ROOT" review:synthesis --structured
   git_landing:
     env:
       LAUNCH_CLAIM_FILE: '{{var:LAUNCH_CLAIM_FILE}}'
