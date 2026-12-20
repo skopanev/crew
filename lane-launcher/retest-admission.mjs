@@ -11,6 +11,8 @@ const refresh = /^refresh-from-([a-f0-9]{64})-([a-f0-9]{64})\.json$/;
 
 function verifyAuditNote(receipt, address, audit) {
   const {operations} = receipt.arguments, last = operations.length - 1;
+  check(!operations.slice(0, last).some(({command}) => command.op === 'note' && command.target === address),
+    'Ambiguous retest Task note');
   const {id} = operations[last].command;
   const text = checkedNote(receipt, last, address, id);
   check(equal(JSON.parse(text.split('\n').at(-1)), audit), 'Retest audit differs from the confirmed Task note');
