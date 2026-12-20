@@ -17,10 +17,13 @@ export const directory = file => {
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 };
 function checkoutPresent(launch) {
-  const owner = launch.discardCheckout;
-  for (const file of [owner?.path, owner?.discardedPath].filter(Boolean)) {
-    const stat = directory(file);
-    if (stat && stat.dev === owner.dev && stat.ino === owner.ino) return true;
+  const owner = launch.discardCheckout, host = launch.hostCheckout;
+  // A transfer can rename the directory under a separate receipt. Keep the run while any recorded identity exists.
+  for (const record of [owner, launch.deferredCheckout, host && {path: host.checkout, dev: host.dev, ino: host.ino}]) {
+    for (const file of [record?.path, record?.discardedPath].filter(Boolean)) {
+      const stat = directory(file);
+      if (stat && stat.dev === record.dev && stat.ino === record.ino) return true;
+    }
   }
   const retained = launch.retained?.checkout;
   if (retained && retained !== owner?.path && retained !== owner?.discardedPath && directory(retained)) return true;
