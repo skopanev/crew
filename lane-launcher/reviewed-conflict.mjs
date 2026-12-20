@@ -186,6 +186,7 @@ export async function inspectReviewed(file, run, ac, review) {
   need(!old || sameTester(old.prior.reviewed.tester, reviewed.tester) && Boolean(decision) === Boolean(old.prior.proof.bodyReview),
     'A replacement keeps the route, the source evidence and a fresh body review');
   const proof = {receiptHash: hash(receipt), logHash: hash(log)};
+  if (old?.priorityEdit) proof.priorityEdit = old.priorityEdit;
   if (decision) proof.bodyReview = decision;
   const plan = {schema: 1, workspace: config.workspace, server: config.joppa.url, run, task, revision,
     delivery, repairContract: repairContract(node, policy), target, base, pins: [{address: task, head, branch}], proof,
