@@ -156,6 +156,8 @@ export function groupEvidence(config, node, contract) {
       need(tester && data.tester?.state === 'failed' && delivery.state === 'repair' && delivery.source === 'tester' &&
         delivery.run === 'tester-' + data.tester.lease?.token && delivery.branch === 'ticket-' + delivery.run &&
         delivery.head === plan.attempt.head && policy.maxAttempts === 2 && tester.run === plan.run &&
+        (!Object.hasOwn(tester, 'kind') || tester.kind === 'review_loop' && tester.reviewHash === plan.proof.logHash &&
+          !tester.manifestHash && !tester.bundleHash && !tester.rejectedFixTree) &&
         isDeepStrictEqual(tester, {...tester, ...testerSource(config, delivery, tester.evidence)}),
       'The failed Tester delivery or original evidence changed');
     } else need(data.tester?.state === 'passed' && delivery.state === 'pending', 'Expected a passed Tester delivery');

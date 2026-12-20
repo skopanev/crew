@@ -1,4 +1,4 @@
-// Admit one corrected kit after a confirmed manual rejection of a private Tester delivery.
+// Admit one corrected kit after a confirmed review rejection of a private Tester delivery.
 import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {laneAssignee} from './claim-files.mjs';
@@ -10,18 +10,14 @@ import {contractDigest} from './joppa-common.mjs';
 import {CONTRACT_FIELDS} from './joppa-detail.mjs';
 import {nodeAssignee} from './joppa-nodes.mjs';
 import {failedRepairChanges, repairEvidence} from './repair-delivery.mjs';
+import {checkNativeRepair, reviewLoop} from './review-loop.mjs';
 import {rejectedKit, stopped} from './review-return.mjs';
 
 function rejection(config, saved, repair, run, proof, reportHash) {
   const kit = rejectedKit(config, saved, repair, run, proof, run.recoveryBase, reportHash);
   const {name, artifact, report, record, feedback, claim, correction} = kit;
   const dir = path.join(run.runFolder, name), text = file => read(path.join(dir, file)).toString();
-  const {run_dir, joppa_url, excluded_tags, ...held} = claim;
-  const prepared = JSON.parse(artifact('integration-repair-prepared.json'));
-  need(equal(held, run.claim) && run_dir === dir && joppa_url === config.joppa.url &&
-    equal(excluded_tags, run.config.joppa.excludeTags ?? []) && equal(held.ticket.integrationRepair, repair) &&
-    Array.isArray(prepared.conflicts) && equal(prepared, {...repair, targetHead: record.target, conflicts: prepared.conflicts}),
-  'Different native claim or prepared repair');
+  checkNativeRepair(config, run, repair, dir, claim, JSON.parse(artifact('integration-repair-prepared.json')));
   const review = {record, report: report.toString(), feedback, reviewed: artifact('reviewed-tree.txt').toString(),
     journal: text('journal.jsonl'), outcome: JSON.parse(text('outcome.json')), log: text('steps/007-reject_gate/attempt-1-shell.txt')};
   checkReview(review, correction, correction.merged);
@@ -34,11 +30,15 @@ export async function inspectTester(config, node, parent, repo, pins, id, query,
   const {delivery, tester} = node.document.data, attempt = node.document.data[field], task = node.address;
   const owner = laneAssignee(id), file = path.join(config.stateDir, 'runs', id, 'launch.json');
   const launch = read(file, 0o077), previous = JSON.parse(launch);
+  const loop = Object.hasOwn(pins, 'review_loop_sha256') || Object.hasOwn(pins, 'gate_sha256');
+  const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+  need(loop ? !Object.hasOwn(pins, 'rejection_sha256') && digest(pins.review_loop_sha256) && digest(pins.gate_sha256) :
+    digest(pins.rejection_sha256), 'Pin exactly one type of review rejection');
   need(policy.maxAttempts === 2 && attempt.head === delivery.head && tester?.state === 'failed' &&
     delivery.source === 'tester' && delivery.state === 'repair' && delivery.exit_code === 1 &&
     typeof tester.lease?.token === 'string' && /^[\w-]+$/.test(tester.lease.token) &&
     delivery.run === 'tester-' + tester.lease.token && delivery.branch === 'ticket-' + delivery.run &&
-    /^[a-f0-9]{64}$/.test(tester.key) && /^[a-f0-9]{64}$/.test(pins.rejection_sha256) &&
+    /^[a-f0-9]{64}$/.test(tester.key) &&
     previous.claim.assignee === owner && previous.deliveryBranch === delivery.branch &&
     previous.config.id === config.id && previous.config.sourceRoot === config.sourceRoot &&
     /^[a-f0-9]{40}$/.test(previous.recoveryBase), 'Expected an exhausted Tester repair and its rejected launch');
@@ -57,7 +57,9 @@ export async function inspectTester(config, node, parent, repo, pins, id, query,
     equal(released.document.data, {...data, tags: changes.tags}) && contractDigest(released) === contractDigest(stoppedNode) &&
     contractDigest({...saved, document: {...saved.document, data}}) === contractDigest(stoppedNode), 'Different Task or attempt history');
   const repair = repairEvidence(config, saved);
-  const ac = [parent.address, parent.current_revision - 1], prior = await at(...ac);
+  const prior = await at(parent.address, parent.current_revision - 1);
+  const claimed = await claimedParent(prior, previous.claim.tasks[0].parent, loop, at);
+  const ac = [parent.address, claimed.current_revision];
   // Older manual rejections had no planning return stage. The release below must change only the holder, tags and attempt.
   const frozen = {...policy};
   if (!Object.hasOwn(previous.config.repairDelivery, 'planStage') && !previous.repairPlanReturn) delete frozen.planStage;
@@ -65,11 +67,13 @@ export async function inspectTester(config, node, parent, repo, pins, id, query,
   const parentTags = prior.document.data.tags ?? [];
   need(repair.run === delivery.run && equal(run.claim.ticket.integrationRepair, repair) &&
     run.repairFailureRequest.workspace === config.workspace && !nodeAssignee(prior) &&
-    run.claim.tasks[0].parent.digest === contractDigest(prior) && contractDigest(prior) === contractDigest(parent) &&
+    run.claim.tasks[0].parent.digest === contractDigest(claimed) && contractDigest(prior) === contractDigest(parent) &&
+    (claimed === prior || equal(prior.relations, parent.relations)) &&
     Array.isArray(parentTags) && !parentTags.includes(policy.exhaustedTag) &&
     equal(parent.document.data, {...prior.document.data, tags: [...parentTags, policy.exhaustedTag]}),
   'Expected only the transfer of the Task stop to its original parent');
-  const {report, previousKit, rejected} = rejection(config, saved, repair, run, proof, pins.rejection_sha256);
+  const {report, previousKit, patch, rejected} = loop ? reviewLoop(config, run, pins.review_loop_sha256, pins.gate_sha256) :
+    rejection(config, saved, repair, run, proof, pins.rejection_sha256);
   const source = testerSource(config, delivery, repair.evidence);
   need(proof.launch === hash(launch) && pins.bundle_sha256 !== rejected.bundleHash &&
     ![rejected.rejectedTree, rejected.rejectedFixTree, source.sourceTree].includes(pins.fix_tree) &&
@@ -77,7 +81,9 @@ export async function inspectTester(config, node, parent, repo, pins, id, query,
   'Supply a different correction on the pinned target');
   const testerProof = {...source, ...rejected, run: id, reason: repair.reason, launchHash: proof.launch,
     parentTags};
-  return {log: report, previousKit, tester: testerProof, roots: run.claim.ticket.paths};
+  if (claimed !== prior) testerProof.priorityChange = [claimed, prior].map(row => ({
+    revision: row.current_revision, priority: row.document.data.priority, digest: contractDigest(row)}));
+  return {log: report, previousKit, patch, tester: testerProof, roots: run.claim.ticket.paths};
 }
 
 // The operator archives the old inputs only after approval and before releasing the parent.
@@ -85,7 +91,7 @@ export function testerReviewPause(config, node, ac, run) {
   const repair = repairEvidence(config, node), group = repair.group, tester = group?.reviewed?.tester;
   need(run.claim.assignee === laneAssignee(run.claim.runId), 'Different rejected worker');
   const raw = read(path.join(config.stateDir, 'runs', run.claim.runId, 'launch.json'), 0o077);
-  need(tester && tester.run === run.claim.runId && run.task === node.address && equal(JSON.parse(raw), run) &&
+  need(tester && !tester.kind && tester.run === run.claim.runId && run.task === node.address && equal(JSON.parse(raw), run) &&
     hash(raw) === tester.launchHash && node.historical === false && node.document.present && !nodeAssignee(node) &&
     ac.historical === false && ac.document.present && !nodeAssignee(ac) && contractDigest(ac) === group.parentDigest &&
     equal([ac.address, ac.current_revision], group.reviewParent) &&
@@ -94,4 +100,20 @@ export function testerReviewPause(config, node, ac, run) {
   const {name, reportHash, manifestHash, bundleHash} = tester;
   return {task: node.address, revision: node.current_revision, parent: ac.address, parentRevision: ac.current_revision,
     digest: group.digest, run: tester.run, name, reportHash, manifestHash, bundleHash};
+}
+
+// A loop can span one priority edit before the stop. Verify the claim against its own revision.
+async function claimedParent(prior, held, loop, at) {
+  const {address, revision} = held;
+  need(address === prior.address && Number.isSafeInteger(revision) && revision > 0, 'Invalid claimed parent');
+  if (revision === prior.current_revision) return prior;
+  need(loop && revision + 1 === prior.current_revision, 'Unexpected parent revision gap');
+  const claimed = await at(address, revision);
+  const old = claimed.document.data, data = prior.document.data;
+  need([old.priority, data.priority].every(value => typeof value === 'string' && value.trim()) &&
+    old.priority !== data.priority && equal(data, {...old, priority: data.priority}) &&
+    equal(claimed.relations, prior.relations) && equal(claimed.document.links, prior.document.links) &&
+    contractDigest({...claimed, document: {...claimed.document, data}}) === contractDigest(prior),
+  'Expected exactly one parent priority change');
+  return claimed;
 }

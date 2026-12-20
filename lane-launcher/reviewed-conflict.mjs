@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {bodyDecision} from './body-review.mjs';
 import {bytes} from './host-pressure.mjs';
+import {loopTree} from './review-loop.mjs';
 import {inspectTester} from './tester-review.mjs';
 import {groupFolder, hash, need, plain, verifyPins} from './group-repair.mjs';
 import {applyReturn, returnChanges, returnSettings} from './group-return.mjs';
@@ -65,29 +66,40 @@ export function verifyResolution(repo, pins, bundle, rejected) {
     const correction = {base, fix, tree, merged, bundleHash: pins.bundle_sha256};
     if (rejected) {
       for (const ref of [head, target]) git('merge-base', '--is-ancestor', ref, fix);
-      // Rebuild the rejected import before checking the new correction against the current target.
-      const {record, bytes} = rejected.previousKit, previous = record.fix;
-      need([previous, record.target].every(id => /^[a-f0-9]{40}$/.test(id)) &&
-        hash(bytes) === rejected.tester.bundleHash, 'Different rejected kit');
-      fs.writeFileSync(path.join(tmp, 'previous.bundle'), bytes, {flag: 'wx', mode: 0o600});
-      git('bundle', 'verify', 'previous.bundle');
-      const old = git('bundle', 'unbundle', 'previous.bundle');
-      const merge = (a, b) => git('merge-tree', '--write-tree', '--no-messages', a, b);
-      need(old.startsWith(previous + ' ') && !old.includes('\n') &&
-        git('rev-parse', previous + '^{tree}') === record.fix_tree &&
-        merge(previous, record.target) === record.expected_tree, 'The rejected import changed');
-      git('merge-base', '--is-ancestor', head, previous);
-      git('merge-base', '--is-ancestor', record.target, target);
+      const allowed = name => !/[\s\\\uFFFD]/.test(name) &&
+        withinTaskPaths(name, rejected.roots) && withinTaskPaths(name, repo.paths);
+      const loop = rejected.tester.kind === 'review_loop';
+      let reviewed, reviewConflicts = [];
+      if (loop) {
+        [reviewed, ...reviewConflicts] = loopTree(git, tmp, rejected, target, old => files(old, fix).some(allowed));
+      } else {
+        // Rebuild the rejected import before checking the new correction against the current target.
+        const {record, bytes} = rejected.previousKit, previous = record.fix;
+        need([previous, record.target].every(id => /^[a-f0-9]{40}$/.test(id)) &&
+          hash(bytes) === rejected.tester.bundleHash, 'Different rejected kit');
+        fs.writeFileSync(path.join(tmp, 'previous.bundle'), bytes, {flag: 'wx', mode: 0o600});
+        git('bundle', 'verify', 'previous.bundle');
+        const old = git('bundle', 'unbundle', 'previous.bundle');
+        const merge = (a, b) => git('merge-tree', '--write-tree', '--no-messages', a, b);
+        need(old.startsWith(previous + ' ') && !old.includes('\n') &&
+          git('rev-parse', previous + '^{tree}') === record.fix_tree &&
+          merge(previous, record.target) === record.expected_tree, 'The rejected import changed');
+        git('merge-base', '--is-ancestor', head, previous);
+        git('merge-base', '--is-ancestor', record.target, target);
+        reviewed = merge(previous, target);
+      }
       // Target updates alone must not qualify as a correction. Outside both scopes only the clean merge may survive.
       const [source, ...conflicts] = git('merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', head, target);
       const sourceDelta = files(source, fix);
-      const reviewDelta = files(merge(previous, target), fix);
-      const allowed = name => !/[\s\\\uFFFD]/.test(name) &&
-        withinTaskPaths(name, rejected.roots) && withinTaskPaths(name, repo.paths);
-      need(files(target, fix).length && sourceDelta.length && reviewDelta.length &&
-        sourceDelta.every(allowed) && reviewDelta.every(allowed), 'The correction is empty or outside the Task');
+      const reviewDelta = files(reviewed, fix);
+      // A rejected loop can contain unrelated edits. Only the original source merge defines the tree outside scope.
+      need(files(target, fix).length && sourceDelta.length && sourceDelta.every(allowed) &&
+        reviewDelta.some(allowed) && (loop || reviewDelta.every(allowed)), 'The correction is empty or outside the Task');
       need(conflicts.every(name => allowed(name) && sourceDelta.includes(name)), 'Unresolved or out-of-scope source conflict');
-      if (conflicts.length) git('--literal-pathspecs', 'diff', '--check', target, fix, '--', ...conflicts);
+      if (loop) reviewConflicts = reviewConflicts.filter(allowed);
+      need(reviewConflicts.every(name => reviewDelta.includes(name)), 'Invalid rejected tree conflict');
+      const resolved = new Set([...conflicts, ...reviewConflicts]);
+      if (resolved.size) git('--literal-pathspecs', 'diff', '--check', target, fix, '--', ...resolved);
       return {...correction, tester: rejected.tester};
     }
     const [, ...conflicts] = git('merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', head, base);
@@ -128,7 +140,7 @@ export async function inspectReviewed(file, run, ac, review) {
     config.laneRuntime === 'host' && config.deferredOutcome?.module && config.deferredOutcome.artifact === 'tester-offer.json',
   'Expected the original exhausted delivery and the exact transfer of its stop to the parent');
   let log, rejected;
-  if (Object.hasOwn(pins, 'rejection_sha256')) {
+  if (['rejection_sha256', 'review_loop_sha256', 'gate_sha256'].some(key => Object.hasOwn(pins, key))) {
     const query = (method, args) => api(config, worker, method, {workspace: config.workspace, ...args});
     rejected = await inspectTester(config, node, parent, repo, pins, run, query, decision);
     log = rejected.log;
