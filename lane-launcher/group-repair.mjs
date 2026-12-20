@@ -103,6 +103,19 @@ function checkSizeHistory(config, plan) {
   }
 }
 
+// A claim must identify one import path. A malformed marker must never fall back to ordinary work.
+export function importRoute(group) {
+  const admission = group?.admission, last = group?.last;
+  const routes = [[group, 'reviewed'], [last, 'rejection'], [admission, 'sizeRejection'], [admission, 'reviewRejection']]
+    .filter(([owner, key]) => owner && Object.hasOwn(owner, key));
+  if (!routes.length) return false;
+  const [[owner, key]] = routes, value = owner[key];
+  need(routes.length === 1 && (owner === admission ? !last && typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) :
+    !admission && (owner === last || !last) && value && typeof value === 'object' && !Array.isArray(value)),
+  'Invalid or ambiguous import evidence');
+  return true;
+}
+
 export function groupEvidence(config, node, contract) {
   const {group_return, admission_return, ...delivery} = node.document.data.delivery;
   need(!Object.hasOwn(node.document.data.delivery, 'group_return') ||
@@ -112,6 +125,7 @@ export function groupEvidence(config, node, contract) {
   const bytes = plain(path.join(folder, 'plan.json'));
   need(hash(bytes) === marker.digest, 'Reviewed plan changed');
   const plan = JSON.parse(bytes);
+  importRoute(plan);
   const admission = plan.admission, policy = config.repairDelivery;
   need((marker.reviewed === true) === Boolean(plan.reviewed), 'Inconsistent manual review marker');
   if (plan.reviewed) {

@@ -42,7 +42,7 @@ try {
   const repo = taskRepositoryChoice(config, data, {required: true});
   need(lander.repositories.some(item => item.id === repo.id && item.path === repo.path && item.targetBranch === group.target),
     'The delivery repository or target changed');
-  if (admission.sizeRejection) {
+  if (admission.sizeRejection || admission.reviewRejection) {
     const {requireAdmissionImport} = await import('./review-return.mjs');
     requireAdmissionImport(config, node, group);
   }

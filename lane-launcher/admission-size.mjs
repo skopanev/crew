@@ -63,7 +63,7 @@ function readGate(journal, log, outcome, name) {
   return {basePrefix: match[2], lines: Number(match[1]), limit: Number(match[3])};
 }
 
-export function sizeRejection(config, repo, node, prior, repair, candidate, bundle, options) {
+export function rejectedImport(config, repo, node, prior, repair, options, original = node) {
   const {id, reserved} = options, {base, admission: old, task} = prior;
   need(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id) && config.laneRuntime === 'host',
     'Use the rejected host run UUID');
@@ -76,10 +76,32 @@ export function sizeRejection(config, repo, node, prior, repair, candidate, bund
     run.deliveryBranch === repair.branch && run.recoveryBase === base && equal(run.repairDelivery, repair) &&
     equal(claim.ticket.integrationRepair, repair) && claim.claimed === true && claim.runId === id &&
     claim.workspace === config.workspace && claim.tasks.length === 1 && held.address === task &&
-    held.digest === contractDigest(node) && held.parent.address === node.document.parent &&
+    held.digest === contractDigest(original) && held.parent.address === node.document.parent &&
     revision > prior.revision && revision < node.current_revision && (revision - prior.revision) % 2 === 0 &&
     path.dirname(control) === root && path.basename(control).startsWith('host-control-') &&
     run.runFolder === path.join(control, 'runs'), 'The rejected import belongs to a different claim');
+  const names = fs.readdirSync(run.runFolder), name = names[0];
+  need(names.length === 1 && /^[\w-]+$/.test(name), 'Expected a single native run');
+  const dir = path.join(run.runFolder, name), artifact = file => read(path.join(dir, 'artifacts', file));
+  const {run_dir, joppa_url, excluded_tags, ...saved} = JSON.parse(artifact('claim.json'));
+  const record = JSON.parse(artifact('manual-fix.json')), input = read(path.resolve(reserved));
+  const prepared = JSON.parse(artifact('integration-repair-prepared.json')), exchange = JSON.parse(artifact('exchange.json'));
+  need(run_dir === dir && joppa_url === config.joppa.url && equal(saved, claim) &&
+    equal(JSON.parse(input), manifest(config, original, revision, base, old)) &&
+    record.schema === 1 && record.run === name && record.task === task && record.manifest_sha256 === hash(input) &&
+    record.reserved === task.replace(':', '-') + '.reserved-' + name + '.json' && record.source_head === repair.head &&
+    record.base === base && record.target === base && record.target_branch === repair.target && record.fix === old.fix &&
+    record.fix_tree === old.tree && record.expected_tree === old.tree && hash(artifact('manual-fix.bundle')) === old.bundleHash &&
+    Array.isArray(prepared.conflicts) && equal(prepared, {...repair, targetHead: base, conflicts: prepared.conflicts}) &&
+    equal(exchange.delivery_repair, prepared) && equal(exchange.tasks, [{address: task, revision}]),
+  'The reservation or import does not match the previous plan');
+  return {root, raw, run, result, request, held, revision, dir, name, artifact, record, input, prepared, exchange};
+}
+
+export function sizeRejection(config, repo, node, prior, repair, candidate, bundle, options) {
+  const {id} = options, {base, admission: old, task} = prior;
+  const {root, raw, run, result, request, held, revision, dir, name, artifact, record, input, prepared, exchange} =
+    rejectedImport(config, repo, node, prior, repair, options);
   const folder = groupFolder(config, repair.group.receipt, true);
   const release = JSON.parse(plain(path.join(folder, 'infra-' + (revision + 1) + '.json')));
   const save = request.operations[0].command;
@@ -92,20 +114,7 @@ export function sizeRejection(config, repo, node, prior, repair, candidate, bund
     !result.publicationUncertain && !result.cleanupError && result.infrastructureFailure && !result.infrastructureHeld &&
     equal(result.tasks, [{address: task, revision: revision + 1, status: 'pending'}]),
   'The rejected run has no matching confirmed infrastructure release');
-  const names = fs.readdirSync(run.runFolder), name = names[0];
-  need(names.length === 1 && /^[\w-]+$/.test(name), 'Expected a single native run');
-  const dir = path.join(run.runFolder, name), artifact = file => read(path.join(dir, 'artifacts', file));
-  const {run_dir, joppa_url, excluded_tags, ...saved} = JSON.parse(artifact('claim.json'));
-  const record = JSON.parse(artifact('manual-fix.json')), input = read(path.resolve(reserved));
-  const prepared = JSON.parse(artifact('integration-repair-prepared.json')), exchange = JSON.parse(artifact('exchange.json'));
-  need(run_dir === dir && joppa_url === config.joppa.url && equal(saved, claim) &&
-    equal(JSON.parse(input), manifest(config, node, revision, base, old)) &&
-    record.schema === 1 && record.run === name && record.task === task && record.manifest_sha256 === hash(input) &&
-    record.reserved === task.replace(':', '-') + '.reserved-' + name + '.json' && record.source_head === repair.head &&
-    record.base === base && record.target === base && record.target_branch === repair.target && record.fix === old.fix &&
-    record.fix_tree === old.tree && record.expected_tree === old.tree && hash(artifact('manual-fix.bundle')) === old.bundleHash &&
-    equal(prepared, {...repair, targetHead: base, conflicts: []}) && equal(exchange.delivery_repair, prepared) &&
-    equal(exchange.tasks, [{address: task, revision}]) && exchange.gate_repairs === 1 &&
+  need(!prepared.conflicts.length && exchange.gate_repairs === 1 &&
     equal(exchange.feedback, {node: 'prepare_review', signal: 'GATE_FAIL', message: 'Candidate exceeds the diff limit.'}),
   'The reservation, import or gate feedback does not match the previous plan');
   const journal = read(path.join(dir, 'journal.jsonl')).toString(), outcome = JSON.parse(read(path.join(dir, 'outcome.json')));
