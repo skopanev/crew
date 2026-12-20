@@ -108,7 +108,7 @@ export async function returnAdmission(file, task, revision, head, base, code, fi
   if (reviewProof) {
     checkReviewRejection(config, info.plan, prior.plan, node, reviewProof);
     need(contractDigest(info.parent) === reviewProof.parent.digest &&
-      equal(info.parent.document.data, reviewProof.parentData), 'Restore only the exact stopped parent');
+      equal(info.parent.document.data, reviewProof.parentData), 'The paused parent changed');
   }
   if (sizeProof) checkSizeRejection(info.plan, prior.plan, node, sizeProof);
   info.recheck = async () => {

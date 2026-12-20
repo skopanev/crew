@@ -63,23 +63,34 @@ function readGate(journal, log, outcome, name) {
   return {basePrefix: match[2], lines: Number(match[1]), limit: Number(match[3])};
 }
 
+export function rejectedIdentity(config, repo, node, prior, repair, original, run, id) {
+  const {base, task} = prior, {claim} = run, held = claim.tasks[0], revision = held.revision;
+  const control = run.hostStartup.control, root = path.join(config.stateDir, 'runs', id);
+  need(run.task === task && run.workspace === config.workspace && run.config.id === config.id &&
+    run.config.joppa.url === config.joppa.url && run.config.stateDir === config.stateDir &&
+    run.config.sourceRoot === config.sourceRoot && run.repository.path === repo.path && run.repository.id === repo.id &&
+    run.deliveryBranch === repair.branch && run.recoveryBase === base && equal(run.repairDelivery, repair) &&
+    equal(claim.ticket.integrationRepair, repair) && claim.claimed === true && claim.runId === id && claim.revision === revision &&
+    claim.workspace === config.workspace && claim.tasks.length === 1 && held.address === task &&
+    claim.address === task && run.executionId === claim.id && run.repositoryId === repo.id &&
+    [claim.ticket, held.ticket].every(ticket => ticket.address === task && ticket.revision === revision &&
+      ticket.repository === repo.id && ticket.parent === held.parent.address &&
+      ticket.parentContext.address === held.parent.address && ticket.parentContext.revision === held.parent.revision) &&
+    equal(claim.ticket.parentContext, held.ticket.parentContext) &&
+    held.digest === contractDigest(original) && held.parent.address === node.document.parent &&
+    revision > prior.revision && revision < node.current_revision && (revision - prior.revision) % 2 === 0 &&
+    path.dirname(control) === root && path.basename(control).startsWith('host-control-') &&
+    run.runFolder === path.join(control, 'runs'), 'The rejected import belongs to a different claim');
+}
+
 export function rejectedImport(config, repo, node, prior, repair, options, original = node) {
   const {id, reserved} = options, {base, admission: old, task} = prior;
   need(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id) && config.laneRuntime === 'host',
     'Use the rejected host run UUID');
   const root = path.join(config.stateDir, 'runs', id), raw = read(path.join(root, 'launch.json'), 0o077);
   const run = JSON.parse(raw), {claim, result, repairFailureRequest: request} = run;
-  const held = claim.tasks[0], control = run.hostStartup.control, revision = held.revision;
-  need(run.task === task && run.workspace === config.workspace && run.config.id === config.id &&
-    run.config.joppa.url === config.joppa.url && run.config.stateDir === config.stateDir &&
-    run.config.sourceRoot === config.sourceRoot && run.repository.path === repo.path && run.repository.id === repo.id &&
-    run.deliveryBranch === repair.branch && run.recoveryBase === base && equal(run.repairDelivery, repair) &&
-    equal(claim.ticket.integrationRepair, repair) && claim.claimed === true && claim.runId === id &&
-    claim.workspace === config.workspace && claim.tasks.length === 1 && held.address === task &&
-    held.digest === contractDigest(original) && held.parent.address === node.document.parent &&
-    revision > prior.revision && revision < node.current_revision && (revision - prior.revision) % 2 === 0 &&
-    path.dirname(control) === root && path.basename(control).startsWith('host-control-') &&
-    run.runFolder === path.join(control, 'runs'), 'The rejected import belongs to a different claim');
+  const held = claim.tasks[0], revision = held.revision;
+  rejectedIdentity(config, repo, node, prior, repair, original, run, id);
   const names = fs.readdirSync(run.runFolder), name = names[0];
   need(names.length === 1 && /^[\w-]+$/.test(name), 'Expected a single native run');
   const dir = path.join(run.runFolder, name), artifact = file => read(path.join(dir, 'artifacts', file));
