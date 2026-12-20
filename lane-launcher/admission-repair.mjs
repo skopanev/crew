@@ -155,7 +155,7 @@ export async function confirmAdmission(config, node, group, read, snapshot) {
     const parent = await read('joppa_objects', {address: node.document.parent, fields: CONTRACT_FIELDS});
     need(parent.address === plan.guards[1][0] && parent.current_revision === plan.guards[1][1] &&
       parent.document.present && contractDigest(parent) === current.reviewProof.parent.digest &&
-      equal(parent.document.data, current.reviewProof.parentData), 'The restored parent changed');
+      equal(parent.document.data, current.reviewProof.parentData), 'The approved parent changed');
   }
   if (snapshot) need(hash(snapshot) === plan.landerHash, 'The original Lander file changed');
   const controls = checkHistory(config, current, landerHash, admissionScope(lander), snapshot);

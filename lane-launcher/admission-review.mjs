@@ -9,7 +9,7 @@ import {hash, need} from './group-repair.mjs';
 import {read} from './initial-evidence.mjs';
 import {exists} from './host-pressure.mjs';
 import {rejectedImport} from './admission-size.mjs';
-import {failedRepairChanges} from './repair-delivery.mjs';
+import {repairEvidence, failedRepairChanges} from './repair-delivery.mjs';
 
 export function previousReviewNode(config, node) {
   const prior = structuredClone(node), data = prior.document.data, field = config.repairDelivery.attemptField;
@@ -44,21 +44,58 @@ function checkReview(proof, old) {
   'The rejection is not for the imported tree');
 }
 
-export async function reviewRejection(config, repo, node, prior, repair, options, query) {
-  const saved = previousReviewNode(config, node), {id, reportHash} = options;
-  const {root, raw, run, result, request, held, revision, dir, name, record, input, exchange} =
-    rejectedImport(config, repo, node, prior, repair, options, saved);
-  const {task, guards} = prior, {parent} = held, field = config.repairDelivery.attemptField;
-  const attempt = node.document.data[field], save = request.operations[0].command;
-  need(revision === prior.revision + 2 && revision + 1 === node.current_revision &&
-    run.claim.assignee === laneAssignee(id) && request.workspace === config.workspace && request.request_id &&
-    request.operations.length === 1 && save.op === 'save_object' && save.kind + ':' + save.id === task &&
-    save.revision === revision && equal(save.data, {assignee: null, [field]: attempt}) &&
-    run.repairFailureInfrastructure === false && run.releaseConfirmed === true && result.released && result.repairPending &&
+export function reviewPause(config, node, ac, run) {
+  try { return pausedRelease(config, node, ac, run); }
+  catch (cause) {
+    throw Object.assign(new Error('Cannot confirm the paused admission release: ' + cause.message, {cause}),
+      {code: 'REVIEW_PAUSE_INVALID'});
+  }
+}
+
+function pausedRelease(config, node, ac, run) {
+  const {claim, result, repairFailureRequest: request, repairDelivery: repair} = run;
+  const held = claim.tasks[0], parent = held.parent, group = repair.group;
+  const data = node.document.data, delivery = data.delivery, field = config.repairDelivery.attemptField;
+  const original = previousReviewNode(config, node);
+  const excluded = config.joppa.filter.data_none?.['delivery.branch'];
+  const verified = repairEvidence(config, original);
+  const planBytes = read(path.join(verified.evidence, 'plan.json')), plan = JSON.parse(planBytes);
+  const command = request.operations[0].command;
+  need(hash(planBytes) === group.digest && plan.revision + 2 === held.revision &&
+    equal(plan.guards, [[node.address, plan.revision], [ac.address, parent.revision]]) &&
+    config.laneRuntime === 'host' && run.config.id === config.id && run.config.stateDir === config.stateDir &&
+    claim.workspace === config.workspace && claim.assignee === laneAssignee(claim.runId) &&
+    delivery.head === data.commit && delivery.branch === repair.branch && repair.head === delivery.head &&
+    Array.isArray(excluded) && excluded.includes(delivery.branch) && config.workspace === run.workspace &&
+    run.config.joppa.url === config.joppa.url && node.historical === false && node.document.present &&
+    node.address === held.address && run.task === node.address && claim.claimed && claim.tasks.length === 1 &&
+    node.current_revision === held.revision + 1 && equal(delivery.admission_return, {digest: group.digest, receipt: group.receipt}) &&
+    equal(verified, repair) && contractDigest(original) === held.digest &&
+    equal(claim.ticket.integrationRepair, repair) && group.admission.used === 0 && group.admission.limit === 2 &&
+    !exists(path.join(repair.evidence, 'infra-' + node.current_revision + '.json')) &&
+    ac.kind === 'ac' && ac.historical === false && ac.document.present && !nodeAssignee(ac) &&
+    parent.address === node.document.parent && ac.address === parent.address && ac.current_revision === parent.revision &&
+    contractDigest(ac) === parent.digest && equal(ac.document.data, claim.ticket.parentContext.data) &&
+    !ac.document.data.tags?.some(tag => config.joppa.excludeTags.includes(tag)) &&
+    run.repairFailureInfrastructure === false && run.releaseConfirmed && result.released && result.repairPending &&
     result.status === 'failed' && result.code === 2 && result.finishedAt && !result.held && !result.blocked &&
     !result.publicationUncertain && !result.cleanupError && !result.infrastructureFailure && !result.infrastructureHeld &&
-    equal(result.tasks, [{address: task, revision: revision + 1, status: 'pending'}]) &&
-    equal(guards[1], [parent.address, parent.revision]), 'Expected a confirmed first code failure on the same parent');
+    equal(result.tasks, [{address: node.address, revision: node.current_revision, status: 'pending'}]) &&
+    request.workspace === config.workspace && request.request_id && request.operations.length === 1 &&
+    command.op === 'save_object' && command.kind + ':' + command.id === node.address && command.revision === held.revision &&
+    equal(command.data, {assignee: null, [field]: data[field]}), 'Expected a paused first rejection with the original free parent');
+  return {task: node.address, revision: node.current_revision, branch: delivery.branch, digest: group.digest,
+    parent: parent.address, parentRevision: parent.revision, request: request.request_id, attempt: data[field]};
+}
+
+export async function reviewRejection(config, repo, node, prior, repair, options, query) {
+  const saved = previousReviewNode(config, node), {id, reportHash} = options;
+  const {root, raw, run, request, held, revision, dir, name, record, input, exchange} =
+    rejectedImport(config, repo, node, prior, repair, options, saved);
+  const {task} = prior, {parent} = held, field = config.repairDelivery.attemptField;
+  const attempt = node.document.data[field];
+  const before = await query('joppa_objects', {address: parent.address, fields: CONTRACT_FIELDS});
+  const pause = reviewPause(config, node, before, run);
   const at = (address, revision) => query('joppa_objects', {address, revision, fields: CONTRACT_FIELDS});
   for (const rev of [revision - 1, revision]) {
     const row = await at(task, rev);
@@ -66,13 +103,6 @@ export async function reviewRejection(config, repo, node, prior, repair, options
       contractDigest(row) === held.digest && equal(row.document.data, rev === revision ?
         {...saved.document.data, assignee: run.claim.assignee} : saved.document.data), 'Task history changed');
   }
-  const before = await at(parent.address, parent.revision), stop = await at(parent.address, parent.revision + 1);
-  const tags = before.document.data.tags ?? [], tag = config.repairDelivery.exhaustedTag;
-  need([before, stop].every((row, i) => row.address === parent.address && row.kind === 'ac' &&
-    row.document.present && !nodeAssignee(row) && row.document.revision === parent.revision + i &&
-    contractDigest(row) === parent.digest) && !tags.includes(tag) &&
-    equal({...stop.document.data, tags: [...stop.document.data.tags].sort()},
-      {...before.document.data, tags: [...tags, tag].sort()}), 'Expected only the parent stop');
   const folder = path.join(config.sourceRoot, '.medulla', 'manual-fixes'), key = task.replace(':', '-');
   const archive = path.join(folder, 'rejected', key, name);
   need(path.resolve(options.reserved) === path.join(archive, record.reserved) &&
@@ -92,7 +122,7 @@ export async function reviewRejection(config, repo, node, prior, repair, options
   const proof = {id, revision, attempt, field, record, manifest: input.toString(), report: report.toString(), reportHash,
     journal: archived('journal.jsonl'), outcome: JSON.parse(archived('outcome.json')), feedback: exchange.feedback,
     log: archived('steps/007-reject_gate/attempt-1-shell.txt'), reviewed: archived('artifacts/reviewed-tree.txt'),
-    launchHash: hash(raw), request: request.request_id, parent, parentData: before.document.data};
+    launchHash: hash(raw), request: request.request_id, parent, pause, parentData: before.document.data};
   checkReview(proof, prior.admission);
   need(read(path.join(root, 'launch.json'), 0o077).equals(raw), 'The rejected launch changed');
   return proof;
@@ -108,11 +138,22 @@ export function checkReviewRejection(config, plan, prior, node, proof) {
     next.tree !== old.tree && next.bundleHash !== old.bundleHash && plan.base !== prior.base &&
     plan.target === prior.target && equal(plan.delivery, prior.delivery) && plan.repairContract === prior.repairContract &&
     proof.field === config.repairDelivery.attemptField && equal(proof.attempt, node.document.data[proof.field]) &&
-    equal(prior.guards[1], [parent.address, parent.revision]) && equal(plan.guards[1], [parent.address, parent.revision + 2]) &&
+    equal(prior.guards[1], [parent.address, parent.revision]) && equal(plan.guards[1], [parent.address, parent.revision]) &&
+    equal(proof.pause, {task: plan.task, revision: plan.revision, branch: plan.delivery.branch, digest: next.previous.digest,
+      parent: parent.address, parentRevision: parent.revision, request: proof.request, attempt: proof.attempt}) &&
     revision === prior.revision + 2 && revision + 1 === plan.revision && input.claim_revision === revision &&
     input.task === plan.task && input.workspace === plan.workspace && input.contract_digest === contractDigest(saved) &&
     input.base === prior.base && input.source_head === plan.delivery.head && input.branch === plan.delivery.branch &&
     input.target === plan.target && input.fix === old.fix && input.tree === old.tree && input.bundle_sha256 === old.bundleHash &&
     record.manifest_sha256 === hash(proof.manifest) && record.task === plan.task && record.target === prior.base,
   'The first review rejection or replacement changed');
+  const folder = path.join(config.sourceRoot, '.medulla', 'manual-fixes'), key = plan.task.replace(':', '-');
+  need(/^[\w-]+$/.test(record.run) && record.reserved === key + '.reserved-' + record.run + '.json',
+    'Invalid archived reservation name');
+  const archive = path.join(folder, 'rejected', key, record.run);
+  const report = path.join(folder, key + '.rejected-' + record.run + '.' + record.manifest_sha256 + '.json');
+  need(read(path.join(archive, record.reserved)).equals(Buffer.from(proof.manifest)) &&
+    hash(read(path.join(archive, key + '.bundle'))) === old.bundleHash && hash(read(report)) === proof.reportHash &&
+    equal(JSON.parse(read(path.join(archive, 'run', 'artifacts', 'manual-fix.json'))), record),
+  'The archived reservation, import, bundle or rejection report changed');
 }
