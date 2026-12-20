@@ -149,6 +149,10 @@ export function cleanupTransferredCheckout(run, stateFile, announce) {
 export function discardFailedCheckout(run, stateFile, announce, artifacts = null) {
   const record = run.discardCheckout, result = run.result;
   if (run.config.discardFailedWorktree !== true || !record || record.removed || result?.status !== 'failed' || result.code === 73) return;
+  if (result.held && result.publicationUncertain) {
+    announce('[lane] Publication needs inspection. Keep the claim and checkout.');
+    return;
+  }
   if (run.retained?.landing && ['PUSH_FAILED', 'PUBLISH_BUDGET_LOW'].includes(run.retained.signal)) {
     announce('[lane] Reviewed candidate retained; the next matching claim can retry publication');
     return;

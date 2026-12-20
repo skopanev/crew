@@ -17,7 +17,7 @@ import {missingTestNodes} from './test-nodes.mjs';
 import {recordPendingDelivery} from './pending-delivery.mjs';
 import {finishRepairFailure} from './repair-outcome.mjs';
 import {finishSourceGap} from './source-gap-outcome.mjs';
-import {requeueOvertime} from './overtime-outcome.mjs';
+import {readBudgetStop, requeueOvertime} from './overtime-outcome.mjs';
 import {overtimeTerminalFields} from './overtime-policy.mjs';
 import {requeueRecoveryConflict} from './recovery-conflict.mjs';
 import {confirmedOutcome, writeOutcome} from './outcome-write.mjs';
@@ -31,6 +31,9 @@ export async function finishTask(run, stateFile, result, artifacts) {
   require(!run.recoveryNoteRequest, 'RECOVERY_NOTE_UNCONFIRMED: Task remains held for inspection');
   require(!hasRecoveryCheckpoint(run.recovery), 'RECOVERY_HANDOFF_UNCONFIRMED: Task remains held for inspection');
   if (!run.claim) return;
+  // Check publication before replaying a saved failure or preparing a new one.
+  const cause = readBudgetStop(run, result, artifacts);
+  require(!result.publicationUncertain, 'Publication results remain unconfirmed. Verify publication before releasing the claim.');
   const persist = () => save(stateFile, run);
   const claims = claimTasks(run);
   const unclaimed = released;
@@ -90,7 +93,7 @@ export async function finishTask(run, stateFile, result, artifacts) {
   const saved = result.code === 0 && (run.pendingDeliveryRequest || run.completionRequest);
   const objects = saved ? [] : await currentTasks(result.code === 0, result.code !== 0);
   if (await requeueRecoveryConflict(run, stateFile, result, artifacts, objects)) return;
-  if (await requeueOvertime(run, stateFile, result, artifacts, objects)) return;
+  if (await requeueOvertime(run, stateFile, result, artifacts, objects, cause)) return;
   if (await finishSourceGap(run, result, artifacts, objects, persist)) return;
   if (result.code !== 0 && run.repairDelivery && objects.some(object => object.document?.present === true))
     return finishRepairFailure(run, stateFile, result, objects, artifacts);

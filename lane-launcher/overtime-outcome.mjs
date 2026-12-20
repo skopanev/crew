@@ -13,13 +13,17 @@ import {preserveOvertimeWork} from './overtime-recovery.mjs';
 import {budgetStop} from './budget-stop.mjs';
 const need = (ok, message) => { if (!ok) throw new Error('OVERTIME_REQUEUE: ' + message); };
 
-export async function requeueOvertime(run, stateFile, result, artifacts, objects) {
-  const policy = overtimePolicy(run.config);
-  if (!policy || result.code === 0) return false;
+// Check push evidence even when retries are disabled or a failure request already exists.
+export function readBudgetStop(run, result, artifacts) {
+  if (result.code === 0 || result.publicationUncertain) return null;
   const file = artifacts && path.join(artifacts, 'origin.json');
   const origin = file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
-  const cause = budgetStop(run, result, artifacts, origin);
-  if (!cause) return false;
+  return budgetStop(run, result, artifacts, origin);
+}
+
+export async function requeueOvertime(run, stateFile, result, artifacts, objects, cause) {
+  const policy = overtimePolicy(run.config);
+  if (!policy || !cause) return false;
   const claims = claimTasks(run);
   need(claims.length === 1 && objects.length === 1, 'recovery needs one Task');
   const task = objects[0];

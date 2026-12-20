@@ -183,7 +183,7 @@ export async function releaseHeldClaim({run, stateFile, result, announce, child}
   // An ambiguous transfer can still commit. Do not race its durable request with a terminal release.
   if (result.handoffPending || run.acStopRequired || run.excludedPublication) return;
   if (result.held || result.reasonCode === 'CLAIM_UNCERTAIN') {
-    if ((run.claim || run.claimRequest) && !run.overtimeAttempt) {
+    if (!result.publicationUncertain && (run.claim || run.claimRequest) && !run.overtimeAttempt) {
       try {
         await releaseTerminalClaims(run, stateFile, result, result.error || 'Release this stopped lane claim.',
           {neverStarted: !child?.pid && !run.launchPgid});
