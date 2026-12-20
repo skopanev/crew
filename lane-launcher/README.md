@@ -373,7 +373,11 @@ Commit `target-refresh.mjs` beside the configured deferred outcome module in the
    The prepared artifact records `mergeHead`. Its parents must be the source and target commits, in that order.
    Refuse edits, manual imports and recovery patches. Restore the stop on failure.
 
-The workflow exports `verifyTargetRefresh({config, node, parent, pins, phase})`.
+The workflow exports `verifyTargetRefresh({config, node, parent, pins, phase, verifyPrerequisite})`.
+In each phase the launcher verifies the private source bundle and builds the merge in a temporary bare repository.
+Call `verifyPrerequisite({commit, path, old_blob, new_blob})` for each required fix, including the pinned prerequisite.
+Require `true` from each call. The function throws if the commit, path or blobs differ.
+Use this function even if the primary checkout has the source commit. The merge tree can exist only in the temporary repository.
 It verifies the exact fixes, their checks, independent clearance, failure history, retest branches and stop ownership.
 It must reject missing evidence or any independent hold. It returns exactly `{approved: true, proofHash}`.
 Use the same lowercase SHA-256 for the approved evidence in the review, claim and imported phases.
