@@ -39,8 +39,11 @@ export function infrastructureSave(object, code, reason, tag = INFRA_HOLD_TAG) {
 }
 
 // Persist this single request before sending it. Replays use its request ID and never increment a counter again.
-export async function failureRequest(run, objects, reason, {parent: defectParent, changes = {}, infrastructure = null, code = null, stop = null, countLane = true} = {}) {
+export async function failureRequest(run, objects, reason, {parent: defectParent, parentStage, changes = {}, infrastructure = null, code = null, stop = null, countLane = true} = {}) {
   const operations = [], parents = new Map(), stops = [stop];
+  // Only a returned delivery repair can send its AC to the configured planning stage.
+  if (parentStage !== undefined && !(defectParent && parentStage === run.config.repairDelivery?.planStage))
+    throw new Error('A plan return needs the configured repairDelivery.planStage');
   const staleRecovery = code === OVERTIME_CONTEXT_CHANGED;
   for (const object of objects) {
     const assignee = nodeAssignee(object);
@@ -68,7 +71,7 @@ export async function failureRequest(run, objects, reason, {parent: defectParent
   }
   for (const parent of parents.values()) {
     // A package can contain several Tasks of this AC. Count the lane only once.
-    const update = {stage: defectParent ? run.config.repairDelivery.returnStage : 'to_decide'};
+    const update = {stage: defectParent ? parentStage ?? run.config.repairDelivery.returnStage : 'to_decide'};
     // A final timeout can return the AC to planning without a retry.
     // A confirmed host stop is not a lane without a commit. It keeps the lane counter.
     if (countLane && !defectParent && !staleRecovery && !infrastructureFailure(code) && run.overtimeRecord?.requeued !== false) {

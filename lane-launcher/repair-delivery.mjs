@@ -47,6 +47,7 @@ export function repairSettings(config) {
   if (policy === undefined) return null;
   need(policy && typeof policy === 'object' && !Array.isArray(policy) &&
     ['redTag', 'runsFolder', 'parentStage', 'returnStage', 'defectTaskStage', 'attemptField', 'exhaustedTag'].every(key => text(policy[key])) &&
+    (policy.planStage === undefined || text(policy.planStage) && ![policy.returnStage, policy.parentStage].includes(policy.planStage)) &&
     Number.isSafeInteger(policy.maxAttempts) && policy.maxAttempts > 0 &&
     path.isAbsolute(policy.runsFolder) && (policy.historyFolder === undefined || text(policy.historyFolder) && path.isAbsolute(policy.historyFolder)) && policy.redData && typeof policy.redData === 'object' && !Array.isArray(policy.redData) &&
     (policy.evidenceFolders === undefined || Array.isArray(policy.evidenceFolders) && policy.evidenceFolders.length > 0 &&

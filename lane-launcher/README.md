@@ -338,7 +338,12 @@ Use the workspace's own stages and metadata fields. The evidence folder must sta
 The host verifies the same Task contract, saved branch, head and Lander failure before it claims repair work.
 The workflow merges the fresh target into that branch and sends its evidence directly to implementation.
 Every new head needs current checks and review. Successful repair preserves the branch and removes only its configured red markers.
-Failed repair keeps the original pending branch. Only `AC_DEFECT` returns the AC and Task to their configured stages with a finding.
+Failed repair keeps the original pending branch. An `AC_DEFECT` sends the AC to `returnStage`.
+Optionally set `repairDelivery.planStage` to a separate planning stage for a confirmed expert `SCOPE_MISMATCH`.
+The exchange must match the claimed Task revision, delivery and reviewed tree.
+Each scope finding needs a HIGH issue, a restriction, evidence and a required change.
+The batch records the proof on the Task and AC, sends the AC to `planStage` and sends the Task to `defectTaskStage`.
+It counts one attempt. Without `planStage`, a scope finding follows the existing repair path.
 The attempt budget covers this Task across branch heads. A successful pending handoff preserves the count.
 An exhausted repair stays pending. A failed final attempt adds the configured excluded tag to the owning AC.
 Infrastructure stops also use the owning AC. The same batch records one AC note per affected group.
