@@ -210,12 +210,3 @@ Configure `notify.chatId`, optional `notify.threadId`, and `notify.envFile`
 in Dolber JSON, or leave it null. `notify.mjs` sends directly to Telegram and
 requires a successful API response. Notification failure is recorded without
 changing the lane outcome.
-
-## Verify
-
-```sh
-python3 -m unittest discover -s lane/tests -v
-```
-
-Tests execute workflow shell nodes with local stubs; they do not select real
-Joppa Tasks. The container isolation test is opt-in.

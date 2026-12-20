@@ -103,13 +103,3 @@ Joppa provides `joppa_history` and `joppa_history_mark` for this handoff.
 This repository does not yet implement that intake planner.
 The existing AC and Requirement planner remains separate. Do not treat an inbox finding as an implementation contract.
 The current inbox schema can require `source`; supply it through `inbox.fields`.
-
-## Verification
-
-```sh
-node --test audit/tests/audit.test.mjs
-```
-
-The tests use disposable Git repositories and a local MCP fixture.
-They also run the actual Medulla graph with fixture model executables.
-They do not use production credentials or make live model calls.

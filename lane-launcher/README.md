@@ -541,11 +541,6 @@ in the run directory. No agent rewrites the message.
 Delivery failures are recorded without changing
 the ticket outcome.
 
-```bash
-node --test lane-launcher/test/*.test.mjs
-python3 -m unittest discover -s lane/tests
-```
-
 A recovered lane closes its output pipes after the launch process exits.
 A confirmed final outcome also permits cleanup of orphan Docker clients for that exact run.
 The engine checks the run label, parent PID, process start time and absent container before each signal.

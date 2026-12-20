@@ -65,8 +65,6 @@ Each panel reads its project, filters, repositories and limits from its configur
 | `bun run environment /path/to/environment.json` | Install a versioned panel environment and print its manifest. |
 | `bun run environment /path/to/environment.json --run` | Install the environment and start its configured command. |
 | `bun run check:public --tree HEAD` | Check the committed source and Git identity before publication. |
-| `bun run check:mcp` | Run the existing MCP transport and lifecycle checks. |
-| `bun run check:planner` | Run the existing reader, concurrency, detached worker and shutdown checks. |
 | `bun run mcp --url https://service.example/mcp --workspace sample --mcp-command '["connector", "mcp"]'` | Serve workspace reads to an agent through MCP stdio. |
 | `bun run flow prepare` | Read configured inputs and take their planning claims. |
 | `bun run flow capture NAME` | Save the completed agent response as an artifact. |

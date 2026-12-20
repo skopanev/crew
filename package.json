@@ -49,9 +49,7 @@
     "flow": "bun planning-joppa/flow-stages.mjs",
     "flow:launch": "bun planning-joppa/launch.mjs",
     "flow:claim": "bun planning-joppa/planning-claims-cli.mjs",
-    "check:public": "bun scripts/public-check.mjs",
-    "check:mcp": "node --test lane-launcher/test/mcp-lifecycle.test.mjs lane-launcher/test/joppa-stdio.test.mjs",
-    "check:planner": "bun test --timeout 30000 planning-joppa/agent-reader.test.mjs lane-launcher/test/planner-concurrency.test.mjs lane-launcher/test/planner-detached.test.mjs lane-launcher/test/planner-shutdown-finalizer.test.mjs"
+    "check:public": "bun scripts/public-check.mjs"
   },
   "dependencies": {
     "fflate": "^0.8.4",
