@@ -191,7 +191,8 @@ export async function applyReturn(info, expected) {
   Object.assign(next.document.data, changes);
   next.current_revision++;
   repairEvidence(config, next);
-  const reason = plan.reviewed ? 'Review one manual correction with a fresh Tester run. Plan ' + digest :
+  const reason = plan.reviewed?.tester?.kind === 'target_refresh' ? 'Review the clean target merge with a fresh Tester run. Plan ' + digest :
+    plan.reviewed ? 'Review one manual correction with a fresh Tester run. Plan ' + digest :
     plan.last?.rejection ? 'Replace a rejected manual correction and reset its repair count. Plan ' + digest :
     plan.sizeRefresh ? 'Refresh the size refusal on the current target. Require a fresh Tester run. Plan ' + digest :
     plan.sizeRefusal ? 'Return the delivery for repair and a fresh Tester run after size refusal ' + run + '. Plan ' + digest :

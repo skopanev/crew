@@ -57,7 +57,7 @@ export async function claimTask(run, persist, runId, options = {}) {
         require([run.config.joppa.filter.data.stage].flat().includes(nodeStage(object)),
           `TASK_STAGE_CHANGED: ${task.address} no longer waits for implementation; no Tasks claimed`);
         await validateRepairTask(run.config, object, (tool, args) => args.all_versions
-          ? api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}) : preflight(args.address));
+          ? api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}) : preflight(args.address), undefined, undefined, run.workflow);
         selected.push(object);
       }
       const check = dependencyCheck((tool, args) => {

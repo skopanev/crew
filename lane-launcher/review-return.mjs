@@ -10,6 +10,7 @@ import {taskRepositoryChoice} from './task-contract.mjs';
 import {failedRepairChanges, repairEvidence, repairAttempts} from './repair-delivery.mjs';
 import {hash, need, plain, groupFolder} from './group-repair.mjs';
 import {hostWriterGone} from './host-cleanup.mjs';
+import {confirmRefresh} from './target-refresh.mjs';
 import {confirmLoop} from './review-loop.mjs';
 import {read} from './initial-evidence.mjs';
 import {exists} from './host-pressure.mjs';
@@ -43,7 +44,8 @@ export function requireReplacement(config, node, group, imported) {
   return requireImport(config, node, group, imported, input, revision, base, correction);
 }
 
-export function requireReviewedImport(config, node, group, imported) {
+export function requireReviewedImport(config, node, group, imported, parent, workflow) {
+  if (group.reviewed.tester?.kind === 'target_refresh') return confirmRefresh(config, node, parent, group, imported, checkedRun, workflow);
   const input = files(config, node.address), revision = node.current_revision + (nodeAssignee(node) ? 0 : 1);
   if (group.reviewed.tester?.kind === 'review_loop') confirmLoop(config, node.address, group.reviewed.tester);
   else if (group.reviewed.tester) {
@@ -74,6 +76,19 @@ function requireImport(config, node, group, imported, input, revision, base, cor
   }
   need(imported?.phase === 'imported' && !exists(input.open) && input.reserved.length === 1,
     'Expected one imported replacement and no open manifest');
+  const {artifact, name, repair, task} = checkedRun(config, node, group, imported, revision, expected);
+  need(input.reserved[0] === input.key + '.reserved-' + name + '.json', 'Different replacement reservation');
+  const raw = read(path.join(input.dir, input.reserved[0]));
+  const record = JSON.parse(artifact('manual-fix.json'));
+  need(equal(JSON.parse(raw), expected) &&
+    record.schema === 1 && record.run === name && record.reserved === input.reserved[0] && record.task === task &&
+    record.manifest_sha256 === hash(raw) && record.base === base && record.source_head === repair.head &&
+    record.target_branch === repair.target && record.target === group.base && record.fix === correction.fix &&
+    record.fix_tree === correction.tree && record.expected_tree === correction.merged &&
+    hash(artifact('manual-fix.bundle')) === correction.bundleHash, 'The imported replacement changed');
+}
+
+function checkedRun(config, node, group, imported, revision, expected) {
   const {run, artifacts} = imported, claim = run.claim, task = node.address, id = claim.runId;
   const held = claim.tasks[0], repair = run.repairDelivery;
   need(config.laneRuntime === 'host' && run.config.laneRuntime === 'host' && run.workspace === config.workspace &&
@@ -93,19 +108,12 @@ function requireImport(config, node, group, imported, input, revision, base, cor
     run.repository.path === taskRepositoryChoice(config, node.document.data, {required: true}).path &&
     path.dirname(control) === root && path.basename(control).startsWith('host-control-') &&
     run.runFolder === path.join(control, 'runs') && /^[\w-]+$/.test(name) &&
-    artifacts === path.join(run.runFolder, name, 'artifacts') && fs.realpathSync(artifacts) === artifacts &&
-    input.reserved[0] === input.key + '.reserved-' + name + '.json', 'Different replacement run');
-  const raw = read(path.join(input.dir, input.reserved[0]));
+    artifacts === path.join(run.runFolder, name, 'artifacts') && fs.realpathSync(artifacts) === artifacts, 'Different replacement run');
   const artifact = file => read(path.join(artifacts, file));
   const {run_dir, joppa_url, excluded_tags, ...saved} = JSON.parse(artifact('claim.json'));
-  const record = JSON.parse(artifact('manual-fix.json'));
-  need(equal(JSON.parse(raw), expected) && run_dir === native && joppa_url === config.joppa.url &&
-    equal(saved, claim) && equal(excluded_tags, run.config.joppa.excludeTags ?? []) &&
-    record.schema === 1 && record.run === name && record.reserved === input.reserved[0] && record.task === task &&
-    record.manifest_sha256 === hash(raw) && record.base === base && record.source_head === repair.head &&
-    record.target_branch === repair.target && record.target === group.base && record.fix === correction.fix &&
-    record.fix_tree === correction.tree && record.expected_tree === correction.merged &&
-    hash(artifact('manual-fix.bundle')) === correction.bundleHash, 'The imported replacement changed');
+  need(run_dir === native && joppa_url === config.joppa.url && equal(saved, claim) &&
+    equal(excluded_tags, run.config.joppa.excludeTags ?? []), 'Different imported claim');
+  return {artifact, name, repair, task};
 }
 
 export function stopped(config, launch, node, saved, repair, changes, repo, parent = repair.group.last.parent, base = repair.group.base) {

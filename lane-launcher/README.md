@@ -356,6 +356,29 @@ Task title prefixes such as `[01]` and `[02]` break selection ties within one Re
 Blocking dependencies control eligibility, including dependencies within the same Requirement and repository.
 One lane uses one coder session, checkout, gate cycle, expert review, and landing for that Task.
 
+**Review a clean target merge after a Tester failure**
+
+Keep the AC stopped during review. Use this route only for one private delivery with both attempts spent.
+Commit `target-refresh.mjs` beside the configured deferred outcome module in the workflow repository.
+
+1. Prepare the [review pins](target-refresh.mjs) with `kind=target_refresh` and `status=review_only`.
+   Pin the landing commit that changed the prerequisite file from the old blob to the new blob.
+   Supply the private approval evidence in `authorization`. Omit manual kits and rejection evidence.
+2. Run `bun run repair:review LANDER.json RUN AC REVIEW.json --dry-run` with the original Tester delivery run.
+   The launcher checks the private source, the current target and the clean merge tree.
+   The merge must differ from each parent. A conflict or an empty change stops the return.
+3. Verify the plan digest independently. Applying that digest records the return and preserves the attempt count.
+   Release only the approved AC stop in a separate decision. Keep independent stops in place.
+4. Send the prepared merge through commit checks, gates and independent review. Require a new Tester key.
+   The prepared artifact records `mergeHead`. Its parents must be the source and target commits, in that order.
+   Refuse edits, manual imports and recovery patches. Restore the stop on failure.
+
+The workflow exports `verifyTargetRefresh({config, node, parent, pins, phase})`.
+It verifies the exact fixes, their checks, independent clearance, failure history, retest branches and stop ownership.
+It must reject missing evidence or any independent hold. It returns exactly `{approved: true, proofHash}`.
+Use the same lowercase SHA-256 for the approved evidence in the review, claim and imported phases.
+Check the current state in each phase. Exclude phase and subsequent claim revisions from the hash.
+
 **Review one Task body change after a rejected manual Tester repair**
 
 Keep the AC stopped. This procedure permits one adjacent revision after the stop transfer.
