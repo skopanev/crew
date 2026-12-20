@@ -57,18 +57,17 @@ async function releaseParent(query, config, held, tag, native, note) {
   const {address, revision, digest} = held.parent;
   need(address.startsWith('ac:') && Number.isSafeInteger(revision) && revision > 0, 'Missing parent claim');
   const at = r => query('joppa_objects', {address, revision: r, fields: [...CONTRACT_FIELDS, 'current_revision']});
-  const current = await query('joppa_objects', {address, fields: [...CONTRACT_FIELDS, 'comments']});
+  const current = await query('joppa_objects', {address, fields: CONTRACT_FIELDS});
   const valid = parent => parent.address === address && parent.kind === 'ac' && parent.document.present &&
     !nodeAssignee(parent) && contractDigest(parent) === digest;
   need(valid(current) && current.historical === false && !excludedNodeTag(current, config.joppa.excludeTags) &&
     current.current_revision === revision + (native ? 2 : 0), 'The owning AC is held or changed');
   if (!native) return;
   const before = await at(revision), stopped = await at(revision + 1);
-  const tags = before.document.data.tags ?? [], comment = current.annotations?.comments?.[note.id];
+  const tags = before.document.data.tags ?? [];
   need([before, stopped].every(parent => valid(parent) && parent.historical === true &&
     parent.current_revision === current.current_revision) && before.document.revision === revision &&
-    stopped.document.revision === revision + 1 && Array.isArray(tags) && !tags.includes(tag) &&
-    comment?.text === note.text && !comment.withdrawn, 'Missing declined parent stop');
+    stopped.document.revision === revision + 1 && Array.isArray(tags) && !tags.includes(tag), 'Missing declined parent stop');
   const next = [...new Set([...tags, tag])];
   need(equal(stopped.document.data, {...before.document.data, tags: next}) &&
     equal({...current.document.data, tags: current.document.data.tags ?? []}, {...before.document.data, tags}),

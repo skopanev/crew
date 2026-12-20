@@ -22,7 +22,7 @@ export function remoteSatisfied(link) {
     status.present === true && status.review_required === false && status.satisfied === true;
 }
 
-const lifecycle = new Set(['assignee', 'commit', 'test_bindings', 'returns', 'max_stage']);
+const lifecycle = new Set(['assignee', 'commit', 'test_bindings', 'returns', 'return_note', 'max_stage']);
 export function authoredDocument(document) {
   const result = {...document};
   if (result.data && typeof result.data === 'object' && !Array.isArray(result.data)) {
@@ -48,13 +48,11 @@ export function snapshotSource(object, types, selectedAc = null) {
       ['data', 'parent', 'links', 'present', 'schema_revision'].includes(key)));
   }
   if (role === 'task' || role === 'ac' && selectedAc !== null && !selected.has(object.address)) delete current.process;
+  // Readers keep the reports. A report edit cannot invalidate a planning decision.
+  current.annotations = {...current.annotations};
+  delete current.annotations.comments;
   if (role === 'task') {
-    current.annotations = {...current.annotations};
-    const comments = current.annotations.comments;
-    if (comments && typeof comments === 'object' && !Array.isArray(comments)) {
-      current.annotations.comments = Object.fromEntries(Object.entries(comments).filter(([, comment]) => comment.actor_type !== 'agent'));
-    }
-    for (const key of ['comments', 'description', 'attachments']) {
+    for (const key of ['description', 'attachments']) {
       const value = current.annotations[key];
       if (!value || typeof value === 'object' && !Object.keys(value).length) delete current.annotations[key];
     }

@@ -44,9 +44,9 @@ function checkRelease(run, claim, task, revision, parent, tag, reply) {
     stopped.command.revision === stop.revision && equal(stopped.command.data.tags, stop.data.tags) &&
     stopped.object?.address === parent && stopped.object.revision === stop.revision + 1,
   'Expected the saved stop on the owning AC');
-  need(note.op === 'note' && note.target === parent && note.id.startsWith('ac-stop-') &&
-    note.text.includes(run.claim.runId) && comment.object === null && comment.command.target === parent &&
-    comment.command.text === note.text, 'The stop note does not identify this run');
+  need(note.op === 'note' && note.target === parent && typeof note.id === 'string' && note.id.length > 0 &&
+    comment.object === null && comment.command.target === parent && comment.command.id === note.id,
+  'The receipt does not match the saved stop operation');
 }
 
 async function releasePlan(args) {

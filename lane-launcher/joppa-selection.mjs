@@ -50,10 +50,24 @@ export async function nextTask(config, {freeSlots = config.limit ?? 1, accept = 
   let query = taskQuery(config, {limit: 1, exclusions});
   const pages = () => selectionPages(read, query, {selectionIssues, paginate: true, config});
   const refused = new Set();
-  let iterator = pages();
+  let iterator = pages(), restarts = 0, cursor = false;
   for (;;) {
-    const {value: page, done} = await iterator.next();
+    let next;
+    try { next = await iterator.next(); }
+    catch (error) {
+      // A slow refusal can expire the next cursor. Keep both the exclusions and the refused addresses.
+      if (!cursor || !refused.size || candidates.length || restarts >= 2 ||
+          error?.name === 'JoppaTransportError' || error?.code === 'JOPPA_UNAVAILABLE' ||
+          error?.tool !== 'joppa_objects' || !error.rejected ||
+          !error.message.includes('object list changed, start again without cursor')) throw error;
+      restarts++;
+      cursor = false;
+      iterator = pages();
+      continue;
+    }
+    const {value: page, done} = next;
     if (done) break;
+    cursor = Boolean(page.next_cursor);
     if (!refused.size) available = page.total ?? available;
     for (const row of page.items) {
       require(text(row.address) && Number.isSafeInteger(row.revision) && row.revision > 0,
@@ -85,6 +99,7 @@ export async function nextTask(config, {freeSlots = config.limit ?? 1, accept = 
         if (skip && refused.size <= 8) {
           query = excludeQuery(query, skip);
           await iterator.return();
+          cursor = false;
           iterator = pages();
         }
         continue;

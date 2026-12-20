@@ -11,6 +11,13 @@ export function safeJoppaError(value, token = '') {
     /token|authorization|cookie|password|secret|credential/i.test(key) ? '[credential]' : safeJoppaError(item, token)]));
 }
 
+// Only the local adapter can refuse one candidate. A server or transport error stops the pass.
+export const candidateRefused = error => error?.code === 'CANDIDATE_REFUSED' &&
+  error.name !== 'JoppaTransportError' && !error.tool && !error.rpcError;
+
+export const claimRefused = error => error?.claimValidation || candidateRefused(error) ||
+  ['DEPENDENCY_INVALID', 'CANDIDATE_INVALID'].includes(error?.code);
+
 export function joppaRpcError(detail, token = '') {
   const rpc = safeJoppaError(detail, token);
   const error = new Error('Joppa rejected the MCP operation: ' + JSON.stringify(rpc ?? 'Missing result').slice(0, 2000));

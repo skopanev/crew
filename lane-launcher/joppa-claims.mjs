@@ -11,6 +11,7 @@ import {criterionTests, currentCriterionTests} from './test-nodes.mjs';
 import {criterionSources} from './source-context.mjs';
 import {sourceGapTags, sourceGapInstructions} from './source-gap.mjs';
 import {filteredTasks, validateTaskFilter} from './task-filter.mjs';
+import {claimRefused} from './joppa-errors.mjs';
 import {sendClaim} from './claim-retry.mjs';
 import {validateRepairTask, attachDeliveryRepair, repairCandidate} from './repair-delivery.mjs';
 import {verifyReadyBranch} from './ready-branches.mjs';
@@ -109,8 +110,7 @@ export async function claimTask(run, persist, runId, options = {}) {
           require(!problem, `COVERED_CONTEXT_NOT_READY: ${problem}; no Tasks claimed`);
         }
       }
-      // Each acceptance row must name the parent or a covered criterion and a Task check. Bound both outcome
-      // batches before the claim. The gate receipt proves the report; Crew does not guess it from command text.
+      // Check coverage and bound both outcome batches before the claim.
       const coversOf = coveredBy(run.config, types);
       try {
         for (const object of selected) testAcceptance(object, coversOf(object));
@@ -126,7 +126,7 @@ export async function claimTask(run, persist, runId, options = {}) {
     }
     if (options.preflight) return {repository: preparedRepository};
   } catch (error) {
-    if (!run.claimRequest && !run.claim && (error.claimValidation || ['DEPENDENCY_INVALID','CANDIDATE_INVALID'].includes(error.code))) error.rejected = true;
+    if (!run.claimRequest && !run.claim && claimRefused(error)) error.rejected = true;
     throw error;
   }
   await sendClaim(run, persist, {...options, request});

@@ -551,3 +551,12 @@ A confirmed final outcome also permits cleanup of orphan Docker clients for that
 The engine checks the run label, parent PID, process start time and absent container before each signal.
 It sends TERM, then KILL after five seconds if the same client remains.
 A running container or an unconfirmed inspection keeps the client. The lane reports inspection failures.
+
+## Candidate refusals
+
+An adapter can throw an error with code `CANDIDATE_REFUSED` for one failed eligibility check before a claim.
+The selector skips that address for the rest of the pass. It can then check the next address.
+Keep transport, storage and unexpected errors separate. Never convert a failed write to a candidate refusal.
+
+Use tags, stages, counters and verified receipts to decide eligibility and recovery.
+Keep reports available as evidence. Never interpret report names or instructions as state changes.

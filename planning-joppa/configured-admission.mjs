@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
+import {candidateRefused} from '../lane-launcher/joppa-errors.mjs';
 import {api} from '../lane-launcher/joppa.mjs';
 import {dependencySelection} from './dependency-selection.mjs';
 import {normalizeSlots} from './slots.mjs';
@@ -41,7 +42,12 @@ export async function admissionAllowed(row, profile, read, detail = {}) {
   need(digest() === sha256, 'admission_module changed during import');
   need(typeof admission === 'function', 'module must export admission');
   const readonly = scopedReader(read, profile.workspace);
-  const decision = await admission(structuredClone(row), structuredClone(profile), readonly);
+  let decision;
+  try { decision = await admission(structuredClone(row), structuredClone(profile), readonly); }
+  catch (error) {
+    if (!candidateRefused(error)) throw error;
+    decision = {allowed: false, reason_code: error.code};
+  }
   need(digest() === sha256, 'admission_module changed during decision');
   if (typeof decision === 'boolean') return decision;
   need(decision && typeof decision === 'object' && !Array.isArray(decision) &&

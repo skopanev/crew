@@ -1,5 +1,6 @@
 // Read each prerequisite again on the next selection pass. Create no run for waiting work.
 import {dependencyCheck, dependencyFields} from '../lane-launcher/dependencies.mjs';
+import {candidateRefused} from '../lane-launcher/joppa-errors.mjs';
 import {nodeAssignee} from '../lane-launcher/joppa-nodes.mjs';
 
 export function dependencySelection(read, profile) {
@@ -17,6 +18,10 @@ export function dependencySelection(read, profile) {
       throw new Error('Dependency selection needs a current full object');
     }
     if (selected.document.present !== true || nodeAssignee(selected)) return false;
-    return (await dependencyCheck(current, profile)(address)).ready;
+    try { return (await dependencyCheck(current, profile)(address)).ready; }
+    catch (error) {
+      if (!candidateRefused(error) && error?.code !== 'DEPENDENCY_INVALID') throw error;
+      return false;
+    }
   };
 }

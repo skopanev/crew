@@ -41,8 +41,7 @@ export async function confirmedHold(run, task, parent, tag, read) {
   const stop = infrastructureStop(task, result.reasonCode, saved.data.infra_failures, tag);
   const expected = await addAcStops([], [stop], run.claim.runId,
     () => ({...before, current_revision: revision, historical: false}));
-  const comment = parent.annotations?.comments?.[note.id];
-  need(equal(expected, [change, note]) && comment?.text === note.text && !comment.withdrawn, 'Missing AC stop evidence');
+  need(equal(expected, [change, note]), 'Missing AC stop evidence');
   return {address, revision: parent.current_revision, tags};
 }
 

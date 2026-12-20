@@ -49,13 +49,12 @@ function directStop(job, attempt, start, end, stop, proof) {
   return {...details, kind: 'result', receipt_sha256: sha(body), log_sha256: check.sha256};
 }
 
-function parentStop(job, retry, workspace, address, direct, token) {
+function parentStop(retry, workspace, address, direct, token) {
   const {parent, tags, tag} = direct, ac = saved(retry, workspace, parent.address, 2);
   need(retry.arguments.operations.length === 4 && ac.revision === parent.revision && !tags.includes(tag) &&
     equal(ac.data, {tags: [...tags, tag]}) && [address, parent.address].every((target, i) => {
       const index = i * 2 + 1, note = retry.arguments.operations[index].command;
       return note.op === 'note' && note.target === target && note.id.startsWith((i ? 'ac-stop-infra-' : 'infra-') + token + '-') &&
-        note.text.includes(path.join(job.dir, 'stop-proof-' + token + '.json')) &&
         equal(retry.result.results[index].command, {op: 'note', id: note.id, target});
     }), 'different direct parent stop');
 }
@@ -133,7 +132,7 @@ function attempts(job, workspace, address, chain, revision, direct, migration) {
         {state: 'queued', retry_machine: start.lease.machine, reason: null};
       need(equal(end, {...running, state: 'infra_hold', ...change}) && retry.data.assignee === null &&
         equal(state, {...end, ...final, lease: null, infra_failures: attempt}), 'different direct retry');
-      if (attempt === 3) parentStop(job, batch, workspace, address, direct, token);
+      if (attempt === 3) parentStop(batch, workspace, address, direct, token);
       pending.delete('stop-proof-' + token + '.json');
       if (!hold) pending.delete('agent-result-' + token + '.json');
       Object.assign(item, {revision: retry.revision + 1}, directStop(job, attempt, start, end, stop, proof));

@@ -174,11 +174,11 @@ export async function reviewedStop(query, run, saved, policy, changes) {
   'Unexpected parent history');
   const expected = await addAcStops([], [repairStop(saved, policy, policy.maxAttempts)], claim.runId,
     () => ({...before, current_revision: revision, historical: false}));
-  const [save, note] = expected, comment = current.annotations?.comments?.[note.id];
+  const [save] = expected;
   const held = {...before.document.data, tags: save.data.tags};
   const restored = current.current_revision === revision + 2;
   need(equal(request.operations.slice(1), expected.map(command => ({command}))) &&
-    equal(stopped.document.data, held) && comment?.text === note.text && !comment.withdrawn &&
+    equal(stopped.document.data, held) &&
     equal({...current.document.data, tags: current.document.data.tags ?? []}, restored ? {...before.document.data, tags} : held),
   'Unconfirmed parent stop or recovery');
   return [address, current.current_revision];

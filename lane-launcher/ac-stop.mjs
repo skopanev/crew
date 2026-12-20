@@ -7,7 +7,7 @@ import {CONTRACT_FIELDS} from './joppa-detail.mjs';
 
 const need = (ok, message) => { if (!ok) throw new Error('AC_STOP: ' + message); };
 const addressOf = command => command.kind + ':' + command.id;
-export const stopFields = [...CONTRACT_FIELDS, 'comments'];
+export const stopFields = CONTRACT_FIELDS;
 
 export function repairStop(task, policy, count) {
   if (!(count >= policy.maxAttempts)) return null;
@@ -39,8 +39,6 @@ export async function addAcStops(commands, stops, receipt, read) {
     else commands.push(saveNode(parent, {tags: next}, 'Pause child selection until the recorded stop is resolved.'));
     const reasons = entries.map(({task, condition}) => '[Task](' + task.address + ') ' + condition).sort();
     const prefix = 'ac-stop-' + createHash('sha256').update(JSON.stringify([address, tag, reasons])).digest('hex') + '-';
-    const comments = parent.annotations?.comments ?? {};
-    if (tags.includes(tag) && Object.keys(comments).some(id => id.startsWith(prefix))) continue;
     const recovery = [...new Set(entries.map(entry => entry.recovery))];
     commands.push({op: 'note', target: address, id: prefix + parent.current_revision,
       text: ['Selection paused by ' + tag + '.', ...reasons, 'Run ' + receipt + '.', ...recovery].join('\n')});
@@ -109,9 +107,7 @@ export async function publishStops(run, key, persist) {
       const note = commands.find(row => row.op === 'note' && row.target === address && row.id.startsWith('ac-stop-'));
       need(note, 'stop reason unavailable for retry');
       const prefix = note.id.slice(0, note.id.lastIndexOf('-') + 1);
-      if (tags.includes(tag) && Object.keys(node.annotations?.comments ?? {}).some(id => id.startsWith(prefix)))
-        commands.splice(commands.indexOf(note), 1);
-      else note.id = prefix + node.current_revision;
+      note.id = prefix + node.current_revision;
       changed = true;
     }
     if (!changed) throw error;
