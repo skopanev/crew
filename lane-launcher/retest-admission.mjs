@@ -3,11 +3,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {hash, plain} from './group-repair.mjs';
-import {confirmed, digest, key64} from './tester-receipt.mjs';
+import {checkedNote, confirmed, digest, key64} from './tester-receipt.mjs';
 
 const check = (ok, message) => { if (!ok) throw new Error(message); };
 const read = (dir, name) => JSON.parse(plain(path.join(dir, name)));
 const refresh = /^refresh-from-([a-f0-9]{64})-([a-f0-9]{64})\.json$/;
+
+function verifyAuditNote(receipt, address, audit) {
+  const {operations} = receipt.arguments, last = operations.length - 1;
+  const {id} = operations[last].command;
+  const text = checkedNote(receipt, last, address, id);
+  check(equal(JSON.parse(text.split('\n').at(-1)), audit), 'Retest audit differs from the confirmed Task note');
+
+  // Older retests could name the note after the previous key. Only the confirmed audit can select that format.
+  const legacy = !['preserved_repair_attempt', 'intervening_repairs', 'prior_repair_delivery']
+    .some(field => Object.hasOwn(audit, field));
+  check(id === 'retest-' + audit.replacement.slice(0, 16) ||
+    legacy && id === 'retest-' + audit.previous.slice(0, 16), 'Different retest note ID');
+}
 
 function fixed(candidate) {
   const {tooling, environment} = candidate, {crew} = tooling;
@@ -50,6 +63,7 @@ export function retestAdmission({job, candidate}, node, workspace) {
       const audit = read(job, 'retest-audit.json');
       check(audit.replacement === key && key64(audit.previous) && !seen.has(audit.previous) &&
         file === 'retest-from-' + audit.previous + '.json', 'Different retest origin');
+      verifyAuditNote(receipt, address, audit);
       return {audit, command};
     }
     check(queued.lease === null && equal(command.data, {tester: queued}) && digest(operations) === match[2],
