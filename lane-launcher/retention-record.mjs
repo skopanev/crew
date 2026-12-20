@@ -96,7 +96,7 @@ export function terminalRecord(folder, config, locked = retentionLocks(), {befor
   const launch = readJson(path.join(folder, 'launch.json'));
   if (fs.lstatSync(path.join(folder, 'worker.lock'), {throwIfNoEntry: false}) ||
       launch?.interruptedRecovery ||
-      launch?.pressureContinuation || launch?.outcomeRecovery?.state === 'pending' || launch && checkoutPresent(launch)) return null;
+      launch?.pressureRequeue || launch?.pressureContinuation || launch?.outcomeRecovery?.state === 'pending' || launch && checkoutPresent(launch)) return null;
   const owner = readJson(path.join(folder, '.retention-owner.json'));
   if ([launch?.worker?.pid, launch?.launchPgid, owner?.pid].some(alive) || locked(folder)) return null;
   const dolber = Boolean(launch?.config?.id);

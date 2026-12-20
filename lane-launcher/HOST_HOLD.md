@@ -133,3 +133,30 @@ It refuses a prior rejection, repair, uncertain stop, possible publication or so
    Only the normal successful workflow can proceed to delivery.
 5. On refusal or interruption, inspect the launch, original journal and `pressure-continuation` directory.
    Keep the reservation, archived checkout and all receipts. Do not retry or remove the assignment.
+
+## Return a confirmed pressure stop to the queue
+
+Use this command only for one confirmed HOST_PRESSURE stop before publication.
+It does not continue the old workflow or approve its output.
+The next dispatcher claim uses current selection, dependencies, hooks and delivery checks.
+A missing patch or an unconfirmed stop cannot use this path.
+
+1. Prepare private JSON pins from independently verified evidence.
+   Include `task`, `revision`, `run`, `launch` and `sha256` as for continuation.
+   Set `base` to the saved base commit and `head` to the held checkout commit.
+   Set `held` to its tree and `target` to the current remote commit.
+   For an empty patch, require `head` equal to `base`. Set `tree` to the target tree.
+   For a nonempty patch, set `tree` to the independently reviewed merge tree.
+   Direct patch application must produce that same tree.
+   After one rejected panel review, inspect the correction and set `rejectedJournal` to the original journal SHA-256.
+   The rejected tree cannot serve as the correction.
+2. Run `bun run pressure:requeue LAUNCH CONFIG PINS --dry-run` with absolute paths from the reviewed engine.
+   Check the source, target, configuration and action in the HOLD plan. The preview grants no release.
+3. For an approved release, pause dispatcher admission and run `bun run pressure:requeue LAUNCH CONFIG PINS --requeue DIGEST`.
+   The command requires the dispatcher mutex and the worker lock. It archives the launch, checkout and patch in `pressure-continuation`.
+   For a nonempty patch, it reserves one standard pressure import before clearing the exact Task assignee.
+   An empty patch needs no import. The command keeps the Task stage, counters and evidence.
+4. Verify the REQUEUED receipt and the unassigned Task before normal dispatch resumes.
+   A changed target or a competing input prevents adoption. Review all restored work again.
+   On an incomplete reservation or uncertain release, preserve all files and inspect the saved request.
+   Never remove a reservation to force another attempt.

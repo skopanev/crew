@@ -15,19 +15,21 @@ import {command} from './runtime.mjs';
 import {checkoutPath} from './retained-checkout.mjs';
 import {repositoryGit} from './publication-guard.mjs';
 import {checkOtherInputs, pressureDirectory} from './pressure-input.mjs';
+import {trustedHooks} from './pressure-policy.mjs';
 import {verifyMerge} from './pressure-import.mjs';
 
 const oid = value => /^[a-f0-9]{40}$/.test(value ?? '');
 // A held Task can wait while the owner changes selection scope or labels. Other inputs stay exact.
-function comparable(config, moved) {
+export function comparable(config) {
   const copy = JSON.parse(JSON.stringify(config));
-  if (!moved) return copy;
+  if (copy.lanes === 'headless') delete copy.herdrWorkspace;
   for (const key of ['urgent_in_scope', 'urgent_tag', 'idle_reason_labels']) delete copy[key];
-  if (copy.joppa?.filter) delete copy.joppa.filter.parent;
+  // The current filter is checked on the actual held Task before each use.
+  for (const key of ['filter', 'order', 'excludeTags']) delete copy.joppa[key];
   return copy;
 }
 
-async function authority(run, pins, exclusions, scope) {
+export async function pressureAuthority(run, pins, exclusions, scope) {
   const {claim, config} = run;
   const read = (tool, args) => api(config, run.joppaWorker, tool, {workspace: run.workspace, ...args});
   if (scope) {
@@ -51,10 +53,10 @@ async function authority(run, pins, exclusions, scope) {
   }
   // The normal guard also checks parent contracts. Its release path is disabled for this operation.
   await guardTaskClaims({...run, pressureContinuation: true}, () => {});
-  return sha(JSON.stringify(data));
+  return task;
 }
 
-function patchCheck(run, pins, {size, manual}) {
+export function patchCheck(run, pins, {size, manual}) {
   if (!size) return 0;
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'held-source-'));
   try {
@@ -83,15 +85,13 @@ export async function inspectPressure(launch, file, pinFile, {archived = false, 
   const original = bytes(source), run = JSON.parse(original), moved = pins.base !== undefined;
   need(moved ? oid(pins.base) && oid(pins.held) && pins.base !== pins.target : pins.held === undefined,
     'invalid moved target pins');
-  if (JSON.parse(raw).hooks === undefined) {
-    need(bytes(config.hooks).equals(bytes(run.config.hooks)), 'engine hooks changed');
-    config.hooks = run.config.hooks;
-  }
+  const hooks = JSON.parse(raw).hooks === undefined ? trustedHooks(config, run) : sha(bytes(config.hooks));
   need(sha(original) === pins.launch && /^[a-f0-9]{40}$/.test(pins.target) && /^[a-f0-9]{40}$/.test(pins.head) &&
     /^[a-f0-9]{40}$/.test(pins.tree) && config.laneRuntime === 'host' && config.delivery === 'branch' &&
     config.discardFailedWorktree === true && config.lanes === 'headless' && config.launchLanes === true &&
     config.workspace === run.workspace && config.workflow === run.workflow.source &&
-    equal(comparable({...config, workflow: run.workflow.file, engine: run.config.engine}, moved), comparable(run.config, moved)) &&
+    equal(comparable({...config, workflow: run.workflow.file, engine: run.config.engine,
+      hooks: JSON.parse(raw).hooks === undefined ? run.config.hooks : config.hooks}), comparable(run.config)) &&
     config.joppa.workers.some(worker => equal(worker, run.joppaWorker)) &&
     equal(config.repositories.find(repo => repo.id === run.repositoryId), run.repository) &&
     equal(run.repository.paths || ['.'], run.claim.ticket.paths), 'launch, engine inputs or configuration changed');
@@ -104,11 +104,14 @@ export async function inspectPressure(launch, file, pinFile, {archived = false, 
     await git('rev-parse', '--verify', 'refs/remotes/origin/' + run.repository.targetBranch + '^{commit}') === pins.target &&
     await git('ls-remote', '--exit-code', 'origin', ref, 'refs/heads/' + run.deliveryBranch) === pins.target + '\t' + ref,
   'repository, target or delivery branch changed');
-  const identity = await authority(run, pins, exclusions, moved && config.joppa.filter);
+  const current = {...run.config, hooks: config.hooks, joppa: {...config.joppa,
+    excludeTags: [...new Set([...(run.config.joppa.excludeTags ?? []), ...(config.joppa.excludeTags ?? [])])]}};
+  const task = await pressureAuthority({...run, config: current}, pins, exclusions, config.joppa.filter);
+  const identity = sha(JSON.stringify(task.document.data));
   checkOtherInputs(config, run.task, pins.run, proof.manual);
   need(!exists(pressureDirectory(config, run.task)) && !exists(path.join(dir, 'deferred-cleanup.json')) &&
     equal(proof, proveHold(run, dir, pins, checkout)) && bytes(file).equals(raw) && bytes(source).equals(original) &&
     equal(json(pinFile), pins), 'evidence changed or another recovery exists');
-  const plan = {pins, config: sha(raw), engine, proof, files, identity};
-  return {run, original, area, plan, digest: sha(JSON.stringify(plan))};
+  const plan = {pins, config: sha(raw), engine, proof, files, identity, hooks, excludeTags: current.joppa.excludeTags};
+  return {run: {...run, config: current}, original, area, plan, digest: sha(JSON.stringify(plan))};
 }

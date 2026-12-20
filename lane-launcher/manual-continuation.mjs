@@ -23,7 +23,7 @@ export function transferManual(root, env) {
     run.config.sourceRoot === previous.config.sourceRoot && run.config.sourceRoot === env.SOURCE_ROOT &&
     run.recoveryBase === plan.pins.target && equal(run.claim, previous.claim) && equal(policy(root), policyFor(previous)) &&
     equal(json(path.join(native, 'artifacts', 'claim.json')), {...previous.claim, run_dir: native,
-      joppa_url: previous.config.joppa.url, excluded_tags: previous.config.joppa.excludeTags ?? []}),
+      joppa_url: previous.config.joppa.url, excluded_tags: plan.excludeTags ?? previous.config.joppa.excludeTags ?? []}),
   'different launch, claim or native attempt');
   const reserved = run.task.replace(':', '-') + '.reserved-' + name + '.json';
   const receipt = {digest, name, reserved, attempt}, file = path.join(handoff, 'transferred.json');

@@ -13,7 +13,7 @@ import {laneAssignee} from './claim-files.mjs';
 import {executionId} from './joppa-common.mjs';
 import {workflowDigest, workflowTreeDigest, supportsOvertimeRecovery} from './workflow-config.mjs';
 
-function history(run, record, manual) {
+export function pressureHistoryProof(run, record, manual, requeue) {
   const root = directory(run.runFolder), names = fs.readdirSync(root);
   need(root === path.join(directory(run.hostStartup.control), 'runs') && names.length === 1,
     'expected one native run');
@@ -22,7 +22,12 @@ function history(run, record, manual) {
   const terminal = JSON.parse(outcome), origin = json(path.join(artifacts, 'origin.json'));
   const rows = journal.toString().trim().split('\n').map(line => JSON.parse(line));
   const route = [['prepare', 'READY'], ['create_worktree', 'READY'], ['implement_code', 'HOLD']];
-  if (manual) route.splice(1, 2, ['create_worktree', 'HOLD']);
+  // A new claim can import a correction after one rejected review. Never continue the rejected workflow.
+  const rejected = requeue && rows.length === 10;
+  if (rejected) route.splice(2, 1, ['implement_code', 'OK'], ['prepare_review', 'SNAPSHOT'],
+    ['expert_review', '__done__'], ['expert_review_synthesis', 'REJECT'], ['reject_gate', 'PANEL_REJECTED'],
+    ['implement_code', 'OK'], ['prepare_review', 'HOLD']);
+  else if (manual) route.splice(1, 2, ['create_worktree', 'HOLD']);
   else if (rows.length === 5) route.splice(2, 1, ['implement_code', 'OK'], ['prepare_review', 'HOLD']);
   route.push(['notify_failure', '__default__']);
   const steps = route.map(([node], i) => String(i + 1).padStart(3, '0') + '-' + node);
@@ -30,13 +35,28 @@ function history(run, record, manual) {
   need(terminal.outcome === 'failed' && terminal.exit_code === run.result.code &&
     terminal.error?.code === 'SIGNAL_FAIL' && terminal.error.node === 'notify_failure' &&
     equal(rows.map(row => [row.node, row.signal]), route) &&
-    rows.every((row, i) => row.step === i + 1 && row.attempts === 1 && row.fallback === false && !row.inputs_total) &&
+    rows.every((row, i) => row.step === i + 1 && (rejected && i === 4
+      ? row.kind === 'pool' && row.inputs_total === 2 && row.inputs_ok === 2 && row.min_success === 2
+      : row.attempts === 1 && row.fallback === false && !row.inputs_total)) &&
     equal(fs.readdirSync(directory(path.join(folder, 'steps'))).sort(), steps) &&
     !binding.seat && binding.folder === folder && binding.step === index + 1 &&
     binding.attempt === String(index + 1).padStart(3, '0') + '.p1' && binding.node === route[index][0] &&
     origin.node === binding.node && origin.signal === 'HOLD' && !origin.previous &&
     !['landing.txt', 'tester-offer.json', 'verification.txt'].some(name => exists(path.join(artifacts, name))) &&
     record.snapshot.patch === path.join(artifacts, 'recovery.patch'), 'ambiguous history, retry or publication');
+  if (requeue) {
+    need(equal(json(path.join(artifacts, 'claim.json')), {...run.claim, run_dir: folder,
+      joppa_url: run.config.joppa.url, excluded_tags: run.config.joppa.excludeTags ?? []}) &&
+      rows.every((row, i) => row.next === (route[i + 1]?.[0] ?? '__exit_fail__') &&
+        row.log_dir === 'steps/' + steps[i] && !row.timed_out &&
+        (rejected && i === 4 || row.kind === 'decision' && (row.rc === 0 ||
+          i === index && row.node === 'implement_code' && row.rc === 10))), 'unexpected requeue history');
+    if (rejected) {
+      const reviewed = bytes(path.join(artifacts, 'reviewed-tree.txt')).toString().split('\n')[0];
+      need(/^[a-f0-9]{40}$/.test(reviewed) && reviewed !== record.snapshot.tree &&
+        requeue.rejectedJournal === sha(journal), 'review the rejected attempt and pin its journal');
+    } else need(requeue.rejectedJournal === undefined, 'unexpected rejected journal');
+  }
   if (manual) need(terminal.run_id === binding.run && terminal.steps === rows.length &&
     rows.every((row, i) => row.kind === 'decision' && !row.timed_out && row.rc === 0 &&
       row.next === (route[i + 1]?.[0] ?? '__exit_fail__') && row.log_dir === 'steps/' + steps[i]) &&
@@ -104,6 +124,16 @@ export function confirmedStop(run) {
 }
 
 export function proveHold(run, dir, pins, checkout) {
+  return prove(run, dir, pins, checkout, false);
+}
+
+export function proveRequeue(run, dir, pins, checkout) {
+  need(pins.descriptor === undefined && run.claim.tasks.length === 1 && !run.pressureRequeue,
+    'expected a single unreserved pressure claim');
+  return prove(run, dir, pins, checkout, true);
+}
+
+function prove(run, dir, pins, checkout, requeue) {
   const {claim, workflow, pressureHold: hold, config} = run, ticket = claim.ticket, held = heldSource(pins);
   const manual = pins.descriptor !== undefined;
   if (manual) stoppedHost(run, 'HOLD_UNCONFIRMED');
@@ -117,12 +147,13 @@ export function proveHold(run, dir, pins, checkout) {
     run.deliveryBranch === 'ticket-' + claim.id + '-' + pins.run && run.recoveryBase === held.base &&
     path.dirname(run.hostStartup.control) === dir && run.hostCheckout.file === path.join(dir, 'host-checkout.json'),
   'expected one original source claim');
-  need(workflow.digest === workflowDigest(workflow.file) && workflow.digest === workflowDigest(workflow.source) &&
+  need(workflow.digest === workflowDigest(workflow.file) && (requeue || workflow.digest === workflowDigest(workflow.source)) &&
     workflow.treeDigest === workflowTreeDigest(workflow.root) && supportsOvertimeRecovery(workflow.file) &&
     config.workflow === workflow.file, 'pinned workflow changed');
-  const historyProof = history(run, stop.record, manual), patch = bytes(hold.snapshot.patch);
+  const historyProof = pressureHistoryProof(run, stop.record, manual, requeue && pins), patch = bytes(hold.snapshot.patch);
   need(hold.snapshot.base === held.base && hold.snapshot.tree === held.tree &&
     hold.snapshot.sha256 === pins.sha256 && pins.sha256 === sha(patch) &&
-    (patch.length > 0 || !manual && pins.base === undefined && pins.head === pins.target), 'different saved source');
+    (patch.length > 0 || !manual && pins.head === held.base &&
+      (requeue ? !pins.rejectedJournal : pins.base === undefined)), 'different saved source');
   return {...historyProof, ...source(run, checkout, pins), ...(manual ? {manual: stop.manual} : {}), receipt: stop.receipt, size: patch.length};
 }
