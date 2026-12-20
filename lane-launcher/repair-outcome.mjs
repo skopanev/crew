@@ -70,7 +70,7 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
     run.repairPlanReturn = Boolean(scope);
     const commands = [infrastructure
       ? infrastructureSave(task, origin.signal, finding, run.config.infrastructureHoldTag)
-      : saveNode(task, {...overtimeTerminalFields(run, task), assignee: undefined, ...(terminal ? {} : failedRepairChanges(run.config, task)),
+      : saveNode(task, {...overtimeTerminalFields(run, task), assignee: undefined, ...(terminal ? {} : failedRepairChanges(run.config, task, source)),
         ...(defect || terminal ? {stage: policy.defectTaskStage} : {})}, 'Release this repair claim and preserve the original pending branch.')];
     const update = commands[0].data;
     const stop = infrastructure

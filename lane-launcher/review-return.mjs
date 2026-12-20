@@ -42,6 +42,12 @@ export function requireReplacement(config, node, group, imported) {
   return requireImport(config, node, group, imported, input, revision, base, correction);
 }
 
+export function requireReviewedImport(config, node, group, imported) {
+  const input = files(config, node.address), revision = node.current_revision + (nodeAssignee(node) ? 0 : 1);
+  need(hash(read(input.bundle)) === group.reviewed.bundleHash, 'The reviewed bundle changed');
+  return requireImport(config, node, group, imported, input, revision, group.reviewed.base, group.reviewed);
+}
+
 export function requireAdmissionImport(config, node, group, imported) {
   const input = files(config, node.address), revision = node.current_revision + (nodeAssignee(node) ? 0 : 1);
   need(hash(read(input.bundle)) === group.admission.bundleHash, 'The replacement bundle changed');

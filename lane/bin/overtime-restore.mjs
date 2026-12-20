@@ -14,9 +14,11 @@ export function restoreOvertime(env = process.env) {
   const recovery = ticket.overtimeRecovery;
   if (recovery?.pressure && fs.existsSync(path.join(artifacts, 'overtime-restored.json'))) return 'error';
   const group = ticket.integrationRepair?.group;
-  if (group?.last?.rejection) {
+  if (group?.reviewed || group?.last?.rejection) {
     const record = JSON.parse(fs.readFileSync(path.join(artifacts, 'manual-fix.json')));
-    const fix = group.last.correction;
+    const fix = group.reviewed ?? group.last.correction;
+    if (group.reviewed) need(record.base === fix.base && record.source_head === ticket.integrationRepair.head &&
+      record.target_branch === group.target, 'Wrong conflict resolution');
     need(!recovery && record.task === ticket.address && record.run === path.basename(env.MEDULLA_RUN_DIR) &&
       record.target === group.base && record.fix === fix.fix && record.fix_tree === fix.tree &&
       record.expected_tree === fix.merged && createHash('sha256').update(

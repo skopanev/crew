@@ -50,7 +50,7 @@ export async function nextTask(config, {freeSlots = config.limit ?? 1, accept = 
         if (key.startsWith('data.') && (value !== null || Object.hasOwn(data, key.slice(5)))) data[key.slice(5)] = value;
       }
       if (config.repairDelivery && repairCandidate(config, {data})) {
-        try { checkRepairAttempt(config, {data}); }
+        try { if (data.delivery?.group_return?.reviewed !== true) checkRepairAttempt(config, {data}); }
         catch (error) {
           selectionIssues.push({task: row.address, revision: row.revision, code: error.code, message: error.message});
           continue;

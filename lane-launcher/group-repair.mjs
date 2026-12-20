@@ -67,6 +67,7 @@ export function recordGroupRelease(run, claim, node, reply) {
 function confirmedRevision(config, node, folder, plan, marker) {
   const first = plan.revision + 1, open = node.current_revision - (nodeAssignee(node) ? 1 : 0);
   if (!Number.isSafeInteger(node.current_revision) || !Number.isSafeInteger(first)) return false;
+  if (plan.reviewed) return open === first;
   if (open === first && !plan.last) return true;
   const data = node.document.data, contract = contractDigest(node);
   let count = data.infra_failures;
@@ -111,7 +112,19 @@ export function groupEvidence(config, node, contract) {
   const bytes = plain(path.join(folder, 'plan.json'));
   need(hash(bytes) === marker.digest, 'Reviewed plan changed');
   const plan = JSON.parse(bytes);
-  const admission = plan.admission;
+  const admission = plan.admission, policy = config.repairDelivery;
+  need((marker.reviewed === true) === Boolean(plan.reviewed), 'Inconsistent manual review marker');
+  if (plan.reviewed) {
+    const data = node.document.data;
+    need(!admission && !plan.last && !plan.sizeRefusal && !plan.sizeRefresh && config.laneRuntime === 'host' &&
+      config.deferredOutcome?.module && config.deferredOutcome.artifact === 'tester-offer.json' &&
+      isDeepStrictEqual(marker, {digest: hash(bytes), receipt: plan.proof.receiptHash, reviewed: true}) &&
+      isDeepStrictEqual(plan.pins, [{address: node.address, head: delivery.head, branch: delivery.branch}]) &&
+      plan.target === delivery.target && plan.guards[1][0] === node.document.parent && plan.stage === data.stage &&
+      data.tester?.state === 'passed' && isDeepStrictEqual(data.tags, [policy.redTag]) &&
+      plan.attempt?.branch === delivery.branch && plan.attempt.count === policy.maxAttempts &&
+      isDeepStrictEqual(data[policy.attemptField], plan.attempt), 'The reviewed conflict, budget or Tester handoff changed');
+  }
   if (plan.sizeRefresh) {
     checkSizeHistory(config, plan);
     const policy = config.repairDelivery;
@@ -132,10 +145,12 @@ export function groupEvidence(config, node, contract) {
     plan.proof.receiptHash === marker.receipt && hash(plain(path.join(folder, 'receipt.json'))) === marker.receipt &&
     hash(plain(path.join(folder, admission ? 'decision.json' : 'gate.log'))) === plan.proof.logHash,
   'The group return expired or no longer matches this Task');
-  return {branch: delivery.branch, head: delivery.head, target: delivery.target, reason: admission ? admission.code : 'GROUP_PREPUSH_FAILED',
+  return {branch: delivery.branch, head: delivery.head, target: delivery.target, reason: plan.reviewed ? 'MERGE_CONFLICT' : admission ? admission.code : 'GROUP_PREPUSH_FAILED',
     run: plan.run, evidence: config.laneRuntime === 'host' ? folder :
       path.join('/workspace', path.basename(config.sourceRoot), path.relative(config.sourceRoot, folder)),
     group: {base: plan.base, target: plan.target, pins: plan.pins, digest: marker.digest,
+      ...(plan.reviewed ? {reviewed: plan.reviewed, attempt: plan.attempt, reviewParent: plan.guards[1],
+        parentDigest: plan.parentDigest} : {}),
       ...(plan.sizeRefusal ? {sizeRefusal: true} : {}),
       ...(plan.sizeRefresh ? {sizeParent: plan.guards[1]} : {}),
       ...(plan.last ? {last: plan.last} : {}),
