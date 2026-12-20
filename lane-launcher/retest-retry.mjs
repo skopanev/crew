@@ -95,28 +95,35 @@ function returnState(job, held, queued, stop) {
   return state;
 }
 
-function hold(job, running, stop, take, has) {
+function verifyActiveResult(job, running, data, stop) {
   const {lease: {token, machine, cloud_native}, attempt, key, manifest_sha256} = running;
+  const raw = plain(path.join(job, 'agent-result-' + token + '.json')), row = JSON.parse(raw);
+  need(row.schema === 1 && row.key === key && row.token === token && row.attempt === attempt &&
+    row.manifest_sha256 === manifest_sha256 && row.machine === machine && row.cloud_native === cloud_native,
+  'different agent result');
+  if (stop) {
+    need(!stop.deferred && row.status === 'infra' && row.passed !== true &&
+      (cloud_native === undefined || row.route === 'local' && stop.build_status === 'SUCCESS' &&
+        tokenId(stop.build_id) && stop.result_sha256 === digest(row)), 'different infrastructure result');
+  } else {
+    need(row.status === 'completed' && typeof row.passed === 'boolean', 'missing completed result');
+  }
+  const state = {...running, state: stop ? 'infra_hold' : 'awaiting_verification', result_sha256: hash(raw)};
+  need(equal(data, {tester: state}), 'different result receipt');
+  return state;
+}
+
+function hold(job, running, stop, take, has) {
+  const {token} = running.lease;
   const result = 'result-' + token, held = 'hold-' + token;
   if (!has(result) && !has(held)) {
     need(stop.deferred && !has('agent-result-' + token), 'missing hold or result');
     return running;
   }
   need(!has(result) || !has(held), 'ambiguous hold');
-  const data = take(has(result) ? result : held);
-  const state = {...running, state: 'infra_hold'};
-  if (has(result)) {
-    const raw = plain(path.join(job, 'agent-result-' + token + '.json')), row = JSON.parse(raw);
-    need(!stop.deferred && row.schema === 1 && row.key === key && row.token === token &&
-      row.attempt === attempt && row.manifest_sha256 === manifest_sha256 && row.machine === machine &&
-      row.status === 'infra' && row.passed !== true && row.cloud_native === cloud_native &&
-      (cloud_native === undefined || row.route === 'local' && stop.build_status === 'SUCCESS' &&
-        tokenId(stop.build_id) && stop.result_sha256 === digest(row)), 'different agent result');
-    state.result_sha256 = hash(raw);
-  } else {
-    state.reason = data.tester.reason;
-    need(typeof state.reason === 'string' && state.reason.trim(), 'missing hold reason');
-  }
+  if (has(result)) return verifyActiveResult(job, running, take(result), stop);
+  const data = take(held), state = {...running, state: 'infra_hold', reason: data.tester.reason};
+  need(typeof state.reason === 'string' && state.reason.trim(), 'missing hold reason');
   need(equal(data, {tester: state}), 'different hold state');
   return state;
 }
@@ -165,6 +172,12 @@ export function verifyRetry({job, names, candidate, address, workspace, command,
     const assignee = 'crew-tester:' + state.key.slice(0, 16) + ':' + token;
     need(equal(data, {assignee, tester: running}), 'different claim');
     const last = renew(running, token, ordered, take);
+    // The active claim must follow the last confirmed queue. Only earlier attempts need a retry.
+    if (expected.lease?.token === token) {
+      state = expected.state === 'awaiting_verification'
+        ? verifyActiveResult(job, last, take('result-' + token)) : last;
+      break;
+    }
     const stop = stopped(job, candidate, last);
     const held = hold(job, last, stop, take, has);
     const retry = take('retry-' + token);

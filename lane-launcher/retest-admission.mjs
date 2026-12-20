@@ -84,7 +84,7 @@ export function retestAdmission({job, candidate}, node, workspace, config) {
     'Different retest queue receipt or revision');
     // An image update carries the entire queue state except the key and manifest digest.
     const expected = next ? {...next.queued, key, manifest_sha256: sha} : tester;
-    if (waiting || next) verifyRetry({job, names, candidate, address, workspace, command, expected,
+    verifyRetry({job, names, candidate, address, workspace, command, expected,
       limit: next ? limit - 1 : limit});
     if (next || !root) {
       const manifest = path.join(path.dirname(jobs), 'candidates', key, 'manifest.json');
@@ -103,9 +103,9 @@ export function retestAdmission({job, candidate}, node, workspace, config) {
     }
     if (root) {
       check(!seen.has(audit.previous) && file === 'retest-from-' + audit.previous + '.json', 'Different retest origin');
-      if (tester.state === 'queued' && audit.preserved_repair_attempt != null) {
+      if (audit.preserved_repair_attempt != null) {
         check(equal(node.document.data[config.repairDelivery.attemptField], audit.preserved_repair_attempt),
-          'Different queued retest repair budget');
+          'Different retest repair budget');
       }
       return {audit, command};
     }
