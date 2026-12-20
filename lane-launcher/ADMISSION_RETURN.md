@@ -133,3 +133,29 @@ The first two release records must exist. The repair attempt field must be absen
 
 The command never resends the batch or changes the Task, AC or counters.
 The parent stop still blocks admission. Repeat `repair:admission:check` after the owner clears the stop.
+
+## Replace a correction after a size rejection on the same target
+
+Use this route only after a host run imported the approved correction and failed the review size gate.
+Keep the original run, the reservation manifest and the complete release history.
+The rejected run must have a confirmed infrastructure release. The new commit must directly follow the rejected fix.
+The target and the delivery head must stay unchanged. Normal refresh and module transition still require an advanced target.
+
+1. Exclude the delivery branch in the dispatcher. Keep it excluded until the new import is ready.
+   Archive the dead reservation through the operator workflow. Keep its exact manifest bytes.
+   Resolve any parent stop through its owner before the preview. The command cannot clear a stop.
+2. Run the preview with the prior plan digest, rejected dispatcher run UUID and archived manifest path.
+
+   ```sh
+   bun run repair:admission LANDER.json TASK REVISION HEAD BASE REASON FIX BUNDLE --replace-size PRIOR_DIGEST RUN MANIFEST --dry-run
+   ```
+
+3. Check both line counts, the recorded limit, both revisions, the new tree and bundle digest.
+   The command compares the original patch with Git and checks the new bundle in a temporary repository.
+   Pin the reviewed runtime. Repeat the preview and require `pinned: true`.
+4. Keep every argument and replace `--dry-run` with `--apply DIGEST` after approval.
+   Only the admission marker changes. The new receipt retains the previous Task and the gate evidence.
+   The dispatcher keeps the repair budget and checks both admission decisions.
+5. Prepare the replacement manifest and bundle for the next claim using the updated Task contract.
+   Run `repair:admission:check` with the new revision and digest before removing the exclusion.
+   A missing or mismatched import, or a remaining reservation, blocks dispatch.

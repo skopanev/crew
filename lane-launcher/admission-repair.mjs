@@ -1,6 +1,7 @@
 // Recheck the configured decision on the original delivery. A general pause cannot identify a branch.
 import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
+import {checkSizeRejection} from './admission-size.mjs';
 import {admissionAllowed, admissionSettings} from '../planning-joppa/configured-admission.mjs';
 import {normalizeSlots} from '../planning-joppa/slots.mjs';
 import {selectedMatches} from '../planning-joppa/flow-selection.mjs';
@@ -77,7 +78,10 @@ function loadDecision(config, node, group) {
     data.priority === original.document.data.priority &&
     equal(data[config.repairDelivery.attemptField], original.document.data[config.repairDelivery.attemptField]) &&
     config.repairDelivery.maxAttempts === admission.limit, 'The admission scope or budget changed');
-  return {original, previousNode, previousDecision, plan, recorded, consistent};
+  need(Object.hasOwn(admission, 'sizeRejection') === Object.hasOwn(receipt, 'sizeProof') &&
+    (!Object.hasOwn(admission, 'sizeRejection') || admission.previous && !admission.transition &&
+      /^[a-f0-9]{64}$/.test(admission.sizeRejection)), 'Invalid size replacement marker');
+  return {original, previousNode, previousDecision, plan, recorded, consistent, sizeProof: receipt.sizeProof};
 }
 
 // Each refresh retains the exact open revision, including any confirmed infrastructure releases.
@@ -85,13 +89,18 @@ function checkHistory(config, current, currentHash, scope, snapshot) {
   const firstHash = current.plan.landerHash, controls = [];
   checkScope(config, current.plan, currentHash, scope, snapshot);
   while (current.plan.admission.previous) {
-    const {plan, original, previousNode, previousDecision, consistent} = current;
+    const {plan, original, previousNode, previousDecision, consistent, sizeProof} = current;
     const {previous, transition} = plan.admission;
     need(previousNode.current_revision === plan.revision && previousNode.address === plan.task &&
       equal(previousNode.document.data.delivery.admission_return, previous), 'Invalid previous admission reference');
     const {group} = groupEvidence(config, previousNode, plan.repairContract);
     current = loadDecision(config, previousNode, group);
     const prior = current.plan;
+    if (plan.admission.sizeRejection) {
+      need(consistent && current.consistent, 'Both correction receipts must match their decisions');
+      checkSizeRejection(plan, prior, previousNode, sizeProof);
+      controls.push({original: current.original, code: prior.admission.code, fix: prior.admission.fix, expected: current.recorded});
+    }
     // A transition links only an original plan. Its own settings are not reproduced. Its module decision is.
     if (transition) need(consistent && current.consistent && equal(Object.keys(transition).sort(), ['moduleHash', 'settings']) && transition.settings === 'unreproduced' &&
       prior.admission.moduleHash === transition.moduleHash && !prior.admission.previous && prior.admission.scopeHash === undefined &&
@@ -99,7 +108,7 @@ function checkHistory(config, current, currentHash, scope, snapshot) {
       equal({...previousDecision, moduleHash: transition.moduleHash}, current.recorded), 'Invalid admission transition');
     if (transition) controls.push({original: current.original, code: prior.admission.code, fix: prior.admission.fix, expected: previousDecision});
     else checkScope(config, prior, currentHash, scope, prior.landerHash === firstHash ? snapshot : undefined);
-    need(prior.revision < plan.revision && prior.base !== plan.base && prior.admission.config === plan.admission.config &&
+    need(prior.revision < plan.revision && (plan.admission.sizeRejection || prior.base !== plan.base) && prior.admission.config === plan.admission.config &&
       (plan.admission.previousLanderHash === undefined ? prior.landerHash === plan.landerHash :
         plan.admission.previousLanderHash === prior.landerHash) &&
       prior.admission.code === plan.admission.code && (transition || prior.admission.moduleHash === plan.admission.moduleHash) &&
@@ -137,5 +146,5 @@ export async function confirmAdmission(config, node, group, read, snapshot) {
   for (const item of controls) need(equal(await refusal(lander, item.original, read, item.code, item.fix, item.expected), item.expected),
     'The original admission control no longer passes');
   need(hash(plain(admission.config)) === landerHash, 'The admission configuration changed during replay');
-  return {original, plan, landerHash};
+  return {original, plan, landerHash, consistent: current.consistent};
 }

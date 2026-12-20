@@ -155,7 +155,8 @@ export async function validateDeclinedReplacement(config, node, read, {run, arti
 }
 
 async function validate(config, object, read, expected, imported) {
-  if (imported !== undefined) need(imported?.phase === 'imported' && expected?.group?.last?.rejection,
+  if (imported !== undefined) need(imported?.phase === 'imported' &&
+    (expected?.group?.last?.rejection || expected?.group?.admission?.sizeRejection),
     'an imported replacement requires the original repair');
   if (expected) need(repairCandidate(config, object) && object.document.data.delivery.branch === expected.branch &&
     object.document.data.delivery.head === expected.head, 'the frozen repair marker or branch changed');
@@ -177,6 +178,10 @@ async function validate(config, object, read, expected, imported) {
     if (repair.group.admission) {
       const {confirmAdmission} = await import('./admission-repair.mjs');
       await confirmAdmission(config, object, repair.group, read);
+      if (repair.group.admission.sizeRejection) {
+        const {requireAdmissionImport} = await import('./review-return.mjs');
+        requireAdmissionImport(config, object, repair.group, imported);
+      }
     }
     await verifyPins(config, taskRepositoryChoice(config, data(object), {required: true}), repair.group);
   }

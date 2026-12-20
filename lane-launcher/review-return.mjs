@@ -23,7 +23,7 @@ function files(config, task) {
   return {dir, key, reserved, open: path.join(dir, key + '.json'), bundle: path.join(dir, key + '.bundle')};
 }
 
-function manifest(config, node, revision, base, correction) {
+export function manifest(config, node, revision, base, correction) {
   const data = node.document.data, repo = taskRepositoryChoice(config, data, {required: true});
   return {schema: 1, task: node.address, workspace: config.workspace, repository: repo.id, claim_revision: revision,
     contract_digest: contractDigest(node), branch: data.delivery.branch, source_head: data.delivery.head,
@@ -39,6 +39,17 @@ export function requireReplacement(config, node, group, imported) {
   need(hash(bytes) === previous.digest && hash(plain(path.join(dir, 'receipt.json'))) === previous.receipt &&
     hash(plain(path.join(dir, 'gate.log'))) === prior.proof.logHash &&
     hash(read(input.bundle)) === correction.bundleHash, 'The replacement history or bundle changed');
+  return requireImport(config, node, group, imported, input, revision, base, correction);
+}
+
+export function requireAdmissionImport(config, node, group, imported) {
+  const input = files(config, node.address), revision = node.current_revision + (nodeAssignee(node) ? 0 : 1);
+  need(hash(read(input.bundle)) === group.admission.bundleHash, 'The replacement bundle changed');
+  return requireImport(config, node, group, imported, input, revision, group.base,
+    {...group.admission, merged: group.admission.tree});
+}
+
+function requireImport(config, node, group, imported, input, revision, base, correction) {
   const expected = manifest(config, node, revision, base, correction);
   if (imported === undefined) {
     need(!input.reserved.length && equal(JSON.parse(read(input.open)), expected),

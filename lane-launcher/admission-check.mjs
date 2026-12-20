@@ -42,6 +42,10 @@ try {
   const repo = taskRepositoryChoice(config, data, {required: true});
   need(lander.repositories.some(item => item.id === repo.id && item.path === repo.path && item.targetBranch === group.target),
     'The delivery repository or target changed');
+  if (admission.sizeRejection) {
+    const {requireAdmissionImport} = await import('./review-return.mjs');
+    requireAdmissionImport(config, node, group);
+  }
   await verifyPins(config, repo, group);
   need(hash(plain(admission.config)) === landerHash && hash(plain(lander.repair_budget)) === configHash,
     'The configuration changed during the check');
