@@ -1,16 +1,20 @@
 // A target refresh reuses one failed delivery without a correction bundle.
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {checkRefreshMerge} from '../lane/bin/delivery-repair-worktree.mjs';
+import {reviewGit} from './review-source.mjs';
 import {laneGit} from './checkout-git.mjs';
 import {groupFolder, hash, need, plain, testerSource} from './group-repair.mjs';
 import {withinTaskPaths, taskRepositoryChoice} from './task-contract.mjs';
 
 const oid = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const validPath = file => typeof file === 'string' && file.split('/').every(part =>
+  /^[\w.@+-]+$/.test(part) && !['.', '..'].includes(part));
 const fields = ['status', 'kind', 'task', 'task_revision', 'ac_revision', 'repository', 'branch', 'source_head',
   'target', 'target_head', 'tester_key', 'source_sha256', 'expected_tree', 'prerequisite', 'path', 'old_blob',
   'new_blob', 'authorization'].sort();
@@ -21,29 +25,44 @@ export function refreshPins(pins) {
     [pins.source_head, pins.target_head, pins.expected_tree, pins.prerequisite, pins.old_blob, pins.new_blob].every(oid) &&
     pins.old_blob !== pins.new_blob && digest(pins.tester_key) && digest(pins.source_sha256) &&
     authorization && typeof authorization === 'object' && !Array.isArray(authorization) && Object.keys(authorization).length &&
-    typeof file === 'string' && file.split('/').every(part => /^[\w.@+-]+$/.test(part) && !['.', '..'].includes(part)),
+    validPath(file),
   'Expected only the pinned target refresh and its authorization');
 }
 
-export function cleanRefresh(git, repo, pins, tester) {
-  const {source_head: head, target_head: base, prerequisite, path: file, expected_tree: merged} = pins;
+function cleanRefresh(git, repo, pins, tester) {
+  const {source_head: head, target_head: base, expected_tree: merged} = pins;
   need(tester.kind === 'target_refresh' && tester.sourceHash === pins.source_sha256 &&
-    tester.key === pins.tester_key && withinTaskPaths(file, repo.paths), 'Different refresh source or path');
-  for (const id of [head, base, prerequisite]) need(git('cat-file', '-t', id) === 'commit', 'Expected a commit');
-  git('merge-base', '--is-ancestor', prerequisite, base);
+    tester.key === pins.tester_key, 'Different refresh source');
+  for (const id of [head, base]) need(git('cat-file', '-t', id) === 'commit', 'Expected a commit');
   const ancestor = git('merge-base', '--all', head, base);
   need(oid(ancestor) && git('merge-tree', '--write-tree', '--no-messages', head, base) === merged &&
     merged !== tester.sourceTree, 'Expected one merge base and a clean change to the source');
-  const entry = ref => git('--literal-pathspecs', 'ls-tree', ref, '--', file);
-  const old = entry(head), current = entry(prerequisite);
-  need(old === '100644 blob ' + pins.old_blob + '\t' + file && entry(ancestor) === old && entry(prerequisite + '^1') === old &&
-    current === '100644 blob ' + pins.new_blob + '\t' + file && entry(base) === current && entry(merged) === current,
-  'The source or target changed the prerequisite path');
   const files = (a, b) => git('diff', '--name-only', '--no-renames', '-z', a, b);
   const source = new Set(files(ancestor, head)), changed = files(base, merged);
   need(changed.length && changed.every(name => source.has(name) && !/[\s\\\uFFFD]/.test(name) &&
     withinTaskPaths(name, repo.paths)), 'The refresh is empty or outside the original change');
-  return {base, merged, tester};
+  // The verifier can check additional fixes against the same objects without access to the Git runner.
+  const check = ({commit, path: file, old_blob: before, new_blob: after}) => {
+    need([commit, before, after].every(oid) && before !== after && validPath(file) && withinTaskPaths(file, repo.paths) &&
+      git('cat-file', '-t', commit) === 'commit', 'Invalid prerequisite commit, path or blobs');
+    git('merge-base', '--is-ancestor', commit, base);
+    const entry = ref => git('--literal-pathspecs', 'ls-tree', ref, '--', file);
+    const old = '100644 blob ' + before + '\t' + file, current = '100644 blob ' + after + '\t' + file;
+    need(entry(head) === old && entry(ancestor) === old && entry(commit + '^1') === old &&
+      entry(commit) === current && entry(base) === current && entry(merged) === current,
+    'The source or target changed the prerequisite path');
+    return true;
+  };
+  const primary = {commit: pins.prerequisite, path: pins.path, old_blob: pins.old_blob, new_blob: pins.new_blob};
+  check(primary);
+  let confirmed = false;
+  const verifyPrerequisite = ({commit, path, old_blob, new_blob}) => {
+    const fix = {commit, path, old_blob, new_blob};
+    if (!equal(fix, primary)) return check(fix);
+    confirmed = true;
+    return true;
+  };
+  return {verifyPrerequisite, confirmed: () => confirmed};
 }
 
 function noKit(config, task) {
@@ -56,7 +75,7 @@ function noKit(config, task) {
 }
 
 // Only the configured workflow selects the verifier. The review cannot supply code or a module path.
-async function approval(config, node, parent, pins, phase, workflow, saved) {
+async function approval(config, node, parent, pins, tester, phase, workflow, saved) {
   noKit(config, node.address);
   const adapter = config.deferredOutcome.module;
   need(typeof adapter === 'string' && !path.isAbsolute(adapter) &&
@@ -76,7 +95,16 @@ async function approval(config, node, parent, pins, phase, workflow, saved) {
     hash(plain(path.join(workflow.root, relative))) === moduleHash, 'Different target refresh in the workflow snapshot');
   const {verifyTargetRefresh} = await import(pathToFileURL(file).href + '?sha256=' + moduleHash);
   need(typeof verifyTargetRefresh === 'function', 'The workflow must verify the target refresh');
-  const result = await verifyTargetRefresh({config: {...config, workflow: source}, node, parent, pins, phase});
+  const repo = taskRepositoryChoice(config, node.document.data, {required: true});
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'target-refresh-'));
+  let result;
+  try {
+    const sourceGit = reviewGit(tmp, repo, pins.source_head, tester);
+    const {verifyPrerequisite, confirmed} = cleanRefresh(sourceGit, repo, pins, tester);
+    result = await verifyTargetRefresh({config: {...config, workflow: source}, node, parent,
+      pins: structuredClone(pins), phase, verifyPrerequisite});
+    need(confirmed(), 'The workflow did not check the pinned prerequisite');
+  } finally { fs.rmSync(tmp, {recursive: true, force: true}); }
   const proofHash = result?.proofHash;
   need(digest(proofHash) && equal(result, {approved: true, proofHash}) && hash(plain(file)) === moduleHash,
     'Missing or changed target refresh approval');
@@ -102,9 +130,10 @@ export async function inspectRefresh(config, node, parent, pins, run) {
     input.items.length === 1 && state.pins.length === 1 &&
     equal(items[0].document.data.delivery, delivery) && state.pins.some(pin => pin.address === node.address &&
       pin.branch === delivery.branch && pin.head === delivery.head), 'Different original Tester delivery');
-  const {log, proofHash} = await approval(config, node, parent, pins, 'review');
-  return {log, tester: {kind: 'target_refresh', ...source, key: tester.key, proofHash,
-    parentTags: tags.filter(tag => tag !== policy.exhaustedTag), reason}};
+  const evidence = {kind: 'target_refresh', ...source, key: tester.key};
+  const {log, proofHash} = await approval(config, node, parent, pins, evidence, 'review');
+  const parentTags = tags.filter(tag => tag !== policy.exhaustedTag);
+  return {log, reviewed: {base: pins.target_head, merged: pins.expected_tree, tester: {...evidence, proofHash, parentTags, reason}}};
 }
 
 function checkCheckout(config, run, prepared) {
@@ -134,7 +163,7 @@ export async function confirmRefresh(config, node, parent, group, imported, chec
     checkCheckout(config, imported.run, prepared);
   }
   const saved = plain(path.join(folder, 'gate.log'));
-  const {proofHash, log} = await approval(config, node, parent, pins, imported ? 'imported' : 'claim',
+  const {proofHash, log} = await approval(config, node, parent, pins, tester, imported ? 'imported' : 'claim',
     imported ? imported.run.workflow : workflow, saved);
   need(tester.proofHash === proofHash && saved.equals(log),
     'The target refresh verifier or its approval changed');

@@ -2,15 +2,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {bodyDecision} from './body-review.mjs';
 import {bytes} from './host-pressure.mjs';
 import {loopTree} from './review-loop.mjs';
-import {refreshPins, cleanRefresh, inspectRefresh} from './target-refresh.mjs';
+import {reviewGit} from './review-source.mjs';
+import {refreshPins, inspectRefresh} from './target-refresh.mjs';
 import {inspectTester} from './tester-review.mjs';
-import {groupFolder, hash, need, plain, verifyPins} from './group-repair.mjs';
+import {groupFolder, hash, need, verifyPins} from './group-repair.mjs';
 import {applyReturn, returnChanges, returnSettings} from './group-return.mjs';
 import {api, contractDigest} from './joppa-common.mjs';
 import {closeJoppaClients} from './joppa-api.mjs';
@@ -23,41 +23,12 @@ import {taskRepositoryChoice, withinTaskPaths} from './task-contract.mjs';
 
 export function verifyResolution(repo, pins, bundle, rejected) {
   const {source_head: head, target_head: target, base, fix, fix_tree: tree, expected_tree: merged} = pins;
-  const refresh = pins.kind === 'target_refresh';
-  if (refresh) refreshPins(pins);
-  else need([head, target, base, fix, tree, merged].every(id => typeof id === 'string' && /^[a-f0-9]{40}$/.test(id)) &&
+  need(pins.kind !== 'target_refresh' && (!rejected || rejected.tester) &&
+    [head, target, base, fix, tree, merged].every(id => typeof id === 'string' && /^[a-f0-9]{40}$/.test(id)) &&
     hash(bundle) === pins.bundle_sha256, 'Invalid review pins or bundle');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'review-conflict-'));
-  const env = {PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
-    GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0'};
-  const git = (...args) => {
-    const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', ...args],
-      {cwd: tmp, env, timeout: 60000, encoding: 'utf8'});
-    if (args[0] === 'merge-tree' && args.includes('-z')) {
-      const [tree, ...paths] = result.stdout?.split('\0').filter(Boolean) ?? [];
-      need(!result.error && !result.signal && !result.stderr && /^[a-f0-9]{40}$/.test(tree) &&
-        (result.status === 1 && paths.length || rejected && result.status === 0 && !paths.length),
-      'Expected a source merge tree and its exact conflict paths');
-      return [tree, ...paths];
-    }
-    need(!result.error && result.status === 0, 'Unexpected Git result for ' + args[0]);
-    return args.includes('-z') ? result.stdout.split('\0').filter(Boolean) : result.stdout.trim();
-  };
   try {
-    const objects = git('-C', repo.path, 'rev-parse', '--path-format=absolute', '--git-path', 'objects');
-    need(!objects.includes(path.delimiter) && fs.realpathSync(objects) === objects &&
-      git('-C', repo.path, 'rev-parse', '--is-shallow-repository') === 'false', 'Need a complete repository');
-    git('init', '--bare', '--template=', '.');
-    env.GIT_ALTERNATE_OBJECT_DIRECTORIES = objects;
-    if (rejected) {
-      const source = plain(path.join(rejected.tester.evidence, 'source.bundle'));
-      need(hash(source) === rejected.tester.sourceHash, 'The private source changed');
-      fs.writeFileSync(path.join(tmp, 'source.bundle'), source, {flag: 'wx', mode: 0o600});
-      git('bundle', 'verify', 'source.bundle');
-      need(git('bundle', 'unbundle', 'source.bundle') === head + ' HEAD' &&
-        git('rev-parse', head + '^{tree}') === rejected.tester.sourceTree, 'Different private source');
-    }
-    if (refresh) return cleanRefresh(git, repo, pins, rejected.tester);
+    const git = reviewGit(tmp, repo, head, rejected?.tester);
     fs.writeFileSync(path.join(tmp, 'fix.bundle'), bundle, {flag: 'wx', mode: 0o600});
     git('bundle', 'verify', 'fix.bundle');
     const ref = git('bundle', 'unbundle', 'fix.bundle');
@@ -145,10 +116,9 @@ export async function inspectReviewed(file, run, ac, review) {
     delivery.head === head && delivery.branch === branch && data.commit === head &&
     config.laneRuntime === 'host' && config.deferredOutcome?.module && config.deferredOutcome.artifact === 'tester-offer.json',
   'Expected the original exhausted delivery and the exact transfer of its stop to the parent');
-  let log, rejected;
+  let log, rejected, reviewed;
   if (refresh) {
-    rejected = await inspectRefresh(config, node, parent, pins, run);
-    log = rejected.log;
+    ({reviewed, log} = await inspectRefresh(config, node, parent, pins, run));
   } else if (['rejection_sha256', 'review_loop_sha256', 'gate_sha256'].some(key => Object.hasOwn(pins, key))) {
     const query = (method, args) => api(config, worker, method, {workspace: config.workspace, ...args});
     rejected = await inspectTester(config, node, parent, repo, pins, run, query, decision);
@@ -172,7 +142,7 @@ export async function inspectReviewed(file, run, ac, review) {
       equal(original.document.data, {...data, tags: [policy.redTag, policy.exhaustedTag]}) &&
       data.tester?.state === 'passed' && delivery.state === 'pending', 'Expected the original conflict stop transfer');
   }
-  const reviewed = verifyResolution(repo, pins, refresh ? undefined : bytes(path.resolve(path.dirname(review), pins.bundle)), rejected);
+  if (!refresh) reviewed = verifyResolution(repo, pins, bytes(path.resolve(path.dirname(review), pins.bundle)), rejected);
   const proof = {receiptHash: hash(receipt), logHash: hash(log)};
   if (decision) proof.bodyReview = decision;
   const plan = {schema: 1, workspace: config.workspace, server: config.joppa.url, run, task, revision,
