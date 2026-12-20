@@ -16,7 +16,9 @@ export async function clearance(config, worker, review, pins, subjectHash) {
   'The recorded clearance is absent or changed');
   const auth = JSON.parse(row.text);
   const evidence = plain(path.resolve(path.dirname(review), pins.bundle + '.evidence'));
-  need(auth.verdict === 'CLEAR' && auth.reviewer === row.alias && typeof auth.rationale === 'string' &&
+  const keys = ['evidence_sha256', 'product_hold', 'rationale', 'reviewer', 'subjectHash', 'unresolved', 'verdict'];
+  need(auth && equal(Object.keys(auth).sort(), keys) && typeof row.alias === 'string' && row.alias.trim() &&
+    auth.verdict === 'CLEAR' && auth.reviewer === row.alias && typeof auth.rationale === 'string' &&
     auth.rationale.trim() && auth.subjectHash === subjectHash && equal(auth.unresolved, []) &&
     auth.product_hold === false && evidence.length && hash(evidence) === auth.evidence_sha256,
   'The independent check must cover this exact correction and clear all holds');

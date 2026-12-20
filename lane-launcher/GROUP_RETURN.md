@@ -188,7 +188,7 @@ Never recreate a tag or claim a past transfer. Do not select this route for an o
    Add `bundle` (task-ID.bundle), `bundle_sha256`, `base` (current target), `fix`, `fix_tree` and `expected_tree` (same tree).
    Preview again. The REVIEW_REQUIRED report binds the current revisions, evidence and correction to `subjectHash`.
 3. Obtain independent clearance for this exact subject. The reviewer records a JSON comment on the existing review node.
-   Include `subjectHash`, `reviewer` (the comment alias), `rationale`, `verdict` (CLEAR), `unresolved` (empty array),
+   Include exactly seven keys. Use `subjectHash`, `reviewer` (the comment alias), `rationale`, `verdict` (CLEAR), `unresolved` (empty array),
    `product_hold` (false) and `evidence_sha256` for the nonempty verification record beside the bundle as `task-ID.bundle.evidence`.
    Set `review_node`, `review_id` (comment ID) and `clearance_sha256` (exact comment text) in REVIEW.json.
 4. Authenticate the reviewer and verify the evidence. Confirm client support for the historical import.
