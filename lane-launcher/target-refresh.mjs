@@ -167,7 +167,10 @@ export async function inspectRefresh(config, node, parent, pins, run) {
 export async function inspectConflict(config, node, parent, pins, run, previous, bundle) {
   const prior = previous.priorPins, plan = previous.prior;
   refreshPins(prior);
-  const {kind, previous_return: marker, base, fix, fix_tree: tree, bundle: name, bundle_sha256: bundleHash, ...rest} = pins;
+  const {kind, previous_return: marker, base, fix, fix_tree: tree, bundle: name, bundle_sha256: bundleHash,
+    extra_paths: paths, extra_sha256: edit, ...rest} = pins;
+  need(paths === undefined && edit === undefined || Array.isArray(paths) && paths.length && paths.every(validPath) &&
+    digest(edit), 'A conflict refresh needs both the extra paths and their edit digest');
   refreshPins({...rest, kind: 'target_refresh'});
   need(kind === 'refresh_conflict' && marker === previous.previous.digest && [base, fix, tree].every(oid) && digest(bundleHash) &&
     name === pins.task.replace(':', '-') + '.bundle' && base === pins.target_head && pins.expected_tree === tree &&

@@ -22,11 +22,30 @@ import {repairAttempts, repairCandidate, repairContract, repairParentReady, term
 import {manifest} from './review-return.mjs';
 import {taskRepositoryChoice, withinTaskPaths} from './task-contract.mjs';
 
+// Pin exactly the edits outside the conflict set. Read each side of the merge once.
+function checkExtraEdits(git, files, pins, source, conflicts, delta) {
+  const paths = delta.filter(name => !conflicts.includes(name)).sort();
+  if (!paths.length && !Object.hasOwn(pins, 'extra_paths')) return;
+  need(paths.length && equal(paths, pins.extra_paths), 'Unexpected or missing edits outside the conflict');
+  const {source_head: head, target_head: target, fix} = pins;
+  const ancestor = git('merge-base', '--all', head, target);
+  need(/^[a-f0-9]{40}$/.test(ancestor), 'Expected one merge base');
+  for (const side of [head, target]) {
+    const changed = new Set(files(ancestor, side));
+    need(paths.every(name => changed.has(name)), 'An extra path must change on both sides');
+  }
+  const patch = git('--literal-pathspecs', 'diff', '--binary', '--no-renames', '--full-index', source, fix, '--', ...paths);
+  need(hash(patch) === pins.extra_sha256, 'Different edits outside the conflict');
+}
+
 export function verifyResolution(repo, pins, bundle, rejected) {
   const {source_head: head, target_head: target, base, fix, fix_tree: tree, expected_tree: merged} = pins;
   need(pins.kind !== 'target_refresh' && (!rejected || rejected.tester) &&
     [head, target, base, fix, tree, merged].every(id => typeof id === 'string' && /^[a-f0-9]{40}$/.test(id)) &&
     hash(bundle) === pins.bundle_sha256, 'Invalid review pins or bundle');
+  const keys = Object.keys(pins).filter(key => key.startsWith('extra_')).sort();
+  need(!keys.length || (pins.kind === 'refresh_conflict' && rejected?.tester?.kind === pins.kind &&
+    equal(keys, ['extra_paths', 'extra_sha256'])), 'Only a conflict refresh names extra paths');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'review-conflict-'));
   try {
     const git = reviewGit(tmp, repo, head, rejected?.tester);
@@ -44,10 +63,9 @@ export function verifyResolution(repo, pins, bundle, rejected) {
     if (rejected) {
       for (const ref of [head, target]) git('merge-base', '--is-ancestor', ref, fix);
       const [source, ...conflicts] = git('merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', head, target);
-      // A conflict refresh has no rejected import. Its resolution can touch only the new conflict paths.
       const only = rejected.tester.kind === 'refresh_conflict';
       const allowed = name => !/[\s\\\uFFFD]/.test(name) &&
-        withinTaskPaths(name, rejected.roots) && withinTaskPaths(name, repo.paths) && (!only || conflicts.includes(name));
+        withinTaskPaths(name, rejected.roots) && withinTaskPaths(name, repo.paths);
       const loop = rejected.tester.kind === 'review_loop';
       let reviewed, reviewConflicts = [];
       if (only) need(conflicts.length, 'Expected a real conflict on the current target');
@@ -71,6 +89,7 @@ export function verifyResolution(repo, pins, bundle, rejected) {
       }
       // Target updates alone must not qualify as a correction. Outside both scopes only the clean merge may survive.
       const sourceDelta = files(source, fix);
+      if (only) checkExtraEdits(git, files, pins, source, conflicts, sourceDelta);
       const reviewDelta = only ? [] : files(reviewed, fix);
       // A rejected loop can contain unrelated edits. Only the original source merge defines the tree outside scope.
       need(files(target, fix).length && sourceDelta.length && sourceDelta.every(allowed) &&
@@ -167,6 +186,7 @@ export async function inspectReviewed(file, run, ac, review) {
   need(!old || sameTester(old.prior.reviewed.tester, reviewed.tester) && Boolean(decision) === Boolean(old.prior.proof.bodyReview),
     'A replacement keeps the route, the source evidence and a fresh body review');
   const proof = {receiptHash: hash(receipt), logHash: hash(log)};
+  if (old?.priorityEdit) proof.priorityEdit = old.priorityEdit;
   if (decision) proof.bodyReview = decision;
   const plan = {schema: 1, workspace: config.workspace, server: config.joppa.url, run, task, revision,
     delivery, repairContract: repairContract(node, policy), target, base, pins: [{address: task, head, branch}], proof,

@@ -70,7 +70,14 @@ A manual route with a body review needs a fresh body review of the new correctio
 A target refresh with a real conflict on the new target uses `kind: refresh_conflict`.
 The pins add `fix`, `fix_tree`, `base`, `bundle` and `bundle_sha256`. `base` and `target_head` are the new target.
 Crew replays the old clean merge with the old pins. The resolution must have the source and the new target as parents.
-It can change only the new conflict paths inside the Task and repository paths. The prerequisite blobs must survive.
+Keep every edit inside the Task and repository paths. Preserve the prerequisite blobs.
+Normally the resolution changes only the conflict paths. A clean text merge can also need a correction.
+For this case, both sides must have changed each additional path since the merge base.
+List exactly these additional edits in sorted `extra_paths` without duplicates.
+Set `extra_sha256` to the SHA-256 of the trimmed output of
+`git --literal-pathspecs diff --binary --no-renames --full-index MERGE_TREE FIX -- PATHS`.
+Use the merge tree of the source and new target. Include the paths and digest in the clearance.
+Omit both fields when there are no additional edits.
 The workflow verifier approves the review phase with a new clearance. The parent must stay stopped at the new guard.
 The claim uses the normal manual manifest and import. A separate release must follow the new guard.
 
