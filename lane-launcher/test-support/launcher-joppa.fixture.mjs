@@ -118,7 +118,7 @@ async function packageFixture(t, mode = 'success') {
       });
       const rows = selected
         .map(object => ({address: object.address, revision: object.current_revision,
-          kind: object.kind, parent: object.document.parent, present: object.document.present,
+          kind: object.kind, parent_changed: object.parent_changed, parent: object.document.parent, present: object.document.present,
           status: object.document.present ? object.status?.tone || 'blue' : 'purple',
           title: object.document.data.title,
           data: object.document.data,
@@ -273,7 +273,7 @@ function served(object) {
     (relations[link.relation] ||= {edges: []}).edges.push({to: link.target, ...(link.revision != null ? {revision: link.revision} : {})});
   }
   return {address: object.address, kind: object.kind, revision: object.current_revision, current_revision: object.current_revision,
-    historical: object.historical, parent_changed: object.parent_changed, parent: object.document.parent, present: object.document.present,
+    historical: object.historical, contract_hash: object.contract_hash, parent_changed: object.parent_changed, parent: object.document.parent, present: object.document.present,
     data: structuredClone(object.document.data), relations, status: object.status,
     // Live detail reads give comments as one page {items, total, next_cursor}, not annotations.
     comments: comments(object), ...(object.remote_links ? {remote_links: object.remote_links} : {}),

@@ -15,7 +15,7 @@ async function fixture(t) {
   f.schema.types.ac.references = {basis: {target: 'evidence', multiple: true}};
   for (const id of ['s1', 's2', 's3']) {
     const address = `evidence:${id}`;
-    f.objects.set(address, {address, kind: 'evidence', historical: false, current_revision: 3,
+    f.objects.set(address, {address, kind: 'evidence', historical: false, parent_changed: false, current_revision: 3,
       document: {present: true, parent: null, data: {title: id, body: `Exact decision ${id}`}, links: []},
       files: [{id: 'file1', name: 'decision.txt', hash: 'hash1', url: 'https://example.invalid/credential'}]});
   }
@@ -35,7 +35,8 @@ test('the claim gives one copy of three Sources to the Task reader without signe
   assert(!JSON.stringify(ticket).includes('/credential'));
   assert.equal(f.run.claim.contexts.filter(item => item.source).length, 3);
   const batches = f.calls.filter(call => call.name === 'joppa_objects' && call.args.address?.includes('evidence:s1,'));
-  assert.equal(batches.length, 1);
+  assert.equal(batches.length, 2, 'Read once at preflight and once after claim');
+  assert.deepEqual(batches.map(row => row.args.address), Array(2).fill('evidence:s1,evidence:s2,evidence:s3'));
   const artifacts = path.join(f.root, 'artifacts');
   fs.mkdirSync(artifacts);
   fs.writeFileSync(path.join(artifacts, 'claim.json'), JSON.stringify(f.run.claim));
@@ -105,5 +106,6 @@ for (const mode of ['missing', 'archived', 'wrong-kind']) test(`an invalid Sourc
   if (mode === 'archived') f.objects.get('evidence:s1').document.present = false;
   if (mode === 'wrong-kind') f.objects.get('ac:a1').document.data.basis = ['task:t2'];
   await assert.rejects(claimTask(f.run, f.persist, f.runId), /SOURCE_CONTEXT_INVALID/);
-  assert.equal(f.run.claim.ticket, undefined);
+  assert.equal(f.run.claim, undefined);
+  assert.ok(!f.calls.some(row => row.name === 'joppa_batch'));
 });

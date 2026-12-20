@@ -1,4 +1,5 @@
-import {api, batchRequest, mutateTasks, claimTasks, sameContract, sameContext} from './joppa-common.mjs';
+import {currentContext} from './acceptance-identity.mjs';
+import {api, batchRequest, mutateTasks, claimTasks, sameContract} from './joppa-common.mjs';
 import {excludedNodeTag, nodeAssignee, saveNode} from './joppa-nodes.mjs';
 import {claimReads, remoteDependencyBlocker} from './dependencies.mjs';
 import {validateRepairTask} from './repair-delivery.mjs';
@@ -72,8 +73,8 @@ export async function guardTaskClaims(run, persist) {
   require(run.releaseConfirmed !== true, 'PACKAGE_CLAIMS_RELEASED: This run no longer holds its Tasks');
   require(!run.releaseRequest, 'PACKAGE_RELEASE_UNCONFIRMED: Inspect the saved release request before retrying');
   const claims = claimTasks(run);
-  const {object: currentNode, dependencies} = claimReads((tool, args) =>
-    api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}),
+  const reader = (tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args});
+  const {object: currentNode, dependencies} = claimReads(reader,
     [...claims, ...claims.map(item => item.parent).filter(Boolean), ...(run.claim.contexts ?? [])], ['parent_changed'], run.config);
   for (const claim of claims) {
     const object = await currentNode(claim.address);
@@ -98,7 +99,7 @@ export async function guardTaskClaims(run, persist) {
     await guardParent(run, persist, object);
     await readyDependency(run, persist, object, dependencies);
     require(object?.address === context.address && contextLive(object) &&
-      sameContext(object, context, run.claim),
+      await currentContext(object, context, run.claim, reader),
       `Acceptance context changed before lane startup: ${context.address}`);
   }
 }

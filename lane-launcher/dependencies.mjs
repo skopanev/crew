@@ -53,7 +53,8 @@ export const dependencyFields = profile => profile?.require_done_ac_dependencies
 export function claimReads(read, nodes, extra = [], profile) {
   const contracts = new Set(nodes.map(node => node?.address));
   const sources = new Set(nodes.filter(node => node?.source).map(node => node.address));
-  const fields = [...CONTRACT_FIELDS, 'computed', 'status', ...extra];
+  const fields = [...new Set([...CONTRACT_FIELDS, 'computed', 'status', ...extra,
+    ...(nodes.some(node => node?.criterion) ? ['contract_hash', 'parent_changed'] : [])])];
   const cache = new Map();
   const object = address => {
     if (!cache.has(address)) {

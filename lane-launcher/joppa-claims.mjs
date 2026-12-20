@@ -1,3 +1,4 @@
+import {acceptanceSnapshot} from './acceptance-identity.mjs';
 import {pressureInput} from './pressure-input.mjs';
 import {laneAssignee} from './claim-files.mjs';
 export {laneAssignee, writeLaunchClaim, prepareClaimReader} from './claim-files.mjs';
@@ -167,8 +168,7 @@ export async function claimTask(run, persist, runId, options = {}) {
       const context = {use: 'Acceptance reference. Execute only this Task contract.',
         address: parent.address, item_id: parent.item_id, revision: parent.current_revision, data: parent.document.data,
         ...(parent.remote_links?.length ? {remote_links: parent.remote_links} : {})};
-      const snapshot = {address: parent.address, revision: parent.current_revision, digest: contractDigest(parent),
-        criterion: schema.schema.types[parent.kind]?.role === 'ac'};
+      const snapshot = acceptanceSnapshot(parent, schema.schema.types[parent.kind]?.role === 'ac');
       taskContexts.push(snapshot);
       if (!run.claim.contexts.some(item => item.address === address)) run.claim.contexts.push(snapshot);
       if (snapshot.criterion) await sourceContext(parent, taskContexts);
@@ -198,7 +198,7 @@ export async function claimTask(run, persist, runId, options = {}) {
         await releaseTaskClaims(run, persist, `Covered criterion is not ready: ${problem}. Lane did not start.`);
         throw new Error(`COVERED_CONTEXT_NOT_READY: ${problem}; this run released its own Tasks before startup`);
       }
-      const snapshot = {address, revision: criterion.current_revision, digest: contractDigest(criterion), criterion: true};
+      const snapshot = acceptanceSnapshot(criterion, true);
       taskContexts.push(snapshot);
       if (!run.claim.contexts.some(item => item.address === address)) run.claim.contexts.push(snapshot);
       coveredContexts.push({use: 'Covered acceptance reference. Execute only this Task contract.',

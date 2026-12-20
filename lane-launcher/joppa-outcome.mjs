@@ -1,10 +1,11 @@
+import {currentContext} from './acceptance-identity.mjs';
 import {sizeRepair} from './size-handoff.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {isDeepStrictEqual} from 'node:util';
 import {quote, save} from './runtime.mjs';
-import {api, batchRequest, claimTasks, sameContract, sameContext, verifyRemoteDependencies, hasRecoveryCheckpoint} from './joppa-common.mjs';
+import {api, batchRequest, claimTasks, sameContract, verifyRemoteDependencies, hasRecoveryCheckpoint} from './joppa-common.mjs';
 import {parsePublication} from './requirement-state.mjs';
 import {failTask} from './joppa-failure.mjs';
 import {heldBy, released, contextLive} from './joppa-claims.mjs';
@@ -68,7 +69,7 @@ export async function finishTask(run, stateFile, result, artifacts) {
       verifyRemoteDependencies(parent);
       require(parent.address === context.address && (await dependencies(context.address)).ready,
         'Task parent context needs review; completion refused');
-      require(sameContract(parent, context, run.claim), 'Task parent context changed during execution; package completion refused');
+      require(await currentContext(parent, context, run.claim, read), 'Task parent context changed during execution; package completion refused');
       if ((context.criterion || parent.kind === 'ac') && parent.document.data.lane_no_commit > 0)
         resets.push(saveNode(parent, {lane_no_commit: 0}, 'The lane published a checked commit for this criterion.'));
       else if (parent.kind === 'ac' && run.config.joppa.excludeTags?.length)
@@ -81,7 +82,7 @@ export async function finishTask(run, stateFile, result, artifacts) {
       verifyRemoteDependencies(parent);
       require(parent.address === context.address &&
         (await dependencies(context.address)).ready &&
-        sameContext(parent, context, run.claim),
+        await currentContext(parent, context, run.claim, read),
         `Package acceptance context changed during execution: ${context.address}; completion refused`);
     }
     return resets;

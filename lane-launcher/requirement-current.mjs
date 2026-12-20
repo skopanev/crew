@@ -1,4 +1,5 @@
-import {sameContract, sameContext, api} from './joppa-common.mjs';
+import {currentContext} from './acceptance-identity.mjs';
+import {sameContract, api} from './joppa-common.mjs';
 import {nodeAssignee, excludedNodeTag} from './joppa-nodes.mjs';
 import {claimReads, remoteDependencyBlocker} from './dependencies.mjs';
 const require = (condition, message) => {
@@ -41,7 +42,7 @@ export async function requireCurrentClaim(claim, read) {
         Number.isSafeInteger(parent.current_revision) && parent.current_revision > 0 &&
         live(parent),
         `Task parent context needs review or has active planning: ${task.parent.address}`);
-      require(sameContract(parent, task.parent, claim), `Task parent context changed after claim: ${task.parent.address}`);
+      require(await currentContext(parent, task.parent, claim, read), `Task parent context changed after claim: ${task.parent.address}`);
     }
   }
   require(Array.isArray(claim.contexts) && claim.contexts.length > 0, 'Captured Task claim is missing contexts');
@@ -54,7 +55,7 @@ export async function requireCurrentClaim(claim, read) {
       parent.document?.present === true &&
       live(parent),
       `Acceptance context is invalid, needs review, or has active planning: ${context.address}`);
-    require(sameContext(parent, context, claim), `Acceptance context changed after claim: ${context.address}`);
+    require(await currentContext(parent, context, claim, read), `Acceptance context changed after claim: ${context.address}`);
     const dependency = await dependencies(context.address);
     require(dependency.ready, `Acceptance dependency changed: ${dependency.blocker}`);
   }

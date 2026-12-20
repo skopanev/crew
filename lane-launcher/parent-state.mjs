@@ -1,6 +1,6 @@
 import {CONTRACT_FIELDS} from './joppa-detail.mjs';
 
-export const PARENT_DETAIL_FIELDS = Object.freeze([...CONTRACT_FIELDS, 'parent_changed', 'computed', 'status']);
+export const PARENT_DETAIL_FIELDS = Object.freeze([...CONTRACT_FIELDS, 'contract_hash', 'parent_changed', 'computed', 'status']);
 
 export function parentStateIssue(node) {
   if (typeof node?.parent_changed !== 'boolean') return {code: 'PARENT_STATE_UNAVAILABLE',
