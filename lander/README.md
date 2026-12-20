@@ -180,7 +180,7 @@ A passing sample requires one fresh complete plan on the same commit and tree, i
 Crew keeps both receipts and checks that the new report covers the original tests.
 
 A failed batch never marks each Task red merely because its candidate is not green.
-Only a merge conflict or a failed isolated branch check supplies a Task failure.
+Only a proven target conflict or a failed isolated branch check supplies a Task failure.
 After the target and every isolated branch pass, Lander samples the failed files once on the combined candidate.
 A green combined sample permits one new full gate, subject to the remaining budget.
 It does not permit publication by itself.
@@ -425,7 +425,7 @@ If a branch adds numbered SQL files under `packages/db/migrations/`, Lander call
 The environment supplies three pinned commits: `LANDER_MERGE_BASE`, `LANDER_MERGE_TARGET`, and `LANDER_MERGE_HEAD`.
 The target is the candidate before this branch. The base is its merge base with the branch head.
 The command resolves migration files and stages its changes. It must leave other conflicts unresolved.
-Exit 1 rejects that branch with `MERGE_CONFLICT`. Exit 125 or an interrupted command stops the batch with `GATE_INTERRUPTED`.
+Exit 1 excludes the branch. A command failure alone cannot prove a target conflict. Exit 125 or an interrupted command stops the batch with `GATE_INTERRUPTED`.
 Lander restores the candidate after a failed command. It commits a resolved merge with the message `Renumber migrations`.
 The merge preserves the original branch ancestry. All Tasks of the branch stay together.
 The command checks the journal and snapshot without package setup or test runs.
@@ -433,7 +433,13 @@ Lander runs the existing setup and full gate after the final branch. That gate r
 
 Tasks that share `delivery.branch` form one branch unit.
 Lander merges the descendant heads first and keeps every Task in that unit together.
-A merge conflict excludes the whole unit. An unresolved interaction blocks the batch.
+A merge conflict excludes the whole unit. Lander checks that unit separately against the original target.
+If only the combination conflicts, Lander defers the unit with `BATCH_INTERACTION` and continues with independent branches.
+Deferred Tasks keep their stages, delivery data and repair budgets. A later run checks them against its own target.
+Only a conflict on the target itself can return a head with `MERGE_CONFLICT`.
+Before it prepares the result, Lander checks that the target and branch still point to the tested commits.
+After a partial landing, Lander verifies the conflict again on the new target with Git.
+If a reference changes independently or is unavailable, the Task stays pending for a fresh check.
 When some units land and each remaining Task has a failure or a deferral reason, the publication reports `PARTIAL_LANDING`.
 After claim release confirms publication, that result routes to normal cleanup.
 An uncertain target, unresolved publication, or missing failure reason still fails the run.

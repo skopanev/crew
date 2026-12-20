@@ -1,4 +1,4 @@
-// Deterministic batch integration. Shared flow stages own every native claim and mutation.
+import {confirmConflicts} from './merge-units.mjs';
 import {reviewNote} from './failure-review.mjs';
 import fs from 'node:fs';
 import {retainEvidence, releaseEvidence} from './evidence.mjs';
@@ -17,12 +17,12 @@ import {read, write, require, git, ancestor, remoteHeads, targetHead, create, pi
 const root = path.join(process.env.MEDULLA_RUN_DIR, 'artifacts');
 const stateFile = path.join(root, 'lander.json');
 const signal = (code, message) => console.log('<signal:' + code + '>' + message + '</signal:' + code + '>');
-const config = () => read(process.env.PLANNING_JOPPA_CONFIG);
-const settings = () => landerSettings(root);
+const config = () => read(process.env.PLANNING_JOPPA_CONFIG), settings = () => landerSettings(root);
 const repository = state => config().repositories.find(repo => repo.id === state.repository);
 const saveHistory = (finished = false) => recordHistory(config(), process.env.MEDULLA_RUN_DIR, {finished});
 function output(state, landed = []) {
   const {value, assignment, items, failedData, budget} = settings(), operations = [];
+  if (confirmConflicts(state, remoteHeads)) write(stateFile, state);
   try {
     retainEvidence(value, state, items, root);
     for (const item of landed) {

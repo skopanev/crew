@@ -155,7 +155,7 @@ export function candidatePolicy(state, repo, heads, check, git) {
       buildKey: buildKey(repo, group), batchInteraction: interaction};
     changed = true;
   }
-  if (file && !Object.keys(result.failed).length && !interaction &&
+  if (file && !Object.keys(result.failed).length && !result.deferred?.length && !interaction &&
       ['BASELINE_RED', 'BUILD_FAILED'].includes(result.pending)) {
     red[key] = {code: result.pending, at: new Date().toISOString(),
       ...(result.pending === 'BUILD_FAILED' ? {buildKey:buildKey(repo, hashes)} : {}),

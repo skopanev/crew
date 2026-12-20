@@ -138,8 +138,8 @@ function merge(state, heads, repo, reset = true) {
     git(state.checkout, 'reset', '--hard', state.base);
     git(state.checkout, 'clean', '-fdx');
   }
-  // Merge each branch tip before its older Task heads. Keep every Task in the selected unit.
-  for (const item of branchTips(state, heads)) {
+  const tips = branchTips(state, heads), conflictHead = tips.length === 1 ? tips[0].head : null;
+  for (const item of tips) {
     const target = git(state.checkout,'rev-parse','HEAD');
     const base = git(state.checkout,'merge-base',target,item.head);
     // Identical parents and content must retain their candidate identity across neutral requeues.
@@ -166,12 +166,12 @@ function merge(state, heads, repo, reset = true) {
         git(state.checkout,'reset','--hard',target);
         git(state.checkout,'clean','-fdx');
         return result.error || result.signal || [124,125,126,127,130,137,143].includes(result.status) ?
-          {infrastructure:'GATE_INTERRUPTED',retainCheckout:true} : {conflict:item.address};
+          {infrastructure:'GATE_INTERRUPTED',retainCheckout:true} : {conflict:item.address, conflictBase: conflicted ? target : null, conflictHead};
       }
       runGit(state.checkout, ['commit', '-m', 'Renumber migrations'], env);
     } else if (conflicted) {
       git(state.checkout, 'merge', '--abort');
-      return {conflict: item.address};
+      return {conflict: item.address, conflictBase: target, conflictHead};
     }
     (state.mergeOrder ??= []).push({branch: item.branch, head: item.head, before: target,
       after: git(state.checkout, 'rev-parse', 'HEAD'), renumbered: Boolean(renumber)});

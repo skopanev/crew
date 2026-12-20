@@ -1,3 +1,4 @@
+import {mergeUnits} from './merge-units.mjs';
 import {evidenceGate} from './failure-review.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,6 +11,7 @@ import {resolveBatchFailure} from './batch-interaction.mjs';
 import {gateBudget} from './gate-runner.mjs';
 export function evaluateCandidate(state, repo, heads, root, helpers) {
   const {git, merge, read, check, branchUnits, tolerates} = helpers;
+  const deferred = new Map();
   const checkBranch = (...args) => sampleBranch(...args, helpers);
 function incompleteCandidate(state, repo, heads, root, checked) {
   const failed = {}, files = checked.incomplete.files;
@@ -122,46 +124,9 @@ function diagnoseFiles(heads, failed, full, failures, introduced) {
 function checkedCandidate(state, repo, heads, root, options = {}) {
   const {branchGates, confirmation, requiredCases, afterSamples} = options, accepted = [], failed = {};
   const customSample = Boolean(repo.failureSampleCommand);
-  merge(state, [], repo);
   const interrupted = result => ({accepted: [], failed, pending: result.infrastructure, checked: result});
-  const orderedUnits = branchUnits(heads); let samples;
-  if (branchGates && repo.branchCheckCapacityCommand && orderedUnits.length) {
-    try { samples = parallelBranchChecks(state, repo, orderedUnits, root, null); }
-    catch (error) { return interrupted({infrastructure: error.infrastructure || 'GATE_INTERRUPTED', error: error.message}); }
-  }
-  for (const [index, unit] of orderedUnits.entries()) {
-    const before = git(state.checkout,'rev-parse','HEAD');
-    // Commit the whole unit to the candidate order only after it survives isolation.
-    const combinedState = {...state, mergeOrder: [...(state.mergeOrder ?? [])]};
-    const merged = merge(combinedState, unit, repo, false);
-    if (merged.infrastructure) return {accepted:[],failed,pending:merged.infrastructure,checked:merged};
-    if (merged.conflict) {
-      git(state.checkout,'reset','--hard',before);
-      git(state.checkout,'clean','-fdx');
-      for (const item of unit) failed[item.address] = 'MERGE_CONFLICT';
-    }
-    else {
-      if (branchGates) {
-        const combined = git(state.checkout, 'rev-parse', 'HEAD');
-        // Run the branch on the target alone before assigning a failure to it.
-        const isolated = samples ? samples[index] : merge({...state}, unit, repo);
-        if (isolated.infrastructure) return interrupted(isolated);
-        const result = isolated.conflict ? null : samples ? isolated : checkBranch(state, repo, root, state.base,
-          unit.map(item => item.address));
-        if (result?.infrastructure) return interrupted(result);
-        const branchFailed = result && !result.passed && !result.absentTests;
-        git(state.checkout, 'reset', '--hard', branchFailed ? before : combined);
-        git(state.checkout, 'clean', '-fdx');
-        if (branchFailed) {
-          for (const item of unit) failed[item.address] = 'BRANCH_GATE_FAIL';
-          continue;
-        }
-      }
-      state.mergeOrder = combinedState.mergeOrder;
-      accepted.push(...unit);
-    }
-  }
-  if (!accepted.length) return {accepted:[], failed, pending:'TASK_REJECTED'};
+  const stop = mergeUnits(state, repo, heads, root, {branchGates, accepted, failed, deferred, checkBranch, helpers});
+  if (stop) return stop;
   if (repo.failureReviewFolder) return evidenceGate(state, repo, accepted, failed, root, helpers,
     confirmation ? null : remaining => checkedCandidate(state, repo, remaining, root, {confirmation: true}));
   const checked = check(state, repo, accepted, root, true);
@@ -210,7 +175,7 @@ function checkedCandidate(state, repo, heads, root, options = {}) {
     if (customSample) return {accepted:[], failed, pending:'CANDIDATE_NOT_GREEN', checked};
   }
   if (!branchGates && repo.branchGateCommands) {
-    return checkedCandidate(state, repo, heads, root, {branchGates: true});
+    return checkedCandidate(state, repo, heads.filter(item => !deferred.has(item.address)), root, {branchGates: true});
   }
   const baseline = check(state, repo, [], root);
   if (baseline.infrastructure) return interrupted(baseline);
@@ -246,5 +211,6 @@ function checkedCandidate(state, repo, heads, root, options = {}) {
   }
   return {accepted:[], failed, pending:'CANDIDATE_NOT_GREEN', checked};
 }
-  return checkedCandidate(state, repo, heads, root);
+  const result = checkedCandidate(state, repo, heads, root);
+  return {...result, deferred: [...deferred.values(), ...(result.deferred ?? [])]};
 }
