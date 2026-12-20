@@ -25,10 +25,29 @@ export async function* returnPages(read, query, config, repository, signal) {
   }
   const rank = clauses => clauses.length === 1 ? clauses[0] : {any_of: clauses};
   const ordered = urgent.length ? [rank(urgent)] : [];
-  if (ordinary.length) {
-    const returned = ordinary.length === 1 ? {...ordinary[0], any_of: filters} :
-      {all_of: [{any_of: filters}, rank(ordinary)]};
-    ordered.push(returned, rank(ordinary));
+  const {return_exclude_tags: excluded = []} = config;
+  if (!Array.isArray(excluded) || excluded.some(tag => typeof tag !== 'string' || !tag || tag.trim() !== tag))
+    throw new Error('return_exclude_tags needs a list of tags');
+  const reasons = excluded.length ? filters.map(filter => ({...filter, data_none: {tags: excluded}})) : filters;
+  // Each group partitions the same eligible roots. Narrow each alternative without losing its other conditions.
+  const groups = config.root_groups;
+  if (groups !== undefined) {
+    const roots = [query.parent].flat(), grouped = new Set(Array.isArray(groups) ? groups.flat() : []);
+    if (!Array.isArray(groups) || !groups.length || ordered.length + 2 * groups.length > 10 ||
+        groups.some(group => !Array.isArray(group) || !group.length) ||
+        roots.some(root => typeof root !== 'string' || !root || root.trim() !== root || root === '*') ||
+        groups.flat().length !== roots.length || grouped.size !== roots.length || new Set(roots).size !== roots.length ||
+        roots.some(root => !grouped.has(root)) || !ordinary.length ||
+        ordinary.some(tier => tier.parent !== undefined &&
+          ([tier.parent].flat().length !== roots.length || roots.some(root => ![tier.parent].flat().includes(root)))))
+      throw new Error('root_groups must partition the selection roots within ten tiers');
+  }
+  for (const group of groups ?? [null]) {
+    if (!ordinary.length) break;
+    const scoped = group ? ordinary.map(tier => ({...tier, parent: group, ...(tier.depth === undefined && query.depth !== undefined ? {depth: query.depth} : {})})) : ordinary;
+    const returned = scoped.length === 1 ? {...scoped[0], any_of: reasons} :
+      {all_of: [{any_of: reasons}, rank(scoped)]};
+    ordered.push(returned, rank(scoped));
   }
   const seen = new Map();
   const candidatePage = async (tool, args) => {
