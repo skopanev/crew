@@ -50,7 +50,23 @@ Each record covers one exact claim and release. A retry requires the complete se
 An infrastructure hold stops retries. Missing evidence or an unrelated edit also stops the claim.
 Keep the original plan. Check any external correction against the new claim revision before retrying.
 
-## Replace a stale reviewed return before its first claim
+## Review a clean refresh after a new stop on the same target
+
+Use this route only for an original `target_refresh`. Keep the old plan, receipt, log and repair count.
+The parent history must show one release and one new stop. Only the stop tag can change.
+The Task can have zero, one or two confirmed infrastructure releases after the original return.
+Each release must prove that setup failed before any manual import or review.
+
+1. Keep the parent stopped. Check the original source, target, prerequisite, Tester key and merged tree.
+2. Set `previous_return` to the current `delivery.group_return.digest`. Pin the current Task and parent revisions.
+3. Obtain fresh independent approval for this return. The workflow verifier must check the new authorization.
+4. Preview the new pins with `bun run repair:review LANDER.json RUN AC REVIEW.json --dry-run`.
+5. Check the new digest and the evidence before the separate approval to apply it.
+
+The preview cannot authorize a claim. A stopped parent still blocks admission.
+The dispatcher checks the prior evidence again at claim and import. The normal review and full Tester run still apply.
+
+## Replace a stale reviewed return before its first claim on a changed target
 
 A target change before the first claim makes a reviewed return fail its pin check. A new review can replace it.
 Add `previous_return` with the full digest of the current `delivery.group_return` to the new pins.

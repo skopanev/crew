@@ -73,7 +73,7 @@ test('only an unimported clean refresh can resume at the next claim revision', a
 
 test('a fresh stop needs new approval for the same merge and keeps all previous pins', async t => {
   const {checkPrevious, replacedReturn} = await import('../return-replacement.mjs');
-  const {hash, testerSource, groupFolder} = await import('../group-repair.mjs');
+  const {hash, testerSource, groupFolder, groupEvidence} = await import('../group-repair.mjs');
   const {repairContract} = await import('../repair-delivery.mjs');
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'approval-')));
   t.after(() => fs.rmSync(root, {force: true, recursive: true}));
@@ -118,18 +118,31 @@ test('a fresh stop needs new approval for the same merge and keeps all previous 
   const node = row(task, 5, {...data, delivery: {...delivery, group_return: marker}});
   const next = {...pins, previous_return: marker.digest, task_revision: 5, ac_revision: 9, authorization: {review: 'second'}};
   const check = changes => replacedReturn(config, at, node, stopped, {...next, ...changes});
-  const {previous, guard} = await check({});
+  const {previous, guard, node: subject} = await check({});
+  assert.deepEqual(subject, before);
+  assert.equal(Object.hasOwn(subject.document.data.delivery, 'group_return'), false);
+  assert.deepEqual(node.document.data.delivery.group_return, marker);
   assert.equal(guard, 9);
   for (const change of [{authorization: pins.authorization}, {expected_tree: head}, {ac_revision: 8},
     {kind: 'refresh_conflict'}, {previous_return: key}, {source_head: base}, {task_revision: 6}])
     await assert.rejects(check(change));
   const plan = {...old, revision: 5, guards: [[task, 5], [ac, 9]], previous,
-    proof: {receiptHash: hash(JSON.stringify(next))}, reviewed: {...old.reviewed, tester: {...tester, proofHash: key}}};
+    proof: {receiptHash: hash(JSON.stringify(next)), logHash: hash('fresh')},
+    reviewed: {...old.reviewed, tester: {...tester, proofHash: key}}};
   const fresh = groupFolder(config, plan.proof.receiptHash, false);
   fs.mkdirSync(fresh);
   fs.writeFileSync(path.join(fresh, 'receipt.json'), JSON.stringify(next));
+  fs.writeFileSync(path.join(fresh, 'plan.json'), JSON.stringify(plan));
+  fs.writeFileSync(path.join(fresh, 'gate.log'), 'fresh');
+  const current = {digest: hash(JSON.stringify(plan)), receipt: plan.proof.receiptHash, reviewed: true};
+  const renewed = row(task, 6, {...data, delivery: {...delivery, group_return: current}});
+  const evidence = () => groupEvidence(config, renewed, repairContract(renewed, policy)).group;
+  assert.deepEqual(evidence().reviewParent, [ac, 9]);
+  assert.equal(evidence().digest, current.digest);
   checkPrevious(config, plan);
   assert.throws(() => checkPrevious(config, {...plan, reviewed: old.reviewed}));
   stopped.document.data.tags.push('another');
   await assert.rejects(check({}));
+  fs.appendFileSync(path.join(folder, 'gate.log'), 'changed');
+  assert.throws(evidence, /previous return evidence changed/);
 });
