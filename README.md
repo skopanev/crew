@@ -45,6 +45,7 @@ Each panel reads its project, filters, repositories and limits from its configur
 | `bun run planner /path/to/config.json --once` | Run one planning selection. |
 | `bun run lander /path/to/config.json` | Run the configured integration workflow through the shared dashboard. |
 | `bun run lander:return-isolated CONFIG RUN TASK REVISION PARSER SHA256` | [Preview a held branch return](lander/README.md#return-one-held-branch). |
+| `bun run tester:return-stale CONFIG TASK REVISION` | [Preview a stopped repair with added Tests](#stopped-repair). |
 | `bun run lander:status /path/to/config.json` | Show retained integration evidence. |
 | `bun run lander:stage build\|push\|cleanup` | Run an internal integration stage with the current run environment. |
 | `bun run lander:complete-ac` | Apply the configured acceptance policy after Task publication. |
@@ -181,3 +182,20 @@ Crew fetches each listed target under its lock. It does not read or update the w
 or refresh its CBM index. Do not list the same ID twice or include the selected ID.
 Both host and container startup use these lists. A standalone sync without a selected
 repository checks all working copies.
+
+## Stopped repair
+
+Use `bun run tester:return-stale CONFIG TASK REVISION` with a trusted host Tester configuration.
+The command loads the operator's Tester modules from the adjacent `tester` directory.
+It verifies the pending merge conflict, the original claim, all direct connector stops and the parent hold.
+It requires new Tests and unchanged earlier Tests. A refresh, a heartbeat or an unrelated hold stops this procedure.
+
+Check the preview and obtain approval for the specific return.
+Append `--apply DIGEST` only for that approved preview.
+The command checks the evidence again and saves the Task stage and parent tags in one batch with two notes.
+The Task keeps its stopped Tester record, delivery, tags and counters.
+A separate index in the configured Tester repairs folder links the stopped snapshot to the original failure.
+Dolber must create a new repair candidate. Require fresh review and Tester results.
+
+If publication stops, inspect the hidden `.stale-<key>` directory and the Joppa receipt.
+The index becomes visible only after a confirmed batch. Do not retry an uncertain request.
