@@ -33,6 +33,7 @@ function omittedFile(state, repo, failures, combined, remaining, helpers) {
 
 export function resolveBatchFailure(state, repo, heads, failed, root, failures, helpers) {
   const {git, merge, sample, check, branchUnits, write} = helpers;
+  const tree = helpers.interaction.full.tree;
   const diagnosis = {base: state.base, tasks: heads.map(item => item.address), files: [...failures.keys()], groups: []};
   const missingCases = rows => [...failures].some(([file, names]) => names.size
     ? [...names].some(test => !rows.some(row => row.file === file && row.test === test && row.outcome === 'pass'))
@@ -47,14 +48,21 @@ export function resolveBatchFailure(state, repo, heads, failed, root, failures, 
       return {passed: false, infrastructure: 'GATE_BUDGET_LOW'};
     const merged = merge(state, group, repo);
     if (merged.infrastructure) return {...merged, passed: false};
+    const original = group === heads;
+    if (original && (merged.conflict || git(state.checkout, 'rev-parse', 'HEAD^{tree}') !== tree))
+      return {passed: false, infrastructure: 'GATE_INTERRUPTED'};
     let result = merged.conflict ? {passed: false, conflict: merged.conflict} : sample(group, deadline);
+    if (original && !result.infrastructure && git(state.checkout, 'rev-parse', 'HEAD^{tree}') !== tree)
+      result = {...result, passed: false, infrastructure: 'GATE_INTERRUPTED'};
+    if (original && result.passed && !result.receipt)
+      result = {...result, passed: false, infrastructure: 'GATE_INCOMPLETE'};
     // A verified, finished green command can still omit a requested case.
     if (result.infrastructure === 'GATE_INTERRUPTED' && result.receipt) {
       let rows;
       try { rows = verifiedRows(state, {...result, infrastructure: undefined}, repo, helpers, true, false); }
       catch { /* Unverified interruptions remain retryable. */ }
       // An omitted unit can own the case. Only the combined sample owes every original case.
-      if (rows && missingCases(rows)) result = group === heads
+      if (rows && missingCases(rows)) result = original
         ? {...result, infrastructure: 'GATE_INCOMPLETE'}
         : {...result, passed: false, infrastructure: undefined, missingCases: true};
     }
@@ -73,7 +81,6 @@ export function resolveBatchFailure(state, repo, heads, failed, root, failures, 
   if (combined.infrastructure) return {accepted: [], failed, pending: combined.infrastructure, checked: combined};
   if (combined.passed) {
     diagnosis.status = 'NOT_REPRODUCED_ON_COMBINED';
-    const tree = git(state.checkout, 'rev-parse', 'HEAD^{tree}');
     const confirmations = state.confirmationChecks ??= {};
     if (confirmations[tree]) {
       persist();
@@ -89,13 +96,16 @@ export function resolveBatchFailure(state, repo, heads, failed, root, failures, 
     return {accepted: checked.passed ? heads : [], failed, checked,
       ...(checked.passed ? {} : {pending: checked.infrastructure || (checked.compilerFailure ? 'BUILD_FAILED' : 'CANDIDATE_NOT_GREEN')})};
   }
+  if (!combined.failedTests?.length) return stop('GATE_INCOMPLETE', combined);
+  const isolated = helpers.isolate(combined);
+  if (isolated) return isolated;
   diagnosis.status = 'BATCH_ONLY_FAILURE';
   diagnosis.reason = 'The combined sample failed without an isolated failure.';
   const units = branchUnits(heads);
   const deadline = state.checkDeadline && state.checkDeadline - gateBudget(repo) -
     (repo.prepushTimeoutSeconds || 0) * 1000 - 60000;
   // Try the unique exact match first. Keep the two-probe limit and the original merge order.
-  if (units.length < 2 || !combined.failedTests?.length) return stop('BATCH_INTERACTION', combined);
+  if (units.length < 2) return stop('BATCH_INTERACTION', combined);
   const owner = units.find(group => group.includes(helpers.interaction?.owner?.[0]));
   const tail = units.slice(-2).reverse();
   const probes = owner ? [owner, tail.find(group => group !== owner)] : tail;

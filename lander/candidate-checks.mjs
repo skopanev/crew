@@ -69,18 +69,30 @@ function incompleteCandidate(state, repo, heads, root, checked) {
 // Diagnose only branches in the failed tree. Sampling order must not change merge order.
 function diagnoseFiles(heads, failed, full, failures, introduced) {
   const sampling = introduced.length ? {...state, introducedTests: introduced, branchChecks: state.branchChecks ??= []} : state;
+  const interaction = {full};
+  const sample = (group, sampleDeadline) => checkBranch(group === heads
+    ? {...sampling, combinedSample: true} : {...state, sampleDeadline},
+    repo, root, state.base, group.map(item => item.address), failures);
+  return resolveBatchFailure(state, repo, heads, failed, root, failures, {...helpers, interaction, sample,
+    isolate: combined => isolateFiles(heads, failed, failures, sampling, interaction, combined)});
+}
+// Continue with reduced groups only if the target and isolated branches cannot explain the failure.
+function isolateFiles(heads, failed, failures, sampling, interaction, combined) {
+  const {full} = interaction;
   const interrupted = result => ({accepted: [], failed, pending: result.infrastructure, checked: result});
-  merge(state, [], repo);
+  const target = merge(state, [], repo);
+  if (target.infrastructure) return interrupted(target);
   const baseline = checkBranch(sampling, repo, root, state.base, [], failures);
   if (baseline.infrastructure) return interrupted(baseline);
   if (!baseline.passed && !baseline.absentTests)
     return {accepted: [], failed, pending: 'BASELINE_RED', checked: baseline};
-  const interaction = {full}, units = suspectsFirst(state, branchUnits(heads), failures, git, interaction);
+  const units = suspectsFirst(state, branchUnits(heads), failures, git, interaction);
   const parallel = Boolean(repo.branchCheckCapacityCommand), deadline = parallel ? Date.now() + repo.branchCheckTimeoutSeconds * 1000 : null;
   let cases, excluded = false, remaining = heads;
   for (let index = 0; index < units.length;) {
     let results;
-    if (parallel) {
+    if (units.length === 1) results = [combined];
+    else if (parallel) {
       try { results = parallelBranchChecks(sampling, repo, units.slice(index), root, failures, deadline); }
       catch (error) { return interrupted({infrastructure: error.infrastructure || 'GATE_INTERRUPTED', error: error.message}); }
     } else {
@@ -116,8 +128,7 @@ function diagnoseFiles(heads, failed, full, failures, introduced) {
     // Resume after the last completed unit. check() remembers the red tree.
     merge(state, [], repo);
   }
-  if (!excluded) return resolveBatchFailure(state, repo, heads, failed, root, failures,
-    {...helpers, interaction, sample: (group, sampleDeadline) => checkBranch({...state, sampleDeadline}, repo, root, state.base, group.map(item => item.address), failures)});
+  if (!excluded) return null;
   const result = checkedCandidate(state, repo, remaining, root, {afterSamples: true, requiredCases: cases});
   return {...result, failed: {...failed, ...result.failed}};
 }

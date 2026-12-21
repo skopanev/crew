@@ -43,7 +43,10 @@ Use a new tree after repair. Keep the records until review is complete. A record
 
 ## Diagnosis without a review folder
 
-After a red full gate, configured file samples check the failed files on the target and isolated branches.
+After a red full gate, Lander samples the failed files on the same combined tree first.
+A missing file or a passing sample without a receipt stops the batch with `GATE_INCOMPLETE`.
+Lander keeps the failed full check and assigns no failure to a branch.
+Only a repeated failure starts target and branch checks. A single branch unit reuses the combined sample.
 For a case with a literal `[test_id:…]` marker, Lander compares the tracked file on the target and the failed candidate.
 If the candidate adds the marker, a clean target sample records the missing case in `absentTests`.
 The case has no passing result there. A checkout with the marker must report that exact case.
@@ -202,10 +205,9 @@ Crew keeps both receipts and checks that the new report covers the original test
 
 A failed batch never marks each Task red merely because its candidate is not green.
 Only a proven target conflict or a failed isolated branch check supplies a Task failure.
-After the target and every isolated branch pass, Lander samples the failed files once on the combined candidate.
 A green combined sample permits one new full gate, subject to the remaining budget.
 It does not permit publication by itself.
-If the combined sample fails tests again, Lander tries at most two reduced samples.
+If only the combined sample fails, Lander reuses its result and tries at most two reduced samples.
 If exactly one branch unit changed a failed file, Lander tries that unit first.
 It fills the remaining attempts from the end of the batch. Each attempt omits one distinct unit.
 It preserves the merge order and reserves the full gate and push budgets.

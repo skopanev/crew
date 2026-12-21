@@ -101,6 +101,8 @@ function runFailedFiles(state, repo, attempt, log, commit, failures, {runGate, r
       .map(arg => "'" + arg.replaceAll("'", "'\\''") + "'").join(' ');
     result = runGate(state, repo, fs.mkdtempSync(path.join(attempt, 'file-')), log, [command],
       {test_report: JSON.stringify(repo.testReport)});
+    if (state.combinedSample && result.passed && !result.receipt)
+      return {...result, passed: false, infrastructure: 'GATE_INCOMPLETE'};
     if (!result.receipt || result.infrastructure) return result;
     const receipt = read(result.receipt), rows = receipt.test_report?.results;
     if (receipt.base === commit && receipt.unchanged === true && result.incomplete)
@@ -127,6 +129,13 @@ function runFailedFiles(state, repo, attempt, log, commit, failures, {runGate, r
     }
     const outcomes = new Map(rows.filter(row => names.has(row.test)).map(row => [row.test, row.outcome]));
     const failedTests = rows.filter(row => row.outcome === 'fail').map(row => row.test);
+    // A different failure in the same file cannot justify branch isolation.
+    if (state.combinedSample && failedTests.length && !rows.some(row =>
+      row.outcome === 'fail' && group.some(([file, tests]) => file === row.file && tests.has(row.test))))
+      return {...result, passed: false, infrastructure: 'GATE_INCOMPLETE'};
+    if (state.combinedSample && !failedTests.length && group.some(([file, tests]) =>
+      [...tests].some(test => !rows.some(row => row.file === file && row.test === test && row.outcome === 'pass'))))
+      return interrupted;
     if (failedTests.length) {
       if (introduced.length && !failedTests.some(test => names.has(test))) return interrupted;
       return {passed:false, receipt:result.receipt, failedTests};
@@ -146,6 +155,9 @@ export function checkBranch(state, repo, root, before, tasks, failures = null, h
   const commit = git(state.checkout, 'rev-parse', 'HEAD');
   const selected = failures && [...failures].filter(([file]) => /^100(?:644|755) blob /.test(
     git(state.checkout, '--literal-pathspecs', 'ls-tree', commit, '--', file)));
+  // Only a reduced group can legitimately omit a failed file.
+  if (state.combinedSample && selected.length !== failures.size)
+    return {passed: false, infrastructure: 'GATE_INCOMPLETE'};
   if (state.introducedTests?.some(item => !selected?.some(([file]) => file === item.file)))
     return {passed:false, infrastructure:'GATE_INTERRUPTED'};
   if (selected && !selected.length) return {passed:true};
