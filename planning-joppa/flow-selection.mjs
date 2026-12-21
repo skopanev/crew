@@ -78,9 +78,9 @@ export async function selectedMatches(api, config, selected, assignee = null) {
   return (selection.parent ?? '*') === '*';
 }
 
-async function unitCandidates(api, config, selected, fields, batch, urgentParents) {
+async function* unitCandidates(api, config, selected, fields, batch, urgentParents) {
   const candidates = [], tag = config.urgent_tag, address = selected.address;
-  let anchorUrgent = null;
+  let anchorUrgent = null, full = false;
   const group = batch.by ? batchApi.field(selected, batch.by) : null;
   for await (const members of selectionUnits(api, config, [...new Set(fields)], selected)) {
     const anchor = members.some(item => item.address === address), admitted = await admittedRows(config, members);
@@ -94,13 +94,15 @@ async function unitCandidates(api, config, selected, fields, batch, urgentParent
     if (anchor) anchorUrgent = urgent;
     if (anchorUrgent === null || !batchApi.mixesUrgent(batch) && urgent !== anchorUrgent) continue;
     if (batch.by && members.some(item => batchApi.field(item, batch.by) !== group)) continue;
+    if (full) { yield members; continue; }
     candidates.push(...members);
     const packed = batchApi.select(batch, candidates, tag, urgentParents);
-    if (new Set(packed.map(item => batchApi.field(item, batch.unit_field))).size >= batch.size) break;
+    if (new Set(packed.map(item => batchApi.field(item, batch.unit_field))).size >= batch.size) {
+      full = true;
+      yield candidates;
+    }
   }
-  require(candidates.some(item => item.address === address), 'selected unit no longer matches the configured filter');
-  require(candidates.find(item => item.address === address).revision === selected.current_revision, 'selected unit changed during selection');
-  return candidates;
+  if (!full) yield candidates;
 }
 
 export async function load(api, config, address) {
@@ -127,7 +129,7 @@ export async function load(api, config, address) {
     ...(config.order ?? []).map(item => item.field)];
   if (config.admission_module) fields.push('title', 'kind', 'parent');
   else if (urgentParents.size) fields.push('parent');
-  let row, candidates = [];
+  let row, remaining, candidates = [];
   if (claim) {
     require(Object.hasOwn(claims.claimed(claim), address), 'Selected object is outside the dispatcher claim');
     const owner = claims.claimed(claim)[address][0];
@@ -143,8 +145,11 @@ export async function load(api, config, address) {
     require(await selectedMatches(api, config, selected), 'selected object no longer matches the configured filter');
     row = anchor;
     if (batch?.unit_field) {
-      candidates = await unitCandidates(api, config, selected, fields, batch, urgentParents);
+      remaining = unitCandidates(api, config, selected, fields, batch, urgentParents);
+      candidates = (await remaining.next()).value;
       if (!candidates) return skipped('configured admission rejected the anchor unit');
+      require(candidates.some(item => item.address === address), 'selected unit no longer matches the configured filter');
+      require(candidates.find(item => item.address === address).revision === selected.current_revision, 'selected unit changed during selection');
     } else if (batch) {
       for await (const item of selectionRows(api, config, [...new Set(fields)])) candidates.push(item);
       candidates = await admittedRows(config, candidates);
@@ -195,7 +200,7 @@ export async function load(api, config, address) {
     candidates = candidates.filter(item => !excluded.has(item.address) && (!batch.unit_field || !units.has(batchApi.field(item, batch.unit_field))));
   }
   if (!claim) {
-    packed = await beforeClaim(config, packed, row, urgentParents);
+    packed = await beforeClaim(config, packed, row, urgentParents, remaining);
     if (packed?.pending) return skipped(packed.pending + ': the same batch still needs a change');
     if (!packed) return skipped('PREPUSH_FAILED: the same batch already failed prepush');
   }

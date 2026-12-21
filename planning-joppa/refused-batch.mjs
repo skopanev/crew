@@ -1,4 +1,4 @@
-import {batchField, batchReady, batchUrgent} from './flow-batch.mjs';
+import {batchField, batchItems, batchReady, batchUrgent} from './flow-batch.mjs';
 import {priorBuildRefusal} from '../lander/candidate-policy.mjs';
 
 export const batchHeads = items => items.map(item => batchField(item, 'data.delivery.head'));
@@ -17,14 +17,25 @@ export async function smallerBatch(config, items, anchor, parents, blocked) {
 }
 
 // Recheck the live selection before making a claim. A confirmed claim is immutable.
-export async function beforeClaim(config, items, anchor, parents) {
+export async function beforeClaim(config, items, anchor, parents, remaining = []) {
   const {batch, repositories} = config;
   if (batch.by !== 'data.repository' || batch.unit_field !== 'data.delivery.branch' || !Array.isArray(repositories)) return items;
   const repo = repositories.find(item => item.id === batchField(anchor, batch.by));
-  if (!repo?.redCandidateCache && !repo?.prepushFailure && !repo?.stopAfterReproduction) return items;
+  if (!repo?.prepushFailure && !repo?.stopAfterReproduction) return items;
   const blocked = priorBuildRefusal(repo);
   const reason = blocked && await blocked(batchHeads(items));
-  if (reason === 'GATE_INCOMPLETE') return {pending: reason};
+  if (reason === 'GATE_INCOMPLETE') {
+    // Continue the same admission scan. Keep the selected branch and the full branch count.
+    const unit = item => batchField(item, batch.unit_field);
+    const first = items.filter(item => unit(item) === unit(anchor));
+    const rest = items.filter(item => unit(item) !== unit(anchor));
+    for await (const members of remaining) {
+      const next = batchItems(batch, [...first, ...members, ...rest], config.urgent_tag, parents);
+      if (!next.includes(anchor) || !next.includes(members[0]) || new Set(next.map(unit)).size !== batch.size) continue;
+      if (!await blocked(batchHeads(next))) return next;
+    }
+    return {pending: reason};
+  }
   if (repo.stopAfterReproduction && reason === 'BATCH_INTERACTION') return {pending: reason};
   if (!repo.prepushFailure || reason !== 'PREPUSH_FAILED') return items;
   return smallerBatch(config, items, anchor, parents, blocked);
