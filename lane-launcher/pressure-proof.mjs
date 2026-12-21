@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {bytes, directory, exists, json, marker, need, policy, policyFor, sha} from './host-pressure.mjs';
+import {sourceGapInstructions} from './source-gap.mjs';
 import {descriptorStop} from './descriptor-stop.mjs';
 import {hostWriterGone} from './host-cleanup.mjs';
 import {pressureEvidence} from './pressure-invocation.mjs';
@@ -23,19 +24,28 @@ export function pressureHistoryProof(run, record, manual, requeue) {
   const rows = journal.toString().trim().split('\n').map(line => JSON.parse(line));
   const route = [['prepare', 'READY'], ['create_worktree', 'READY'], ['implement_code', 'HOLD']];
   // A new claim can import a correction after one rejected review. Never continue the rejected workflow.
-  const rejected = requeue && rows.length === 10;
+  const repair = requeue && run.repairDelivery;
+  const rejected = requeue && rows.length === (repair ? 11 : 10);
   if (rejected) route.splice(2, 1, ['implement_code', 'OK'], ['prepare_review', 'SNAPSHOT'],
     ['expert_review', '__done__'], ['expert_review_synthesis', 'REJECT'], ['reject_gate', 'PANEL_REJECTED'],
     ['implement_code', 'OK'], ['prepare_review', 'HOLD']);
   else if (manual) route.splice(1, 2, ['create_worktree', 'HOLD']);
-  else if (rows.length === 5) route.splice(2, 1, ['implement_code', 'OK'], ['prepare_review', 'HOLD']);
+  else if (!repair && rows.length === 5) route.splice(2, 1, ['implement_code', 'OK'], ['prepare_review', 'HOLD']);
+  if (repair) {
+    route.splice(1, 1, ['create_worktree', 'DELIVERY_REPAIR'], ['delivery_repair', 'READY']);
+    if (rows.length === 6) route.splice(3, 1, ['implement_code', 'OK'], ['prepare_review', 'HOLD']);
+    need(!repair.group && repair.reason !== 'MERGE_CONFLICT' &&
+      equal(json(path.join(artifacts, 'integration-repair-prepared.json')),
+        {...repair, targetHead: requeue.base, conflicts: []}), 'expected one clean delivery repair');
+  }
+  const pool = i => rejected && i === (repair ? 5 : 4);
   route.push(['notify_failure', '__default__']);
   const steps = route.map(([node], i) => String(i + 1).padStart(3, '0') + '-' + node);
   const binding = record.stops[0].binding, index = route.length - 2;
   need(terminal.outcome === 'failed' && terminal.exit_code === run.result.code &&
     terminal.error?.code === 'SIGNAL_FAIL' && terminal.error.node === 'notify_failure' &&
     equal(rows.map(row => [row.node, row.signal]), route) &&
-    rows.every((row, i) => row.step === i + 1 && (rejected && i === 4
+    rows.every((row, i) => row.step === i + 1 && (pool(i)
       ? row.kind === 'pool' && row.inputs_total === 2 && row.inputs_ok === 2 && row.min_success === 2
       : row.attempts === 1 && row.fallback === false && !row.inputs_total)) &&
     equal(fs.readdirSync(directory(path.join(folder, 'steps'))).sort(), steps) &&
@@ -49,7 +59,7 @@ export function pressureHistoryProof(run, record, manual, requeue) {
       joppa_url: run.config.joppa.url, excluded_tags: run.config.joppa.excludeTags ?? []}) &&
       rows.every((row, i) => row.next === (route[i + 1]?.[0] ?? '__exit_fail__') &&
         row.log_dir === 'steps/' + steps[i] && !row.timed_out &&
-        (rejected && i === 4 || row.kind === 'decision' && (row.rc === 0 ||
+        (pool(i) || row.kind === 'decision' && (row.rc === 0 ||
           i === index && row.node === 'implement_code' && row.rc === 10))), 'unexpected requeue history');
     if (rejected) {
       const reviewed = bytes(path.join(artifacts, 'reviewed-tree.txt')).toString().split('\n')[0];
@@ -89,19 +99,20 @@ function source(run, checkout, pins) {
     !git('ls-files', '-v').split('\n').some(row => /^[a-zS] /.test(row)) &&
     !git('for-each-ref', '--format=%(refname)', 'refs/stash', 'refs/replace'), 'branch, tree or checkout changed');
   git('merge-base', '--is-ancestor', held.base, pins.head);
+  if (run.repairDelivery) git('merge-base', '--is-ancestor', run.repairDelivery.head, pins.head);
   if (pins.descriptor !== undefined) need(git('show', '-s', '--format=%P', pins.head) === pins.target,
     'unexpected correction parent');
   return {index: sha(bytes(path.join(dot, 'index'))), gitConfig: sha(bytes(path.join(dot, 'config'))), origin: proof.origin};
 }
 
 // One confirmed host stop: stopped writers, the original policy and one matching receipt.
-function stoppedHost(run, reason) {
+function stoppedHost(run, reason, repair = false) {
   const {result, config} = run;
   need(result?.status === 'held' && result.reasonCode === reason && result.held === true &&
     result.released === false && result.blocked === false && result.completed === false &&
     result.code === 2 && Number.isFinite(Date.parse(result.finishedAt)) && !result.signal &&
     !result.publicationUncertain && !result.cleanupError && !result.handoffPending && !result.postLandWarning &&
-    !run.pressureContinuation && !run.repairDelivery && !run.retained && !run.resume && !run.finalizeOnly &&
+    !run.pressureContinuation && (repair || !run.repairDelivery) && !run.retained && !run.resume && !run.finalizeOnly &&
     !run.recovery && !run.deferredOutcome && !run.interruptedRecovery && !run.outcomeRecovery &&
     !Object.keys(run).some(key => key !== 'claimRequest' && /Request$|Confirmed$/.test(key)) &&
     run.hostStartup.holdProtocol === 1 && !alive(run.worker.pid) && hostWriterGone(run) &&
@@ -110,7 +121,11 @@ function stoppedHost(run, reason) {
 }
 
 export function confirmedStop(run) {
-  stoppedHost(run, 'HOST_PRESSURE');
+  return verifyStop(run, false);
+}
+
+function verifyStop(run, repair) {
+  stoppedHost(run, 'HOST_PRESSURE', repair);
   const {claim, pressureHold: hold, config} = run;
   need(!hold.error, 'invalid pressure evidence');
   const root = run.hostStartup.control, stops = pressureEvidence(root);
@@ -137,14 +152,29 @@ function prove(run, dir, pins, checkout, requeue) {
   const {claim, workflow, pressureHold: hold, config} = run, ticket = claim.ticket, held = heldSource(pins);
   const manual = pins.descriptor !== undefined;
   if (manual) stoppedHost(run, 'HOLD_UNCONFIRMED');
-  const stop = manual ? descriptorStop(run, pins) : confirmedStop(run);
+  const repair = requeue && run.repairDelivery;
+  const stop = manual ? descriptorStop(run, pins) : verifyStop(run, Boolean(repair));
+  const expected = {...claim.tasks[0].ticket, bindingNodeLimit: ticket.bindingNodeLimit};
+  if (repair) {
+    need(pins.repairHead === repair.head && pins.repairBranch === repair.branch && repair.target === run.repository.targetBranch &&
+      Number.isSafeInteger(pins.attempts) && pins.attempts >= 0 && !repair.group &&
+      hold.snapshot.sha256 === pins.sha256 && bytes(hold.snapshot.patch).length > 0,
+    'repair pins or saved changes missing');
+    expected.integrationRepair = repair;
+    if (ticket.sourceGap) expected.sourceGap = sourceGapInstructions;
+    if (ticket.sources) {
+      need(ticket.sources.every(s => claim.contexts.some(c => c.address === s.address && c.revision === s.revision)),
+        'repair source revision changed');
+      expected.sources = ticket.sources;
+    }
+  }
   need(claim.runId === pins.run && path.basename(dir) === pins.run && claim.assignee === laneAssignee(pins.run) &&
     claim.workspace === run.workspace && claim.actor === run.joppaWorker.actor && claim.status === 'in_progress' &&
     claim.address === pins.task && run.task === pins.task && claim.id === executionId(pins.task) &&
     run.executionId === claim.id && claim.revision === pins.revision && claim.tasks[0].revision === pins.revision &&
-    ticket.address === pins.task && ticket.revision === pins.revision && equal(ticket, {...claim.tasks[0].ticket, bindingNodeLimit: ticket.bindingNodeLimit}) &&
-    !ticket.tasks && !ticket.integrationRepair && !ticket.recovery && !ticket.readyBranch && !ticket.overtimeRecovery &&
-    run.deliveryBranch === 'ticket-' + claim.id + '-' + pins.run && run.recoveryBase === held.base &&
+    ticket.address === pins.task && ticket.revision === pins.revision && equal(ticket, expected) &&
+    !ticket.tasks && (repair || !ticket.integrationRepair) && !ticket.recovery && !ticket.readyBranch && !ticket.overtimeRecovery &&
+    run.deliveryBranch === (repair ? repair.branch : 'ticket-' + claim.id + '-' + pins.run) && run.recoveryBase === held.base &&
     path.dirname(run.hostStartup.control) === dir && run.hostCheckout.file === path.join(dir, 'host-checkout.json'),
   'expected one original source claim');
   need(workflow.digest === workflowDigest(workflow.file) && (requeue || workflow.digest === workflowDigest(workflow.source)) &&

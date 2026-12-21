@@ -11,7 +11,7 @@ import {requeuePolicy} from './pressure-policy.mjs';
 import {proveRequeue} from './pressure-proof.mjs';
 import {continuationEngine, pressureAuthority, patchCheck} from './pressure-inspect.mjs';
 import {repositoryGit} from './publication-guard.mjs';
-import {checkOtherInputs, pressureDirectory, taskIdentity} from './pressure-input.mjs';
+import {checkOtherInputs, pressureDirectory, taskIdentity, verifyRepairSource} from './pressure-input.mjs';
 import {checkoutPath} from './retained-checkout.mjs';
 import {runDispatchGate} from './dispatch-gate.mjs';
 import {api, batchRequest, contractDigest, mutateTasks} from './joppa-common.mjs';
@@ -25,9 +25,10 @@ import {overtimeContexts} from './overtime-policy.mjs';
 export async function verifyRequeueTarget(config, run, pins, proof) {
   const repo = run.repository, git = (...args) => repositoryGit(config, repo, args);
   const ref = 'refs/heads/' + repo.targetBranch;
+  if (run.repairDelivery) await verifyRepairSource(config, repo, run.repairDelivery, pins.bundle);
   need(sha(await git('remote', 'get-url', 'origin')) === proof.origin &&
     await git('rev-parse', '--verify', 'refs/remotes/origin/' + repo.targetBranch + '^{commit}') === pins.target &&
-    await git('ls-remote', '--exit-code', 'origin', ref, 'refs/heads/' + run.deliveryBranch) === pins.target + '\t' + ref,
+    await git('ls-remote', '--exit-code', 'origin', ref, ...(run.repairDelivery ? [] : ['refs/heads/' + run.deliveryBranch])) === pins.target + '\t' + ref,
   'repository, target or delivery branch changed');
   if (proof.size) return patchCheck(run, pins, proof);
   await git('merge-base', '--is-ancestor', pins.base, pins.target);
@@ -46,6 +47,8 @@ async function inspect(launch, file, pinFile, {locked = false, archived = false,
     sha(original) === pins.launch && [pins.base, pins.held, pins.head, pins.target, pins.tree].every(id =>
       typeof id === 'string' && /^[a-f0-9]{40}$/.test(id)), 'invalid pins, launch or prior reservation');
   const policy = requeuePolicy(config, run), engine = continuationEngine();
+  if (run.repairDelivery) need(equal(config.repairDelivery, run.config.repairDelivery),
+    'repair policy changed since the claim');
   const checkout = archived ? path.join(directory(area), 'checkout') : checkoutPath(run);
   const proof = proveRequeue(run, dir, pins, checkout);
   checkOtherInputs(config, run.task, pins.run);
@@ -68,7 +71,9 @@ export function stageRequeue({config, plan, area, run, digest}) {
   const {pins, tag, contract, identity, contexts} = plan;
   const dir = pressureDirectory(config, pins.task), root = path.dirname(dir);
   const repository = JSON.stringify([run.workspace, config.joppa.url, run.repository.id, run.repository.path, run.repository.targetBranch]);
-  const input = {task: pins.task, revision: pins.revision, claim: pins.run, launch: pins.launch, sha256: pins.sha256,
+  const repair = run.repairDelivery && {delivery: run.repairDelivery, prepared: pins.repairTree,
+    attempts: pins.attempts, ...(pins.bundle ? {bundle: pins.bundle} : {})};
+  const input = {...(repair ? {repair} : {}), task: pins.task, revision: pins.revision, claim: pins.run, launch: pins.launch, sha256: pins.sha256,
     base: pins.base, target: pins.target, tree: pins.held, merged: pins.tree, contract, contexts, repository, identity, tag, requeue: digest};
   const hash = sha(JSON.stringify(input));
   const patch = bytes(path.join(area, 'recovery.patch'));
@@ -80,7 +85,7 @@ export function stageRequeue({config, plan, area, run, digest}) {
   fs.writeFileSync(file, patch, {flag: 'wx', mode: 0o600, flush: true});
   once(path.join(dir, 'recovery.json'), {task: pins.task, patch: file, base: pins.base, bytes: patch.length,
     sha256: pins.sha256, identity: repository, contract, contexts: overtimeContexts(run.claim.contexts),
-    pressure: {digest: hash, target: pins.target, tree: pins.tree}});
+    pressure: {digest: hash, target: pins.target, tree: pins.tree, ...(repair ? {repair} : {})}});
   once(path.join(dir, 'input.json'), {plan: input, digest: hash, launch: path.join(area, 'original.json')});
 }
 

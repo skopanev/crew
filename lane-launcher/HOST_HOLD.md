@@ -160,3 +160,19 @@ A missing patch or an unconfirmed stop cannot use this path.
    A changed target or a competing input prevents adoption. Review all restored work again.
    On an incomplete reservation or uncertain release, preserve all files and inspect the saved request.
    Never remove a reservation to force another attempt.
+
+## Requeue one stopped delivery repair
+
+Use the existing pressure requeue command. Keep the original checkout and patch.
+A group repair, a missing checkout, a conflict or an ambiguous review keeps the hold.
+The command accepts a clean preparation followed by a stop during implementation or review preparation.
+It also accepts one completed panel rejection followed by a changed tree and a stop during review preparation.
+
+1. Add `repairBranch`, `repairHead` and `attempts` to the normal pins. Use the existing repair count.
+2. Pin `bundle` to the SHA-256 of the source bundle for an unpublished branch.
+   Without a bundle, require the exact remote branch head.
+3. Set `repairTree` to the clean merge tree of the repair head and the current target.
+   Set `tree` to the corrected tree. The full patch on the target must match the merged correction.
+4. Preview the plan. Preserve the original claim, branch, counter and patch during the separate release.
+5. The next matching claim restores only the verified difference on the prepared repair.
+   It must run all current checks and independent review. An incomplete restore keeps the hold.

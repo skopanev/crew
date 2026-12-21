@@ -68,13 +68,24 @@ function restoreSource({artifacts, ticket, recovery, checkout, cleanEnv, git, he
   const bytes = fs.readFileSync(patch);
   need(bytes.length === proof.bytes && createHash('sha256').update(bytes).digest('hex') === proof.sha256,
     'patch hash differs from the host claim');
+  const repair = proof.pressure?.repair;
   if (proof.pressure) {
+    if (repair) {
+      const prepared = JSON.parse(fs.readFileSync(path.join(artifacts, 'integration-repair-prepared.json')));
+      const target = proof.pressure.target;
+      need(isDeepStrictEqual(ticket.integrationRepair, repair.delivery) &&
+        isDeepStrictEqual(prepared, {...repair.delivery, targetHead: target, conflicts: []}) &&
+        git('rev-parse', 'HEAD^{tree}') === repair.prepared &&
+        (head === repair.delivery.head || git('show', '-s', '--format=%P', head) === repair.delivery.head + ' ' + target),
+      'unexpected repair checkout');
+      git('merge-base', '--is-ancestor', target, head);
+    }
     const claim = JSON.parse(fs.readFileSync(path.join(artifacts, 'claim.json'), 'utf8'));
     const record = JSON.parse(fs.readFileSync(path.join(directory, 'adopted.json'), 'utf8'));
     need(isDeepStrictEqual(record, adoption) && adoption.digest === proof.pressure.digest &&
       claim.claimed && claim.runId === adoption.run && claim.assignee === adoption.assignee &&
       claim.tasks.length === 1 && claim.tasks[0].address === ticket.address && claim.tasks[0].revision === adoption.revision &&
-      isDeepStrictEqual(claim.ticket, ticket) && head === proof.pressure.target &&
+      isDeepStrictEqual(claim.ticket, ticket) && (repair || head === proof.pressure.target) &&
       (bytes.length > 0 || proof.pressure.empty === true && proof.base === head),
     'pressure claim or target differs');
     if (!bytes.length) {
@@ -111,21 +122,28 @@ function restoreSource({artifacts, ticket, recovery, checkout, cleanEnv, git, he
     Object.assign(report, {commit, files});
     // Merge objects first. This does not create a stash or change HEAD, the real index or source files.
     report.phase = 'merge-tree';
-    const merged = git('merge-tree', '--write-tree', head, commit).split('\n')[0];
+    const base = repair ? proof.pressure.target : head;
+    const merged = git('merge-tree', '--write-tree', base, commit).split('\n')[0];
     need(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(merged), 'Git did not return a merged tree');
     const changed = git('diff', '--no-renames', '--name-only', '-z', head, merged, '--').split('\0').filter(Boolean);
     need(changed.every(writable), 'merged work exceeds the Task writable paths');
     if (proof.pressure) {
       need(merged === proof.pressure.tree && changed.length > 0, 'unapproved pressure tree');
-      index('read-tree', head);
+      index('read-tree', base);
       index('apply', '--cached', '--binary', patch);
       need(index('write-tree') === merged, 'direct application and merge differ');
       need(git('rev-parse', 'HEAD') === head && !git('status', '--porcelain', '--untracked-files=all', '--ignored'),
         'checkout changed before pressure restore');
       const pinned = path.join(temp, 'approved.patch');
-      fs.writeFileSync(pinned, bytes, {flag: 'wx', mode: 0o600});
+      // A prepared repair already contains the original branch. Apply only the verified difference.
+      if (repair) {
+        const fd = fs.openSync(pinned, 'wx', 0o600);
+        try { laneGit(checkout, {env: cleanEnv, stdio: ['ignore', fd, 'pipe']})(
+          'diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', head, merged, '--'); }
+        finally { fs.closeSync(fd); }
+      } else fs.writeFileSync(pinned, bytes, {flag: 'wx', mode: 0o600});
       git('apply', '--check', '--index', '--binary', pinned);
-      const record = {...adoption, head, merged};
+      const record = {...adoption, head: base, merged};
       fs.writeFileSync(path.join(directory, 'attempt.json'), JSON.stringify(record), {flag: 'wx', mode: 0o600, flush: true});
       git('apply', '--index', '--binary', pinned);
       need(git('write-tree') === merged && git('rev-parse', 'HEAD') === head && !git('diff', '--name-only'),

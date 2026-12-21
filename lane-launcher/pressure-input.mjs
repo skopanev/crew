@@ -10,6 +10,7 @@ import {pressureParentIdentity} from './pressure-transfer.mjs';
 import {repositoryGit} from './publication-guard.mjs';
 import {inputFile} from './interrupted-work.mjs';
 import {overtimeContexts} from './overtime-policy.mjs';
+import {repairAttempts, repairEvidence} from './repair-delivery.mjs';
 import {savedRecoveryInput} from './overtime-recovery.mjs';
 
 export const pressureDirectory = (config, address) =>
@@ -25,6 +26,19 @@ export async function verifyTarget(config, repo, target) {
   const ref = 'refs/heads/' + repo.targetBranch;
   const remote = await repositoryGit(config, repo, ['ls-remote', '--exit-code', 'origin', ref]);
   need(remote === target + '\t' + ref, 'remote target changed');
+}
+
+// A local repair bundle and a published branch have different source authorities.
+export async function verifyRepairSource(config, repo, repair, bundle) {
+  const ref = 'refs/heads/' + repair.branch;
+  need(!repair.group && repair.target === repo.targetBranch && repair.branch !== repair.target &&
+    /^[a-f0-9]{40}$/.test(repair.head), 'invalid repair reference');
+  await repositoryGit(config, repo, ['check-ref-format', ref]);
+  const remote = await repositoryGit(config, repo, ['ls-remote', 'origin', ref]);
+  const file = path.join(directory(repair.evidence), 'source.bundle');
+  if (exists(file)) {
+    need(!remote && sha(bytes(file)) === bundle, 'repair bundle or publication changed');
+  } else need(bundle === undefined && remote === repair.head + '\t' + ref, 'remote repair branch moved');
 }
 
 export function checkCompetingWork(config, task, self) {
@@ -140,14 +154,24 @@ async function bind(run, task, count, repo, runId, claim, dir) {
       equal(parent.document.data.tags ?? [], tags) && (!claim || claim.tasks[0].parent?.revision === revision + 1),
     'expected the exact AC hold release');
   }
+  const repair = plan.repair;
+  need(equal(repair, proof.pressure.repair), 'different pressure repair');
+  if (repair) {
+    const original = json(launch);
+    need(plan.requeue && !plan.hold && equal(original.repairDelivery, repair.delivery) &&
+      equal(original.config.repairDelivery, config.repairDelivery) &&
+      equal(repairEvidence(config, task), repair.delivery) && repairAttempts(config, task) === repair.attempts &&
+      (!claim || equal(claim.ticket?.integrationRepair, repair.delivery)), 'repair changed before adoption');
+    await verifyRepairSource(config, repo, repair.delivery, repair.bundle);
+  }
   const released = plan.revision + (plan.hold ? 0 : 1);
   need(count === 1 && task.current_revision === released + (claim ? 1 : 0) &&
-    !data.tags?.includes(plan.tag) && !data.crew_overtime?.requeued && !data.delivery &&
+    !data.tags?.includes(plan.tag) && !data.crew_overtime?.requeued && (repair || !data.delivery) &&
     taskIdentity(task, plan.tag) === plan.identity && !task.parent_changed && !task.blocked &&
     (claim ? data.assignee === claim.assignee : !data.assignee), 'unexpected Task revision or hold release');
   if (claim) need(claim.runId === runId && claim.ticket?.address === task.address &&
     !claim.ticket.overtimeRecovery && !claim.ticket.readyBranch && !claim.ticket.recovery &&
-    !claim.ticket.integrationRepair && equal(claim.ticket.paths, repo.paths || ['.']) &&
+    (repair || !claim.ticket.integrationRepair) && equal(claim.ticket.paths, repo.paths || ['.']) &&
     overtimeContexts(claim.contexts) === proof.contexts, 'new claim has different inputs');
   const input = savedRecoveryInput(config, task, claim?.contexts, repo, proof);
   need(input && sha(bytes(input.patch)) === plan.sha256, 'missing pressure source');

@@ -51,14 +51,23 @@ export function verifyMerge(tmp, repo, input, ticket, repair, expected, strict, 
   if (repair) {
     need(oid(repair.head) && repair.head === expected.repairHead && repair.target === repo.targetBranch,
       'repair identity changed');
-    const bundle = path.join(tmp, 'source.bundle');
-    const source = path.join(directory(repair.evidence), 'source.bundle');
-    need(fs.realpathSync(source) === source && fs.lstatSync(source).isFile(), 'invalid bundle');
-    fs.copyFileSync(source, bundle, fs.constants.COPYFILE_EXCL);
-    need(sha(bytes(bundle)) === expected.bundle, 'repair bundle changed');
-    git('bundle', 'verify', bundle);
-    need(git('bundle', 'unbundle', bundle) === repair.head + ' HEAD', 'repair head changed');
+    if (strict && expected.bundle === undefined) {
+      need(git('rev-parse', '--verify', repair.head + '^{commit}') === repair.head, 'missing pinned repair');
+    } else {
+      const bundle = path.join(tmp, 'source.bundle');
+      const source = path.join(directory(repair.evidence), 'source.bundle');
+      need(fs.realpathSync(source) === source && fs.lstatSync(source).isFile(), 'invalid bundle');
+      fs.copyFileSync(source, bundle, fs.constants.COPYFILE_EXCL);
+      need(sha(bytes(bundle)) === expected.bundle, 'repair bundle changed');
+      git('bundle', 'verify', bundle);
+      need(git('bundle', 'unbundle', bundle) === repair.head + ' HEAD', 'repair head changed');
+    }
     head = git('commit-tree', merge(repair.head, head), '-p', repair.head, '-p', head, '-m', 'Preview repair');
+  }
+  if (strict && repair) {
+    need(!manual && expected.repairBranch === repair.branch &&
+      git('rev-parse', head + '^{tree}') === expected.repairTree, 'unexpected repair merge');
+    git('merge-base', '--is-ancestor', input.base, expected.target);
   }
   if (manual) {
     const {fix, source_head} = manual;
@@ -78,12 +87,23 @@ export function verifyMerge(tmp, repo, input, ticket, repair, expected, strict, 
   git('apply', '--cached', '--binary', input.sourcePatch);
   const tree = git('write-tree'), saved = files(input.base, tree);
   need(saved.length && saved.every(allowed), 'patch exceeds writable paths');
-  const commit = git('commit-tree', tree, '-p', input.base, '-m', 'Preview saved source');
+  // A repair snapshot includes the branch changes relative to the old target.
+  // Use the original clean merge as its parent so Git applies only the correction.
+  let parent = input.base;
+  if (strict && repair) {
+    const prior = merge(repair.head, input.base);
+    parent = git('commit-tree', prior, '-p', repair.head, '-p', input.base, '-m', 'Preview original repair');
+  }
+  const commit = git('commit-tree', tree, '-p', parent, '-m', 'Preview saved source');
   const merged = merge(head, commit), delta = files(head, merged);
   need(merged === expected.tree && delta.every(allowed), 'merged tree or paths changed');
   if (strict) {
-    need(!repair && delta.length > 0, 'expected a new source change');
-    git('read-tree', head);
+    if (repair) {
+      const savedSource = git('commit-tree', tree, '-p', input.base, '-m', 'Preview full snapshot');
+      need(merge(expected.target, savedSource) === merged, 'target and repair restore differ');
+    }
+    need(delta.length > 0, 'expected a new source change');
+    git('read-tree', repair ? expected.target : head);
     git('apply', '--cached', '--binary', input.sourcePatch);
     need(git('write-tree') === merged, 'direct application and merge differ');
   }

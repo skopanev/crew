@@ -16,6 +16,7 @@ import {checkoutPath} from './retained-checkout.mjs';
 import {repositoryGit} from './publication-guard.mjs';
 import {checkOtherInputs, pressureDirectory} from './pressure-input.mjs';
 import {trustedHooks} from './pressure-policy.mjs';
+import {repairEvidence, repairAttempts} from './repair-delivery.mjs';
 import {verifyMerge} from './pressure-import.mjs';
 
 const oid = value => /^[a-f0-9]{40}$/.test(value ?? '');
@@ -41,9 +42,15 @@ export async function pressureAuthority(run, pins, exclusions, scope) {
   }
   const {object, dependencies} = claimReads(read, [...claim.tasks, ...claim.contexts], ['parent_changed', 'blocked']);
   const task = await object(run.task), data = task.document.data;
+  const repair = run.repairDelivery;
+  if (repair) {
+    need(scope && !repair.group && equal(repairEvidence(config, task), repair) &&
+      repairAttempts(config, task) === pins.attempts,
+    'repair evidence or budget changed');
+  }
   need(task.current_revision === pins.revision && task.address === run.task && heldBy(run, task) &&
     contractDigest(task) === claim.tasks[0].digest && !task.parent_changed && task.blocked === false &&
-    data.stage === 'to_implement' && !data.delivery && !data.commit && !data.tester && !data.hold &&
+    data.stage === 'to_implement' && (repair || !data.delivery && !data.commit && !data.tester) && !data.hold &&
     !data.crew_overtime?.requeued && !excludedData(data, exclusions) &&
     !excludedNodeTag(task, config.joppa.excludeTags) && (await dependencies(task.address)).ready &&
     claim.contexts.some(row => row.address === task.document.parent), 'Task, holder or dependencies changed');
@@ -61,7 +68,7 @@ export function patchCheck(run, pins, {size, manual}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'held-source-'));
   try {
     const input = {base: heldSource(pins).base, sourcePatch: run.pressureHold.snapshot.patch};
-    const result = verifyMerge(tmp, run.repository, input, run.claim.ticket, null, pins, true, manual);
+    const result = verifyMerge(tmp, run.repository, input, run.claim.ticket, run.repairDelivery ?? null, pins, true, manual);
     need(result.tree === heldSource(pins).tree, 'saved tree changed');
     return result.files;
   } finally { fs.rmSync(tmp, {recursive: true, force: true}); }
