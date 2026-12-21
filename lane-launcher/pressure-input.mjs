@@ -12,6 +12,8 @@ import {inputFile} from './interrupted-work.mjs';
 import {overtimeContexts} from './overtime-policy.mjs';
 import {repairAttempts, repairEvidence} from './repair-delivery.mjs';
 import {savedRecoveryInput} from './overtime-recovery.mjs';
+import {repairBundle} from './pressure-bundle.mjs';
+import {verifyClaimBundle} from './pressure-import.mjs';
 
 export const pressureDirectory = (config, address) =>
   path.join(fs.realpathSync(config.stateDir), 'pressure-import', executionId(address));
@@ -29,7 +31,7 @@ export async function verifyTarget(config, repo, target) {
 }
 
 // A local repair bundle and a published branch have different source authorities.
-export async function verifyRepairSource(config, repo, repair, bundle) {
+export async function verifyRepairSource(config, repo, repair, bundle, task) {
   const ref = 'refs/heads/' + repair.branch;
   need(!repair.group && repair.target === repo.targetBranch && repair.branch !== repair.target &&
     /^[a-f0-9]{40}$/.test(repair.head), 'invalid repair reference');
@@ -37,8 +39,11 @@ export async function verifyRepairSource(config, repo, repair, bundle) {
   const remote = await repositoryGit(config, repo, ['ls-remote', 'origin', ref]);
   const file = path.join(directory(repair.evidence), 'source.bundle');
   if (exists(file)) {
-    need(!remote && sha(bytes(file)) === bundle, 'repair bundle or publication changed');
-  } else need(bundle === undefined && remote === repair.head + '\t' + ref, 'remote repair branch moved');
+    need(!remote, 'repair bundle or publication changed');
+    return repairBundle(config, repo, task, repair, bundle);
+  }
+  need(task.document.data.delivery.source !== 'tester' && bundle === undefined &&
+    remote === repair.head + '\t' + ref, 'missing local bundle or remote repair branch moved');
 }
 
 export function checkCompetingWork(config, task, self) {
@@ -162,7 +167,8 @@ async function bind(run, task, count, repo, runId, claim, dir) {
       equal(original.config.repairDelivery, config.repairDelivery) &&
       equal(repairEvidence(config, task), repair.delivery) && repairAttempts(config, task) === repair.attempts &&
       (!claim || equal(claim.ticket?.integrationRepair, repair.delivery)), 'repair changed before adoption');
-    await verifyRepairSource(config, repo, repair.delivery, repair.bundle);
+    const source = await verifyRepairSource(config, repo, repair.delivery, repair.bundle, task);
+    if (source !== undefined) verifyClaimBundle(repo, repair.delivery, repair.bundle, source);
   }
   const released = plan.revision + (plan.hold ? 0 : 1);
   need(count === 1 && task.current_revision === released + (claim ? 1 : 0) &&

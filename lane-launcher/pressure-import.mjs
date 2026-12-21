@@ -29,7 +29,7 @@ function checkSource(config, run, task, expected) {
   need(!exists(inputFile(config, task.address)) && !task.document.data.crew_overtime?.requeued &&
     !exists(path.join(config.stateDir, 'overtime-recovery', run.executionId)), 'another recovery is present');
 }
-export function verifyMerge(tmp, repo, input, ticket, repair, expected, strict, manual) {
+function previewRepository(tmp, repo) {
   const env = {PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
     GIT_OPTIONAL_LOCKS: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1',
     GIT_INDEX_FILE: path.join(tmp, 'index')};
@@ -40,11 +40,31 @@ export function verifyMerge(tmp, repo, input, ticket, repair, expected, strict, 
   need(!objects.includes(path.delimiter) && fs.realpathSync(objects) === objects, 'invalid object store');
   env.GIT_ALTERNATE_OBJECT_DIRECTORIES = objects;
   const git = (...args) => command(tmp, ...args);
+  git('init', '--bare', '--template=', '.');
+  return git;
+}
+
+function verifyBundle(tmp, git, repair, digest, data) {
+  const bundle = path.join(tmp, 'source.bundle');
+  need(Buffer.isBuffer(data), 'missing verified bundle');
+  fs.writeFileSync(bundle, data, {flag: 'wx', mode: 0o600});
+  need(sha(bytes(bundle)) === digest, 'repair bundle changed');
+  git('bundle', 'verify', bundle);
+  need(git('bundle', 'unbundle', bundle) === repair.head + ' HEAD', 'repair head changed');
+}
+
+export function verifyClaimBundle(repo, repair, digest, data) {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'claim-source-')));
+  try { verifyBundle(tmp, previewRepository(tmp, repo), repair, digest, data); }
+  finally { fs.rmSync(tmp, {recursive: true, force: true}); }
+}
+
+export function verifyMerge(tmp, repo, input, ticket, repair, expected, strict, manual, bundleData) {
+  const git = previewRepository(tmp, repo);
   const merge = (a, b) => git('merge-tree', '--write-tree', a, b).split('\n')[0];
   const files = (a, b) => git('diff', '--name-only', '--no-renames', '-z', a, b, '--').split('\0').filter(Boolean);
   const allowed = name => !path.isAbsolute(name) && !/[\r\n\\]/.test(name) && !name.split('/').includes('..') &&
     ticket.paths.some(root => root === '.' || root === name || name.startsWith(root.replace(/\/+$/, '') + '/'));
-  git('init', '--bare', '--template=', '.');
   let head = expected.target;
   need(oid(head) && oid(input.base) && oid(expected.tree) && !!repair === !!expected.repairHead,
     'invalid preview pins');
@@ -53,15 +73,7 @@ export function verifyMerge(tmp, repo, input, ticket, repair, expected, strict, 
       'repair identity changed');
     if (strict && expected.bundle === undefined) {
       need(git('rev-parse', '--verify', repair.head + '^{commit}') === repair.head, 'missing pinned repair');
-    } else {
-      const bundle = path.join(tmp, 'source.bundle');
-      const source = path.join(directory(repair.evidence), 'source.bundle');
-      need(fs.realpathSync(source) === source && fs.lstatSync(source).isFile(), 'invalid bundle');
-      fs.copyFileSync(source, bundle, fs.constants.COPYFILE_EXCL);
-      need(sha(bytes(bundle)) === expected.bundle, 'repair bundle changed');
-      git('bundle', 'verify', bundle);
-      need(git('bundle', 'unbundle', bundle) === repair.head + ' HEAD', 'repair head changed');
-    }
+    } else verifyBundle(tmp, git, repair, expected.bundle, bundleData);
     head = git('commit-tree', merge(repair.head, head), '-p', repair.head, '-p', head, '-m', 'Preview repair');
   }
   if (strict && repair) {
@@ -154,7 +166,13 @@ export function previewPressureImport({config, task, contexts, repository, launc
       identity: JSON.stringify([run.workspace, config.joppa.url, repository.id, repository.path, repository.targetBranch])};
     once(path.join(area, 'recovery.json'), proof);
     ticket.overtimeRecovery = savedRecoveryInput({...config, stateDir: tmp}, task, contexts, repository, proof);
-    const result = verifyMerge(tmp, repository, ticket.overtimeRecovery, ticket, run.repairDelivery, expected, strict);
+    let bundleData;
+    if (run.repairDelivery && (!strict || expected.bundle !== undefined)) {
+      const source = path.join(directory(run.repairDelivery.evidence), 'source.bundle');
+      need(fs.realpathSync(source) === source && fs.lstatSync(source).isFile(), 'invalid bundle');
+      bundleData = fs.readFileSync(source);
+    }
+    const result = verifyMerge(tmp, repository, ticket.overtimeRecovery, ticket, run.repairDelivery, expected, strict, undefined, bundleData);
     checkSource(config, run, task, expected);
     need(sha(bytes(launch)) === expected.launch && sha(bytes(source)) === expected.sha256, 'source changed');
     const plan = {task: address, revision: task.current_revision, claim: claim.runId,

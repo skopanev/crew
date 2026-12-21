@@ -65,12 +65,12 @@ export async function pressureAuthority(run, pins, exclusions, scope) {
   return task;
 }
 
-export function patchCheck(run, pins, {size, manual}) {
+export function patchCheck(run, pins, {size, manual}, bundleData) {
   if (!size) return 0;
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'held-source-'));
   try {
     const input = {base: heldSource(pins).base, sourcePatch: run.pressureHold.snapshot.patch};
-    const result = verifyMerge(tmp, run.repository, input, run.claim.ticket, run.repairDelivery ?? null, pins, true, manual);
+    const result = verifyMerge(tmp, run.repository, input, run.claim.ticket, run.repairDelivery ?? null, pins, true, manual, bundleData);
     need(result.tree === heldSource(pins).tree, 'saved tree changed');
     return result.files;
   } finally { fs.rmSync(tmp, {recursive: true, force: true}); }

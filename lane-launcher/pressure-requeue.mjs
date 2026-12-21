@@ -22,15 +22,16 @@ import {released} from './claim-guard.mjs';
 import {taskRepositoryChoice} from './task-contract.mjs';
 import {overtimeContexts} from './overtime-policy.mjs';
 
-export async function verifyRequeueTarget(config, run, pins, proof) {
+export async function verifyRequeueTarget(config, run, pins, proof, task) {
   const repo = run.repository, git = (...args) => repositoryGit(config, repo, args);
   const ref = 'refs/heads/' + repo.targetBranch;
-  if (run.repairDelivery) await verifyRepairSource(config, repo, run.repairDelivery, pins.bundle);
   need(sha(await git('remote', 'get-url', 'origin')) === proof.origin &&
     await git('rev-parse', '--verify', 'refs/remotes/origin/' + repo.targetBranch + '^{commit}') === pins.target &&
     await git('ls-remote', '--exit-code', 'origin', ref, ...(run.repairDelivery ? [] : ['refs/heads/' + run.deliveryBranch])) === pins.target + '\t' + ref,
   'repository, target or delivery branch changed');
-  if (proof.size) return patchCheck(run, pins, proof);
+  const source = run.repairDelivery ?
+    await verifyRepairSource(config, repo, run.repairDelivery, pins.bundle, task) : undefined;
+  if (proof.size) return patchCheck(run, pins, proof, source);
   await git('merge-base', '--is-ancestor', pins.base, pins.target);
   need(pins.head === pins.base && await git('rev-parse', pins.base + '^{tree}') === pins.held &&
     await git('rev-parse', pins.target + '^{tree}') === pins.tree, 'empty patch needs exact base and target trees');
@@ -58,7 +59,7 @@ async function inspect(launch, file, pinFile, {locked = false, archived = false,
   const tag = config.infrastructureHoldTag || 'infra-hold';
   need(!task.document.data.tags?.includes(tag) && taskRepositoryChoice(config, task.document.data, {required: true}).id === run.repository.id,
     'new hold or different repository');
-  const files = await verifyRequeueTarget(config, run, pins, proof);
+  const files = await verifyRequeueTarget(config, run, pins, proof, task);
   need(equal(proof, proveRequeue(run, dir, pins, checkout)) && equal(policy, requeuePolicy(config, run)) &&
     bytes(file).equals(raw) && bytes(launch).equals(original) && equal(json(pinFile), pins), 'evidence changed during inspection');
   const plan = {action: files ? 'import' : 'requeue', pins, config: sha(raw), policy, engine, proof, files,

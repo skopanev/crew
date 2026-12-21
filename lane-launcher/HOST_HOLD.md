@@ -170,7 +170,9 @@ It also accepts one completed panel rejection followed by a changed tree and a s
 
 1. Add `repairBranch`, `repairHead` and `attempts` to the normal pins. Use the existing repair count.
 2. Pin `bundle` to the SHA-256 of the source bundle for an unpublished branch.
-   Without a bundle, require the exact remote branch head.
+   A failed Tester delivery requires both original links to the same file and the digest from the pinned candidate manifest.
+   Keep both links intact. The preview and the next claim check a private copy against the expected head.
+   Other repairs without a bundle require the exact remote branch head.
 3. Set `repairTree` to the clean merge tree of the repair head and the current target.
    Set `tree` to the corrected tree. The full patch on the target must match the merged correction.
 4. Preview the plan. Preserve the original claim, branch, counter and patch during the separate release.
