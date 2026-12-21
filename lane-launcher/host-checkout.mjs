@@ -13,6 +13,7 @@ const metadata = file => {
   return {dev: stat.dev, ino: stat.ino};
 };
 export async function prepareHostCheckout(run, directory, {reuseHead, ownedCheckout} = {}) {
+  need(!run.pressureContinuation, 'Archived claims cannot prepare a checkout');
   need(run.config.laneRuntime === 'host' && run.claim?.claimed === true && run.claim.status === 'in_progress',
     'a confirmed host claim is required');
   const checkout = checkoutPath(run), root = fs.realpathSync(run.config.worktreeRoot);
@@ -36,7 +37,7 @@ export async function prepareHostCheckout(run, directory, {reuseHead, ownedCheck
   const proof = {schema: 1, executionId: run.executionId, checkout, source, ...identity,
     git: metadata(dotGit), head: git('rev-parse', 'HEAD'), origin: hash(origin),
     config: hash(fs.readFileSync(path.join(dotGit, 'config')))};
-  const file = path.join(fs.realpathSync(directory), run.pressureContinuation ? 'continued-checkout.json' : 'host-checkout.json');
+  const file = path.join(fs.realpathSync(directory), 'host-checkout.json');
   fs.writeFileSync(file, JSON.stringify(proof), {flag: 'wx', mode: 0o600});
   run.hostCheckout = {file, sha256: hash(fs.readFileSync(file)), checkout, dev: identity.dev, ino: identity.ino};
   return file;

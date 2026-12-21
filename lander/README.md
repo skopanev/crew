@@ -3,7 +3,7 @@
 ## Release a stopped prepush batch
 
 After a failed workflow exits, Lander checks for an external parent hold and a prepush refusal.
-The finalizer uses the frozen configuration and the same checks as manual recovery.
+The finalizer uses the frozen configuration and checks the original claims.
 It releases only the original Task assignments after it confirms shutdown and verifies that no head landed.
 It keeps the failed result. It does not publish Task completion or return a Task for repair.
 An interruption, timeout, partial landing or uncertain release requires inspection.
@@ -11,17 +11,11 @@ An interruption, timeout, partial landing or uncertain release requires inspecti
 Check `artifacts/result.json` first. A confirmed release has `claim_released: true` and a `prepush_recovery` digest.
 If `artifacts/release.json` exists, inspect its receipt before any further action.
 
-Use this recovery only for a finished batch that stopped at publication because an owning AC was unavailable.
+The finalizer can release only a finished batch that stopped at publication because an owning AC was unavailable.
 The first full check must have a verified prepush refusal for every original head in one candidate.
-The command refuses partial landings, rebuilds, changed heads, changed ownership, different revisions and earlier publication or release attempts.
+The finalizer refuses partial landings, rebuilds, changed heads, changed ownership, different revisions and earlier publication or release attempts.
 
-1. Use the original host and the full native run directory name.
-2. Run `bun run lander:recover-prepush LANDER.json RUN --dry-run`.
-3. Compare the owner and every Task revision with the confirmed claim. Review the digest before release.
-4. Run `bun run lander:recover-prepush LANDER.json RUN --apply DIGEST` only after approval.
-5. Check `artifacts/release.json` and `artifacts/result.json`. If confirmation fails, inspect the saved request before further action.
-
-The command locks the stopped run and repeats the checks. One revision-guarded batch clears only Task assignees.
+The finalizer locks the stopped run and repeats the checks. One revision-guarded batch clears only Task assignees.
 It preserves the failed outcome, AC stop, delivery data, stages and counters. It does not publish a landing.
 
 ## Use the full gate evidence

@@ -3,11 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {isDeepStrictEqual as equal} from 'node:util';
-import {fileURLToPath} from 'node:url';
 import {evidence} from './prepush-evidence.mjs';
 import {plain, verifyPins} from '../lane-launcher/group-repair.mjs';
 import {durable} from '../lane-launcher/interrupted-proof.mjs';
-import {closeJoppaClients} from '../lane-launcher/joppa-api.mjs';
 import {Joppa} from '../planning-joppa/mcp.mjs';
 import {withFileLock} from '../planning-joppa/file-lock.mjs';
 import {configuration} from '../planning-joppa/flow-config.mjs';
@@ -33,7 +31,7 @@ async function inspect(file, run, api) {
   return data;
 }
 
-// Only the finalizer of this run may initiate recovery without an operator preview.
+// Only the finalizer of this run can release the original claims.
 export async function releaseHeldPrepush(file, config, folder) {
   const run = path.basename(folder);
   need(path.join(config.runs_folder, run) === folder && fs.realpathSync(folder) === folder,
@@ -45,23 +43,15 @@ export async function releaseHeldPrepush(file, config, folder) {
   const initial = evidence(file, run);
   need(initial.target === target && equal(configuration(file, JSON.stringify(initial.config), config.input ?? 0), config),
     'The Lander snapshot differs from the completed workflow');
-  return recoverPrepush(file, run, initial.digest);
-}
-
-export async function recoverPrepush(file, run, apply) {
   need(/^\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d-[a-f0-9]{8}$/.test(run), 'Use the full native run name');
-  const initial = evidence(file, run), {config, target} = initial;
   const lock = path.join(path.dirname(target), '.lock');
   plain(lock);
-  const api = new Joppa(config.url, config.token_file, config.mcp_command);
+  const api = new Joppa(initial.config.url, initial.config.token_file, initial.config.mcp_command);
   await api.call('joppa_tree', {workspace: config.workspace});
   await api.call('joppa_help', {workspace: config.workspace});
   return withFileLock(lock, async () => {
-    const {digest, owner, revisions, operations, result} = await inspect(file, run, api);
+    const {digest, operations, result} = await inspect(file, run, api);
     need(initial.digest === digest, 'The run changed before recovery');
-    const preview = {run, digest, owner, revisions, action: 'Clear only the assignee on each original Task'};
-    if (apply == null) return {...preview, dryRun: true};
-    need(digest === apply, 'The reviewed digest differs');
     const reply = await mutate(api, path.join(target, 'release.json'), 'joppa_batch',
       {workspace: config.workspace, operations});
     need(reply.results?.length === operations.length && reply.results.every(({object}, i) =>
@@ -71,16 +61,5 @@ export async function recoverPrepush(file, run, apply) {
     durable(path.join(target, 'result.json'), {...result, claim_released: true, needs_recovery: false,
       acceptance_verified: false, release_pending: false, prepush_recovery: digest,
       item_revisions: Object.fromEntries(reply.results.map(({object}) => [object.address, object.revision]))});
-    return {...preview, released: true};
   }, {timeoutMs: 2000, localOnly: true});
-}
-
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try {
-    const [file, run, mode, digest, ...extra] = process.argv.slice(2);
-    need(file && run && !extra.length && (mode === '--dry-run' && digest === undefined ||
-      mode === '--apply' && /^[a-f0-9]{64}$/.test(digest)), 'Use lander:recover-prepush CONFIG RUN (--dry-run | --apply DIGEST)');
-    console.log(JSON.stringify(await recoverPrepush(path.resolve(file), run, digest), null, 2));
-  } catch (error) { console.error(error.message); process.exitCode = 2; }
-  finally { closeJoppaClients(); }
 }

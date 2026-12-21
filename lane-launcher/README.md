@@ -275,7 +275,7 @@ A child workspace status is a display summary. It does not prove the parent AC p
 
 `dolber-joppa.sh` passes `--source joppa`; `launcher.mjs` accepts it for compatibility.
 The dispatcher selects one executable Task per lane.
-Use `bun run outcome:recover /path/to/launch.json --dry-run` to inspect one held terminal failure.
+Inspect a held terminal failure in its original launch and journal. Keep the claim and source intact.
 
 For a host restart before publication, use `bun run lane:recover /path/to/launch.json --dry-run`.
 The preview checks the original Task holder, source inode, Git state, journal and stopped writers.
@@ -290,26 +290,8 @@ A changed Task or acceptance context refuses automatic restore. The patch and ar
 Recovery retains the original launch as source evidence.
 Do not use this command for a terminal native outcome, publication, handoff or a ready branch.
 
-The command checks the current Task holder, contract, stopped writers and native failure evidence.
-It refuses active runs and uncertain publication or handoff.
-Use `--apply` to retry the normal outcome write after a successful inspection.
-The command acquires the worker lock, preserves existing source changes and keeps the checkout.
-It stores a verified source patch and manifest under `stateDir/outcome-recovery`, outside expiring run folders.
-Retention preserves a run while its owned checkout exists or its outcome recovery remains pending.
-It never starts a lane or sets a Task stage directly.
-An absent recovery checkout requires an intact original patch, its manifest and evidence of unchanged removal.
-An incomplete or changed record remains held. A different current holder also causes refusal.
-
-Use `bun run infra:recover LAUNCH.json CONFIG.json FIX_COMMIT` for a confirmed infrastructure hold after MCP preparation failed.
-The default inspection performs current reads and writes nothing. It refuses any existing checkout, changed contract or current owner.
-The preview pins the Task revision, unchanged counters, original outcome and current dispatcher configuration.
-The current pinned engine must contain the declared fix before rearming.
-Check the AC address in `plan.hold`. Resuming the AC allows selection of all eligible child Tasks.
-After operator review, `--apply PLAN_DIGEST` checks the Task revision and removes the AC tag in one batch.
-An earlier receipt can authorize removal of the recorded Task tag only.
-For a staged pressure patch, follow [the separate release procedure](HOST_HOLD.md#stage-a-reviewed-patch).
-It preserves the stage, counters and old evidence. Another infrastructure failure adds the hold again.
-The command saves an audit request before writing. An uncertain reply requires receipt reconciliation, never a blind second apply.
+See [host holds](HOST_HOLD.md) for the stop protocol and evidence.
+Retention preserves a run while its owned checkout exists or an earlier outcome recovery remains pending.
 
 An optional `readyBranches` map supplies existing work for one normally selected Task:
 

@@ -34,12 +34,6 @@ Each panel reads its project, filters, repositories and limits from its configur
 | `bun run cbm:connect --joppa OUTPUT` | Create the Joppa connector from the configured command environment. |
 | `bun run private:paths TICKET` | Validate configured private directories and print their checkout targets. |
 | `bun run ready:branch import\|check\|guard` | Import a configured source branch or check it inside the current lane environment. |
-| `bun run outcome:initial LAUNCH.json CONFIG.json FIELD --dry-run` | [Inspect a held timeout before the initial checkout](lane-launcher/INITIAL_TIMEOUT.md). |
-| `bun run outcome:recover /path/to/launch.json [--dry-run\|--apply]` | Inspect or retry the native outcome of one stopped, held lane. |
-| `bun run lander:recover-prepush LANDER.json RUN --dry-run` | [Inspect a stopped batch](lander/README.md#release-a-stopped-prepush-batch) after a parent hold and a verified prepush failure. |
-| `bun run pressure:continue LAUNCH CONFIG PINS --dry-run` | [Check one held host claim](lane-launcher/HOST_HOLD.md#continue-a-confirmed-host-hold) before continuation. |
-| `bun run pressure:import LAUNCH CONFIG PINS --dry-run` | [Check one saved host patch](lane-launcher/HOST_HOLD.md#stage-a-reviewed-patch) before a new claim. |
-| `bun run infra:recover LAUNCH.json CONFIG.json FIX_COMMIT [--dry-run]` | Inspect one confirmed preparation infrastructure hold. Preserve its counters and source. |
 | `bun run cbm:probe CONNECTOR [PROJECT...] [--image IMAGE]` | Check the connector and required CBM tools. |
 | `bun run auditor:context` | Read the claimed criterion's parent and siblings for an audit. |
 | `bun run review:synthesis` | Combine the configured reviewers' reports and verdicts. |

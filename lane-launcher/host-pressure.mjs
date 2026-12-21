@@ -103,7 +103,7 @@ export function decision(root, env) {
     if (stopped(root)) return 'HOLD';
     const record = policy(root);
     nativeDirectory(root, env);
-    if (marker(record.lock)) return stop(root);
+    if (exists(path.join(root, 'manual-continuation.json')) || marker(record.lock)) return stop(root);
     return 'CONTINUE';
   } catch { return stop(root); }
 }

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import {admitContinuation, beforeContinuation, holdContinuation} from './pressure-continue.mjs';
 import {scheduleRetention} from './run-retention.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,6 +14,7 @@ import {publicationReader, repositoryGit} from './publication-guard.mjs';
 import {formatLaneLine} from './lane-log.mjs';
 import {notifyCompletion} from '../notify.mjs';
 import {branchOutcome} from './branch-outcome.mjs';
+import {pressureInput} from './pressure-input.mjs';
 import {checkStartupPressure, pressureOutcome} from './pressure-outcome.mjs';
 import {failureDetails, recordTaskOutcome, releaseHeldClaim, startupFailure, postLandWarning, cleanupWorkerResources} from './worker-outcome.mjs';
 import {publishLandedResults} from './test-results-publish.mjs';
@@ -33,6 +33,7 @@ import {prepareNativeLane} from './native-lane.mjs';
 import {nativeSecretFiles} from './native-secret-files.mjs';
 import {cleanupTerminalScratch} from './terminal-scratch.mjs';
 
+if (process.argv.length !== 3) throw new Error('Expected one new launch file.');
 const stateFile = path.resolve(process.argv[2]);
 const dir = path.dirname(stateFile);
 const lock = path.join(dir, 'worker.lock');
@@ -43,12 +44,12 @@ catch (error) {
   process.exit(2);
 }
 process.once('exit', () => fs.rmdirSync(lock));
-let run = read(stateFile);
+const run = read(stateFile);
 requireLaneRuntimeReady(run.config);
 const host = run.config.laneRuntime === 'host';
 if (host && (run.resume || run.finalizeOnly)) throw new Error('HOST_RUNTIME: native resume is unsupported; no Task was claimed');
-if (process.argv[5] === '--continue') run = await admitContinuation(stateFile, ...process.argv.slice(3));
-else if (run.worker || run.claimRequest || run.result || run.pressureContinuation) {
+if (run.worker || run.claimRequest || run.result || run.pressureContinuation || run.pressureRequeue ||
+    run.pressureHold || run.outcomeRecovery || Object.hasOwn(run.claim?.ticket?.overtimeRecovery ?? {}, 'pressure')) {
   console.error('Joppa run already started. Inspect its claim and publication before retrying.');
   process.exit(2);
 }
@@ -99,6 +100,7 @@ try {
     }
     run.claim = {...claimed, workspace: run.workspace};
     save(stateFile, run);
+    if (adoptedJoppaClaim) pressureInput(run, run.claim.tasks ?? [{address: run.task}], () => save(stateFile, run));
     if (adoptedJoppaClaim) await guardTaskClaims(run, () => save(stateFile, run));
     announce(`[lane] CLAIMED ${run.ticket} · in_progress`);
   const readJoppa = (tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args});
@@ -127,16 +129,15 @@ try {
   save(stateFile, run);
   fs.mkdirSync(run.runFolder, {recursive: true});
   await checkStartupPressure(run, () => save(stateFile, run));
-  const reuseHead = run.pressureContinuation || run.claim.ticket.readyBranch ? '' : await prepareReuse(run, dir, announce, () => save(stateFile, run));
+  const reuseHead = run.claim.ticket.readyBranch ? '' : await prepareReuse(run, dir, announce, () => save(stateFile, run));
   if (run.config.discardFailedWorktree === true) {
     run.recoveryBase = await repositoryGit(run.config, run.repository,
       ['rev-parse', '--verify', `refs/remotes/origin/${run.repository.targetBranch}^{commit}`]);
     save(stateFile, run);
   }
-  if (!run.pressureContinuation) await clearPreviousCheckout(run, dir, () => save(stateFile, run), announce);
+  await clearPreviousCheckout(run, dir, () => save(stateFile, run), announce);
   await guardTaskClaims(run, () => save(stateFile, run));
   const ownedCheckout = prepareDiscardCheckout(run, () => save(stateFile, run));
-  if (run.pressureContinuation && !ownedCheckout) throw new Error('Continuation checkout already exists');
   const claimFile = writeLaunchClaim(run, dir);
   readerDir = host ? '' : prepareClaimReader(run);
   {
@@ -150,7 +151,6 @@ try {
   const native = host ? await prepareNativeLane(run, dir, {claimFile, reuseHead, ownedCheckout, hooksFile,
     signal: claimAbort.signal, trustedSecrets}) : null;
   if (native) { run.args = native.args; save(stateFile, run); }
-  if (run.pressureContinuation) await beforeContinuation(run, native);
   child = spawn(native?.command ?? 'bash', native?.args ?? [script, ...run.args], {cwd: native?.cwd ?? path.dirname(path.dirname(script)),
     env: native?.env ?? {...process.env, ...laneOptionsEnv(run.config), LANE_RUNS_FOLDER: run.runFolder,
       LANE_DEFERRED_ARTIFACT: run.config.deferredOutcome?.artifact || '',
@@ -196,12 +196,12 @@ try {
   if (result.status !== 'exited') {
     artifacts = failureDetails(run, announce);
   }
-  const pressureHeld = pressureOutcome(run, result, announce) || holdContinuation(run, result);
+  const pressureHeld = pressureOutcome(run, result, announce);
   if (pressureHeld) {
     save(stateFile, run);
   } else if (run.startupPressure) {
     const released = run.releaseConfirmed === true;
-    Object.assign(result, {reasonCode: run.startupPressure.import ? 'PRESSURE_IMPORT_HELD' : released ? 'HOST_PRESSURE' : 'HOLD_UNCONFIRMED', released,
+    Object.assign(result, {reasonCode: released ? 'HOST_PRESSURE' : 'HOLD_UNCONFIRMED', released,
       held: !released, requeued: released, blocked: false, tasks: run.releaseResults});
   } else if (run.releaseRequest) {
     result.released = run.releaseConfirmed === true;
@@ -215,12 +215,12 @@ try {
   } else {
     ({result, artifacts} = await recordTaskOutcome({run, stateFile, result, artifacts, announce}));
   }
-  if (!run.pressureContinuation && !pressureHeld && !run.startupPressure && !run.parentReleaseUnconfirmed) await releaseHeldClaim({run, stateFile, result, announce, child});
+  if (!pressureHeld && !run.startupPressure && !run.parentReleaseUnconfirmed) await releaseHeldClaim({run, stateFile, result, announce, child});
   // Record completion first: closing this pane can terminate this process immediately.
   run.result = {...result, finishedAt: new Date().toISOString()};
   process.exitCode = result.code || (result.status === 'exited' || branchOutcome(run, result) ? 0 : 2);
   save(stateFile, run);
-  if (!pressureHeld && !(run.pressureContinuation && result.held)) {
+  if (!pressureHeld) {
     removeEmptyDiscardCheckout(run, announce);
     if (run.discardCheckout?.removed) save(stateFile, run);
     if (!result.handoffPending) discardFailedCheckout(run, stateFile, announce, artifacts);

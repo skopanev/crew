@@ -121,7 +121,7 @@ export async function claimTask(run, persist, runId, options = {}) {
         api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}), selected.map(object => object.address), selected);
       for (const object of selected) require(!matches || matches.get(object.address) === object.current_revision,
         `TASK_FILTER_MISMATCH: ${object.address} no longer matches joppa.filter at its claim revision; no Tasks claimed`);
-      await pressureInput(run, selected, preparedRepository, runId);
+      pressureInput(run, selected);
       request = batchRequest(run, selected.map(object =>
         saveNode(object, {assignee}, 'Take this Task for a Crew lane run.')));
     }
@@ -244,7 +244,7 @@ export async function claimTask(run, persist, runId, options = {}) {
   run.claim.ticket = {...run.claim.ticket, bindingNodeLimit: packageBudget(objects.length, 0)};
   persist();
   await guardTaskClaims(run, persist);
-  await pressureInput(run, objects, run.repository, runId, run.claim, persist);
+  pressureInput(run, objects, persist);
   adoptInterruptedWork(run);
   return run.claim;
 }
