@@ -44,6 +44,7 @@ Each panel reads its project, filters, repositories and limits from its configur
 | `bun run planner /path/to/config.json` | Show the planning dashboard and run configured planning workflows. |
 | `bun run planner /path/to/config.json --once` | Run one planning selection. |
 | `bun run lander /path/to/config.json` | Run the configured integration workflow through the shared dashboard. |
+| `bun run lander:return-isolated CONFIG RUN TASK REVISION PARSER SHA256` | [Preview a held branch return](lander/README.md#return-one-held-branch). |
 | `bun run lander:status /path/to/config.json` | Show retained integration evidence. |
 | `bun run lander:stage build\|push\|cleanup` | Run an internal integration stage with the current run environment. |
 | `bun run lander:complete-ac` | Apply the configured acceptance policy after Task publication. |

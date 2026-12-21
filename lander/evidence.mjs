@@ -20,13 +20,20 @@ export function retainEvidence(value, state, items, artifactsRoot, run = process
   if (!value.retained_runs_folder || !value.retain_failed_delivery || !(pending || items.some(red))) return null;
   const kept = path.join(value.retained_runs_folder, run);
   if (fs.existsSync(kept)) return kept;
-  const staging = path.join(value.retained_runs_folder, '.' + run + '.' + randomUUID());
-  try {
-    fs.mkdirSync(path.join(staging, 'artifacts'), {recursive: true, mode: 0o700});
+  return stageEvidence(kept, staging => {
     fs.writeFileSync(path.join(staging, 'owner.json'), JSON.stringify({run: process.env.MEDULLA_RUN_DIR}), {mode: 0o600});
     for (const name of EVIDENCE_FILES) fs.copyFileSync(path.join(artifactsRoot, name), path.join(staging, 'artifacts', name));
     if (fs.existsSync(path.join(artifactsRoot, 'checks')))
       copyEvidence(path.join(artifactsRoot, 'checks'), path.join(staging, 'artifacts', 'checks'));
+  });
+}
+
+// Keep incomplete copies outside the repair reader's directory scan.
+export function stageEvidence(kept, populate) {
+  const staging = path.join(path.dirname(kept), '.' + path.basename(kept) + '.' + randomUUID());
+  try {
+    fs.mkdirSync(path.join(staging, 'artifacts'), {recursive: true, mode: 0o700});
+    populate(staging);
     fs.renameSync(staging, kept);
   } finally { fs.rmSync(staging, {recursive: true, force: true}); }
   return kept;

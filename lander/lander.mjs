@@ -1,3 +1,4 @@
+import {branchReturn} from './branch-return.mjs';
 import {confirmConflicts} from './merge-units.mjs';
 import {reviewNote} from './failure-review.mjs';
 import fs from 'node:fs';
@@ -50,13 +51,8 @@ function output(state, landed = []) {
           ' is in target ancestry. Tested candidate: ' + state.checked.commit}});
       continue;
     }
-    if (state.failed[address] && !['BRANCH_MOVED', 'BRANCH_UNAVAILABLE'].includes(state.failed[address])) operations.push({command: {op: 'save_object', kind: item.kind,
-      id: address.slice(address.indexOf(':') + 1), revision: assignment.claim_revisions[address],
-      data: {...failedData, ...(Array.isArray(failedData.tags) ?
-        {tags: [...new Set([...(item.document.data.tags || []), ...failedData.tags])]} : {}),
-        ...(value.retain_failed_delivery ? {} : {delivery: null})},
-      reason: (reason.startsWith('INTERACTION_') ? 'Lander excluded an incompatible combination member: ' :
-        'Lander excluded this branch: ') + reason}});
+    if (state.failed[address] && !['BRANCH_MOVED', 'BRANCH_UNAVAILABLE'].includes(state.failed[address]))
+      operations.push(branchReturn(item, assignment.claim_revisions[address], reason, value, failedData));
     operations.push({command: {op: 'note', target: address,
       id: 'lander-' + process.env.MEDULLA_RUN_ID + '-' + hash(address).slice(0, 12),
       text: reason + '. Original branch retained.' + compilerNote.slice(0, 1000) + (state.failed[address] && exhausted ?

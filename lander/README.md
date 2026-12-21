@@ -1,5 +1,33 @@
 # Lander
 
+## Return one held branch
+
+Use this command only for a closed `GATE_INCOMPLETE` run with a confirmed release.
+The Task must have exactly one new revision that adds the `hold` tag.
+Keep the original delivery, the repair budget and the remote heads unchanged.
+
+Use only a trusted, reviewed parser. This command executes the module.
+Supply the absolute file path and the SHA-256 from the independent review.
+The standalone module must export `readRows(file)`, `readLog(text)` and `reconcile(input)`.
+It must only read evidence. It must not depend on relative imports.
+The command supports one file with a missing terminal code and native exit 1.
+
+1. Preview with `bun run lander:return-isolated CONFIG RUN TASK REVISION PARSER SHA256`.
+   Use the absolute configuration path, full run name, Task address and current revision.
+2. Check the target, branch, revision, failed cases and proposed patch.
+   Keep the refs stable until the request finishes. Git and Joppa cannot commit together.
+3. For an authorized return, repeat the command with `--apply DIGEST` from the preview.
+   The command checks the inputs again. It writes one Task patch and one note in one batch.
+
+The return keeps the hold tag. The owner controls its removal.
+The return does not publish a branch, consume a repair attempt or grant test credit.
+Run fresh checks on the repaired delivery.
+
+If the command stops after it reserves a return, inspect the hidden `.isolated-*` directory under `retained_runs_folder`.
+Keep the request, staged copy and publication receipt. Do not retry an uncertain write.
+If publication succeeded but promotion stopped, keep the hold until the repair evidence is available.
+The original run stays unchanged.
+
 ## Release a stopped prepush batch
 
 After a failed workflow exits, Lander checks for an external parent hold and a prepush refusal.

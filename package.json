@@ -27,6 +27,7 @@
     "start": "bun lane-launcher/start.mjs",
     "test-author": "bun test-author-joppa/preview.mjs",
     "environment": "bun lane-launcher/environment.mjs",
+    "lander:return-isolated": "bun lander/return-isolated.mjs",
     "lander:status": "bun lander/status.mjs",
     "lander:stage": "bun lander/lander.mjs",
     "lander:complete-ac": "bun lander/ac-completion.mjs",
