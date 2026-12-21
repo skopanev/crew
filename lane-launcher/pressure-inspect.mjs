@@ -44,13 +44,15 @@ export async function pressureAuthority(run, pins, exclusions, scope) {
   const task = await object(run.task), data = task.document.data;
   const repair = run.repairDelivery;
   if (repair) {
+    const marker = config.repairDelivery?.redData?.hold;
+    need(typeof marker === 'string' && marker.trim() && data.hold === marker, 'unexpected repair hold');
     need(scope && !repair.group && equal(repairEvidence(config, task), repair) &&
       repairAttempts(config, task) === pins.attempts,
     'repair evidence or budget changed');
   }
   need(task.current_revision === pins.revision && task.address === run.task && heldBy(run, task) &&
     contractDigest(task) === claim.tasks[0].digest && !task.parent_changed && task.blocked === false &&
-    data.stage === 'to_implement' && (repair || !data.delivery && !data.commit && !data.tester) && !data.hold &&
+    data.stage === 'to_implement' && (repair || !data.delivery && !data.commit && !data.tester && !data.hold) &&
     !data.crew_overtime?.requeued && !excludedData(data, exclusions) &&
     !excludedNodeTag(task, config.joppa.excludeTags) && (await dependencies(task.address)).ready &&
     claim.contexts.some(row => row.address === task.document.parent), 'Task, holder or dependencies changed');
