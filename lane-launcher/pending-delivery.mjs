@@ -1,11 +1,10 @@
 // A checked branch waits for target integration. It does not complete its Tasks.
-import {retestAdmission} from './retest-admission.mjs';
-import {requireSizePublication, requireTesterPass} from './size-handoff.mjs';
+import {requireSizePublication} from './size-handoff.mjs';
 import {isDeepStrictEqual} from 'node:util';
-import {api, batchRequest, contractDigest} from './joppa-common.mjs';
+import {api, batchRequest} from './joppa-common.mjs';
 import {writeOutcome} from './outcome-write.mjs';
 import {saveNode} from './joppa-nodes.mjs';
-import {clearRepairMarkers, repairAttempts, repairCandidate, repairSettings} from './repair-delivery.mjs';
+import {clearRepairMarkers} from './repair-delivery.mjs';
 import {branchSuccessStatus} from './branch-outcome.mjs';
 import {overtimeTerminalFields} from './overtime-policy.mjs';
 const require = (ok, message) => { if (!ok) throw new Error(message); };
@@ -29,36 +28,8 @@ function removeRed(policy, data) {
   return out;
 }
 
-// The coordinator verifies the runner failure. Bind its explicit retest to the same candidate and the confirmed queue receipt.
-export function retestChanges(run, objects, sha, branch, retest) {
-  const {config, repairDelivery: repair, claim} = run, policy = repairSettings(config);
-  const [node] = objects, data = node.document.data, delivery = data.delivery;
-  const attempt = data[policy.attemptField], key = data.tester?.key;
-  // The host claim includes the lease. The frozen candidate excludes the Tester record.
-  const authored = {...data};
-  delete authored.tester;
-  const frozen = contractDigest({...node, document: {...node.document, data: authored}});
-  require(objects.length === 1 && claim.tasks.length === 1 && claim.tasks[0].address === node.address &&
-    claim.tasks[0].digest === contractDigest(node) && policy.maxAttempts === 2 && repairAttempts(config, node) === 2 &&
-    /^[a-f0-9]{40}$/.test(attempt.head) && attempt.branch && data.commit === sha && branch &&
-    isDeepStrictEqual(retest, {task: node.address, key, commit: sha, branch, attempt}) &&
-    isDeepStrictEqual(repair, claim.ticket?.integrationRepair) && !Object.hasOwn(repair ?? {}, 'group') &&
-    !Object.hasOwn(delivery ?? {}, 'group_return') && !Object.hasOwn(delivery ?? {}, 'admission_return') &&
-    (repair ? repairCandidate(config, node) && delivery.branch === repair.branch && delivery.head === repair.head &&
-      delivery.target === repair.target && repair.target === run.repository.targetBranch &&
-      (delivery.state === 'pending' || delivery.state === 'repair' && delivery.source === 'tester') : delivery == null),
-  'Expected one unchanged Tester candidate with its exhausted repair budget');
-  const pass = requireTesterPass(run, node, sha, branch);
-  const {audit, command} = retestAdmission(pass, node, run.workspace, config);
-  require(audit.address === node.address && audit.commit === sha && audit.tree === pass.candidate.tree &&
-    pass.candidate.tasks[0].digest === frozen && audit.contract === frozen &&
-    isDeepStrictEqual(audit.preserved_repair_attempt, attempt), 'Different retest audit');
-  require(isDeepStrictEqual(command.data[policy.attemptField], attempt) && command.data.stage === 'to_test',
-    'Missing confirmed retest admission');
-  return {...removeRed(policy, data), [policy.attemptField]: attempt};
-}
-
 export async function recordPendingDelivery({run, objects, sha, branch, runId, persist, result, refresh, resets = [], retest}) {
+  require(retest === undefined, 'Unsupported retest request. Use the normal Tester queue.');
   validatePendingDelivery(run.config);
   requireSizePublication(run, objects, sha, branch);
   require(!run.completionRequest, 'An earlier branch completion request needs recovery before pending delivery');
@@ -67,8 +38,7 @@ export async function recordPendingDelivery({run, objects, sha, branch, runId, p
     ...(saved ? saved.pushed_at ? {pushed_at: saved.pushed_at} : {} : {pushed_at: new Date().toISOString()})};
   const changes = {...run.config.pendingDeliveryData, assignee: undefined, commit: sha,
     repository: run.repository.id, delivery};
-  const markers = (node, nodes) => {
-    if (retest !== undefined) return retestChanges(run, nodes, sha, branch, retest);
+  const markers = node => {
     if (run.repairDelivery) {
       const patch = clearRepairMarkers(run.config, node, run.repairDelivery), policy = run.config.repairDelivery;
       require(!policy || patch[policy.attemptField].count <= policy.maxAttempts, 'Repair budget exceeded');
@@ -79,7 +49,7 @@ export async function recordPendingDelivery({run, objects, sha, branch, runId, p
     return policy && data.delivery?.head !== sha ? removeRed(policy, data) : {};
   };
   const commandsFor = nodes => nodes.map(node => saveNode(node,
-    {...overtimeTerminalFields(run, node), ...changes, ...markers(node, nodes)},
+    {...overtimeTerminalFields(run, node), ...changes, ...markers(node)},
     `Checked branch ${branch} at ${sha} waits for target ${run.repository.targetBranch}. Run: ${runId}`));
   const commands = [...commandsFor(objects), ...resets];
   if (run.pendingDeliveryRequest) {
@@ -100,7 +70,7 @@ export async function recordPendingDelivery({run, objects, sha, branch, runId, p
       value === null ? !Object.hasOwn(data, key) : isDeepStrictEqual(data[key], value));
     require(current.address === node.address && current.historical === false && current.document.present === true &&
       !data.assignee && data.commit === sha && data.repository === run.repository.id &&
-      isDeepStrictEqual(data.delivery, delivery) && (!run.repairDelivery && retest === undefined || matches(markers(node, objects))) &&
+      isDeepStrictEqual(data.delivery, delivery) && (!run.repairDelivery || matches(markers(node))) &&
       matches(run.config.pendingDeliveryData),
     'Joppa did not confirm the pending branch handoff for every Task');
     tasks.push({address: node.address, status: 'pending', revision: current.current_revision});
