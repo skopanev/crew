@@ -40,11 +40,15 @@ export function releaseEvidence(folder, address) {
     let state;
     try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); }
     catch (error) { if (error.code === 'ENOENT') continue; throw error; }
-    if (!state.failed?.[address]) continue;
-    delete state.failed[address];
+    const group = state.batchInteraction;
+    const reproduced = group?.status === 'REPRODUCED_ON_COMBINED';
+    const waiting = reproduced ? group.outstanding ?? group.tasks : [];
+    if (!Array.isArray(waiting) || !state.failed?.[address] && !waiting.includes(address)) continue;
+    if (reproduced) group.outstanding = waiting.filter(task => task !== address);
+    if (state.failed) delete state.failed[address];
     try {
       // A separate conflict can clear while the combined failure still needs its evidence.
-      if (Object.keys(state.failed).length || state.batchInteraction?.status === 'REPRODUCED_ON_COMBINED') {
+      if (reproduced || Object.keys(state.failed).length) {
         const temporary = stateFile + '.' + randomUUID() + '.tmp';
         try { fs.writeFileSync(temporary, JSON.stringify(state)); fs.renameSync(temporary, stateFile); }
         finally { fs.rmSync(temporary, {force: true}); }

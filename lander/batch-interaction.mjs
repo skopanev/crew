@@ -1,7 +1,7 @@
 // A red combination is not proof that each of its independently green branches is defective.
 import path from 'node:path';
 import {gateBudget} from './gate-runner.mjs';
-import {verifiedRows} from './branch-check.mjs';
+import {sampleCommand, verifiedRows} from './branch-check.mjs';
 
 // Removing the only branch that added a test file leaves no focused command to run.
 // Verify the original failure, its reproduction and the isolated pass before spending the full gate.
@@ -29,6 +29,41 @@ function omittedFile(state, repo, failures, combined, remaining, helpers) {
     }
     return {file, marker, commit};
   } catch { return; }
+}
+
+// A command exit or a cached row alone cannot prove that the original test failed again.
+function verifyBatchReport(state, repo, result, failures, helpers, full) {
+  const incomplete = 'GATE_INCOMPLETE';
+  try {
+    if (!result.receipt || result.workerProof || result.incomplete) return incomplete;
+    const original = helpers.interaction.full;
+    const files = [...failures.keys()], receipts = result.receipts ?? [result.receipt];
+    const split = !full && !repo.failureSampleCommand;
+    if (receipts.at(-1) !== result.receipt || receipts.length > (split ? files.length : 1) ||
+        split && result.passed && receipts.length !== files.length) return incomplete;
+    const rows = [];
+    for (const [index, file] of receipts.entries()) {
+      const receipt = helpers.read(file);
+      if (receipt.checks?.some(check => check.timed_out || check.exit_code === 124)) return 'GATE_TIMEOUT';
+      if (receipt.interrupted || receipt.execution_finished === false ||
+          receipt.checks?.some(check => [125, 126, 127, 130, 137, 143].includes(check.exit_code))) return 'GATE_INTERRUPTED';
+      if (receipt.tree !== original.tree || !full && file === original.receipt) return incomplete;
+      if (!full && (receipt.commands?.length !== 1 ||
+          receipt.commands[0] !== sampleCommand(repo, split ? [files[index]] : files))) return incomplete;
+      const passed = index < receipts.length - 1 || result.passed;
+      const verified = verifiedRows(state, {...result, receipt: file}, repo, {git: helpers.git, read: () => receipt}, passed, full);
+      if (!verified || split && verified.some(row => row.file !== files[index])) return incomplete;
+      for (const row of verified) rows.push(row);
+    }
+    const matches = (file, test, outcome) =>
+      rows.some(row => row.file === file && row.test === test && row.outcome === outcome);
+    if (full || result.passed) {
+      const expected = full ? 'fail' : 'pass';
+      if (![...failures].every(([file, tests]) => tests.size &&
+          [...tests].every(test => matches(file, test, expected)))) return incomplete;
+    } else if (!rows.some(row => row.outcome === 'fail' && failures.get(row.file)?.has(row.test) &&
+        result.failedTests?.includes(row.test))) return incomplete;
+  } catch { return incomplete; }
 }
 
 export function resolveBatchFailure(state, repo, heads, failed, root, failures, helpers) {
@@ -76,9 +111,21 @@ export function resolveBatchFailure(state, repo, heads, failed, root, failures, 
     persist();
     return {accepted: [], failed, pending, checked, batchInteraction: diagnosis};
   };
+  const reject = (reason, result) => {
+    const checked = {...result, passed: false, infrastructure: reason};
+    return reason === 'GATE_INCOMPLETE' ? stop(reason, checked) : {accepted: [], failed, pending: reason, checked};
+  };
+  const full = helpers.interaction.full;
+  const fullError = verifyBatchReport(state, repo, full, failures, helpers, true);
+  if (fullError) return reject(fullError, full);
   const combined = run(heads);
   if (combined.infrastructure === 'GATE_INCOMPLETE') return stop(combined.infrastructure, combined);
   if (combined.infrastructure) return {accepted: [], failed, pending: combined.infrastructure, checked: combined};
+  // The full report can change while the sample runs. Recheck it before choosing either path.
+  const changed = verifyBatchReport(state, repo, full, failures, helpers, true);
+  if (changed) return reject(changed, full);
+  const sampleError = verifyBatchReport(state, repo, combined, failures, helpers, false);
+  if (sampleError) return reject(sampleError, combined);
   if (combined.passed) {
     diagnosis.status = 'NOT_REPRODUCED_ON_COMBINED';
     const confirmations = state.confirmationChecks ??= {};

@@ -85,8 +85,13 @@ export function confirmsCases(state, checked, cases, repo, helpers) {
   } catch { return false; }
 }
 
+export function sampleCommand(repo, files) {
+  return [...(repo.failureSampleCommand ?? repo.notReproduced.command), ...files]
+    .map(arg => "'" + arg.replaceAll("'", "'\\''") + "'").join(' ');
+}
+
 function runFailedFiles(state, repo, attempt, log, commit, failures, {runGate, read, git}) {
-  const absentTests = [];
+  const absentTests = [], receipts = [];
   let result;
   const groups = repo.failureSampleCommand ? [failures] : failures.map(entry => [entry]);
   for (const group of groups) {
@@ -97,13 +102,16 @@ function runFailedFiles(state, repo, attempt, log, commit, failures, {runGate, r
     }
     const files = group.map(([file]) => file);
     const names = new Set(group.flatMap(([, names]) => [...names]));
-    const command = [...(repo.failureSampleCommand ?? repo.notReproduced.command), ...files]
-      .map(arg => "'" + arg.replaceAll("'", "'\\''") + "'").join(' ');
+    const command = sampleCommand(repo, files);
     result = runGate(state, repo, fs.mkdtempSync(path.join(attempt, 'file-')), log, [command],
       {test_report: JSON.stringify(repo.testReport)});
     if (state.combinedSample && result.passed && !result.receipt)
       return {...result, passed: false, infrastructure: 'GATE_INCOMPLETE'};
     if (!result.receipt || result.infrastructure) return result;
+    if (state.combinedSample && groups.length > 1) {
+      receipts.push(result.receipt);
+      result = {...result, receipts};
+    }
     const receipt = read(result.receipt), rows = receipt.test_report?.results;
     if (receipt.base === commit && receipt.unchanged === true && result.incomplete)
       return names.size ? {...result, infrastructure: 'GATE_INCOMPLETE'} : result;
@@ -138,7 +146,7 @@ function runFailedFiles(state, repo, attempt, log, commit, failures, {runGate, r
       return interrupted;
     if (failedTests.length) {
       if (introduced.length && !failedTests.some(test => names.has(test))) return interrupted;
-      return {passed:false, receipt:result.receipt, failedTests};
+      return {passed:false, receipt:result.receipt, failedTests, ...(result.receipts ? {receipts} : {})};
     }
     if (!names.size && files.some(file => !rows.some(row => row.file === file && row.outcome === 'pass')))
       return {...result, passed: false, infrastructure: 'GATE_INCOMPLETE'};

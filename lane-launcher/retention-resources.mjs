@@ -31,6 +31,18 @@ export function removeResources(record) {
   }
 }
 
+// Keep the original paths in the gate receipts until all members of this group land.
+export function unresolvedBatch(config, record) {
+  if (record.lander?.batchInteraction?.status !== 'REPRODUCED_ON_COMBINED') return false;
+  if (!config.retained_runs_folder) return true;
+  const id = path.basename(record.record_folder).replace(/^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-/, '');
+  const folder = path.join(config.retained_runs_folder, id);
+  const owner = readJson(path.join(folder, 'owner.json'));
+  const saved = readJson(path.join(folder, 'artifacts', 'lander.json'))?.batchInteraction;
+  return owner?.run !== record.record_folder || saved?.status !== 'REPRODUCED_ON_COMBINED' ||
+    !Array.isArray(saved.outstanding) || saved.outstanding.length !== 0;
+}
+
 // Keep the small red-branch proof at its existing path until its Task lands.
 export function compactEvidence(config, terminal, history, policy, {dryRun, now}) {
   const root = config.retained_runs_folder, removed = [];
@@ -50,8 +62,11 @@ export function compactEvidence(config, terminal, history, policy, {dryRun, now}
     if (removed.length >= policy.maxRemovals) break;
     if (index < policy.maxRuns && now - Date.parse(record.ended_at) < policy.failedHours * 3600000) continue;
     const checks = path.join(folder, 'artifacts', 'checks');
-    if (!directory(checks) || !readJson(path.join(folder, 'artifacts', 'input.json')) ||
-        !readJson(path.join(folder, 'artifacts', 'lander.json')) ||
+    const state = readJson(path.join(folder, 'artifacts', 'lander.json'));
+    const group = state?.batchInteraction;
+    if (group?.status === 'REPRODUCED_ON_COMBINED' &&
+        (!Array.isArray(group.outstanding) || group.outstanding.length)) continue;
+    if (!directory(checks) || !state || !readJson(path.join(folder, 'artifacts', 'input.json')) ||
         !fs.existsSync(path.join(history, record.run_id + '.json')) &&
         !fs.existsSync(path.join(history, record.run_id + '.retention.json'))) continue;
     if (!dryRun) fs.rmSync(checks, {recursive: true});

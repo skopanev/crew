@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
 import {alive, save} from './runtime.mjs';
 import {terminalRecord, retentionLocks, readJson, directory} from './retention-record.mjs';
-import {removeResources, compactEvidence} from './retention-resources.mjs';
+import {removeResources, compactEvidence, unresolvedBatch} from './retention-resources.mjs';
 import {checkoutRemovable, removeTerminalCheckout, noRunWriters} from '../lander/checkout-retention.mjs';
 import {hostWriterGone} from './host-cleanup.mjs';
 
@@ -85,7 +85,8 @@ export function retainRuns(config, {dryRun = false, now = Date.now()} = {}) {
       if (referenced.has(folder)) continue;
       try {
         const record = terminalRecord(folder, config, scanLocks);
-        if (record && Number.isFinite(Date.parse(record.ended_at)) && checkoutRemovable(record.lander, config)) terminal.push(record);
+        if (record && Number.isFinite(Date.parse(record.ended_at)) && !unresolvedBatch(config, record) &&
+            checkoutRemovable(record.lander, config)) terminal.push(record);
         else report.protected++;
       } catch (error) { report.errors.push({run: entry.name, error: error.message}); }
     }
@@ -102,7 +103,7 @@ export function retainRuns(config, {dryRun = false, now = Date.now()} = {}) {
         const stopped = launch?.config?.laneRuntime === 'host' ? hostWriterGone(launch) :
           noRunWriters(record.folder) && (record.record_folder === record.folder || noRunWriters(record.record_folder));
         const current = before && stopped && terminalRecord(record.folder, config, checkLocks, {beforeArchive: true});
-        if (!current || current.ended_at !== record.ended_at ||
+        if (!current || unresolvedBatch(config, current) || current.ended_at !== record.ended_at ||
             current.record_folder !== record.record_folder) { report.protected++; continue; }
         if (!dryRun) {
           archive(record, history);

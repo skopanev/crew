@@ -44,6 +44,8 @@ Use a new tree after repair. Keep the records until review is complete. A record
 ## Diagnosis without a review folder
 
 After a red full gate, Lander samples the failed files on the same combined tree first.
+Before isolation or confirmation, Lander verifies the full receipt and each sample receipt.
+It checks the commit, tree, command, completion, exit code, logs, XML and exact test in its file.
 A missing file or a passing sample without a receipt stops the batch with `GATE_INCOMPLETE`.
 Lander keeps the failed full check and assigns no failure to a branch.
 By default, only a repeated failure starts target and branch checks. A single branch unit reuses the combined sample.
@@ -53,7 +55,9 @@ Use `failureSampleCommand`, an absolute `redCandidateCache`, `retain_failed_deli
 Disable gate resume and omit the review folder.
 Lander skips the target, isolated branches and reduced groups. It records both checks and reports `BATCH_INTERACTION`.
 Publication releases the claims without assigning the batch failure to a branch.
-The retained run keeps the evidence. The cache matches the same base, sorted heads and repository settings.
+Lander keeps the original and retained checks until all Tasks in the group land.
+The internal alert checks both locations at delivery and identifies each missing report.
+The cache matches the same base, sorted heads and repository settings.
 Changing the order cannot start a retry. Other groups can proceed under the existing batch rules.
 After a repair, submit the changed delivery head. A changed target commit also permits a new check.
 The updated candidate must pass the full gate before push.

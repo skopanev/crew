@@ -30,15 +30,27 @@ function combinedAlert(config, summary) {
     const relative = path.relative(checks, file);
     if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return;
     const kept = path.join(config.retained_runs_folder, id, 'artifacts', 'checks', relative);
-    return pathToFileURL(fs.existsSync(kept) ? kept : file).href;
+    return [kept, file];
   };
   const original = link(full.receipt), focused = link(sample.receipt);
   if (!original || !focused) return;
   const revision = createHash('sha256').update(JSON.stringify([base, heads.toSorted()])).digest('hex');
   return {task: summary.repository + '/' + summary.target, revision, code: 'REPRODUCED_ON_COMBINED',
-    recipient: config.repeatNotify.to,
-    message: 'BATCH_INTERACTION in run ' + run + '. Claims released. Review the failure before assigning a branch.' +
-      '\nFull report ' + original + '\nCombined sample ' + focused};
+    recipient: config.repeatNotify.to, reports: [original, focused],
+    message: 'BATCH_INTERACTION in run ' + run + '. Claims released. Review the failure before assigning a branch.'};
+}
+
+// A queued warning can outlive either copy. Resolve the links just before delivery.
+function withReports(issue) {
+  if (!issue.reports) return issue;
+  const lines = issue.reports.map((copies, index) => {
+    const label = index ? 'Combined sample' : 'Full report';
+    const file = copies.find(copy => {
+      try { return fs.lstatSync(copy).isFile(); } catch { return false; }
+    });
+    return file ? label + ' ' + pathToFileURL(file).href : label + ' unavailable. Both copies are missing or inaccessible.';
+  });
+  return {...issue, message: [issue.message, ...lines].join('\n')};
 }
 
 // A warning survives a busy mutex. Fold its receipt into the normal pending list under that mutex.
@@ -114,7 +126,7 @@ async function deliver(config) {
       .filter(item => !item.recipient || item.recipient === config.selectionNotify.to);
     if (!pending?.length) return;
     try {
-      await reportSelectionIssues(config, pending, {terminal: true});
+      await reportSelectionIssues(config, pending.map(withReports), {terminal: true});
       await withFileLock(mutex, async () => {
         const current = read(file);
         current.pending = current.pending.filter(item => !pending.some(sent =>
