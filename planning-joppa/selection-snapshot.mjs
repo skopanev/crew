@@ -1,3 +1,5 @@
+import {readDetails} from '../lane-launcher/joppa-api.mjs';
+import {dependencyFields} from '../lane-launcher/dependencies.mjs';
 import {nodeAssignee, nodePages} from '../lane-launcher/joppa-nodes.mjs';
 
 // Never admit a prefix from a discarded cursor. The reader clears its cache on a failed request.
@@ -33,12 +35,38 @@ async function collect(readPage, query, signal) {
   }
 }
 
-export async function* snapshotPages(readPage, read, query, signal) {
+// Use the same projection for discovery and the strict dependency check in this attempt.
+export function snapshotReader(profile, tokenFile, signal, snapshots) {
+  const required = dependencyFields(profile);
+  return async (addresses, fields) => {
+    const found = await readDetails(profile.url, tokenFile, {workspace: profile.workspace}, addresses,
+      {mcpCommand: profile.mcp_command, signal, requireProjection: true, fields: [...new Set([...fields, ...required])]});
+    signal?.throwIfAborted();
+    // Cache only the matching revision when its turn arrives. Never seed a later prerequisite early.
+    return (address, revision) => {
+      const node = found.get(address);
+      if (!node || node.archived) return node;
+      if (node.address !== address || node.kind !== address.split(':')[0] || node.historical !== false ||
+          node.current_revision !== revision || node.document?.revision !== revision) return undefined;
+      if (node.document.present === true && !nodeAssignee(node)) {
+        const key = JSON.stringify(['joppa_objects', {address, fields: required}]);
+        if (!snapshots.has(key)) snapshots.set(key, node);
+      }
+      return node;
+    };
+  };
+}
+
+export async function* snapshotPages(readPage, read, query, signal, readBatch) {
   const revisions = await collect(readPage, query, signal);
   const fields = [...new Set([...query.fields, 'present', 'data.assignee'])];
-  for (const [address, revision] of revisions) {
+  const addresses = [...revisions.keys()];
+  let batch;
+  for (const [index, address] of addresses.entries()) {
     signal?.throwIfAborted();
-    const node = await read('joppa_objects', {address, fields});
+    if (readBatch && index % 25 === 0) batch = await readBatch(addresses.slice(index, index + 25), fields);
+    const revision = revisions.get(address);
+    const node = batch?.(address, revision) ?? await read('joppa_objects', {address, fields});
     signal?.throwIfAborted();
     if (node?.archived) continue;
     if (node?.address !== address || node.historical !== false || !Number.isSafeInteger(node.current_revision))

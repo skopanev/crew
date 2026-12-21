@@ -86,7 +86,7 @@ export function urgentMatches(config, node) {
 }
 
 // The planner requests another page only while it needs more eligible rows.
-export async function* selectionPages(read, query, {selectionIssues = [], paginate = false, snapshot = false, expandSnapshot = true, partial = false, signal, config, repository} = {}) {
+export async function* selectionPages(read, query, {selectionIssues = [], paginate = false, snapshot = false, expandSnapshot = true, partial = false, signal, config, repository, readBatch} = {}) {
   const requested = query.limit ?? 1;
   if (!Number.isSafeInteger(requested) || requested < 1 || requested > 100)
     throw new Error('Selection limit must be an integer from 1 to 100');
@@ -114,7 +114,7 @@ export async function* selectionPages(read, query, {selectionIssues = [], pagina
   // Recover the ordered AC list before the first dependency or admission check.
   if (snapshot && expandSnapshot && config?.return_filters && !config.batch && repository === undefined &&
       config.wait_for_dependencies && config.require_done_ac_dependencies === true && first.kind === 'ac') {
-    yield* returnPages(readPage, {...first, fields}, config, repository, signal, read);
+    yield* returnPages(readPage, {...first, fields}, config, repository, signal, read, readBatch);
     return;
   }
   const pages = config?.return_filters ? returnPages(readPage, {...first, fields}, config, repository, signal) :

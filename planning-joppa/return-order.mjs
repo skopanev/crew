@@ -3,7 +3,7 @@ import {batchField, batchMixesUrgent} from './flow-batch.mjs';
 import {nodePages} from '../lane-launcher/joppa-nodes.mjs';
 import {snapshotPages} from './selection-snapshot.mjs';
 
-export async function* returnPages(read, query, config, repository, signal, readCurrent) {
+export async function* returnPages(read, query, config, repository, signal, readCurrent, readBatch) {
   const filters = config.return_filters;
   if (!Array.isArray(filters) || !filters.length || filters.length > 10 ||
       filters.some(filter => !filter || !Object.keys(filter).length || Object.entries(filter).some(([key, value]) =>
@@ -51,7 +51,7 @@ export async function* returnPages(read, query, config, repository, signal, read
     ordered.push(returned, rank(scoped));
   }
   if (readCurrent) {
-    yield* snapshotPages(read, readCurrent, {...query, tiers: ordered}, signal);
+    yield* snapshotPages(read, readCurrent, {...query, tiers: ordered}, signal, readBatch);
     return;
   }
   const seen = new Map();

@@ -100,10 +100,17 @@ export async function readDetails(url, tokenFile, arguments_, addresses, options
     return found;
   }
   if (!Array.isArray(reply?.items)) return found;
+  if (options.requireProjection) {
+    // Fall back to individual reads for ambiguous or partial projections.
+    const returned = [...(reply.archived ?? []), ...reply.items.map(item => item?.address)];
+    if (reply.next_cursor || new Set(returned).size !== returned.length ||
+        returned.some(address => !addresses.includes(address))) return found;
+  }
   for (const address of reply.archived || []) if (addresses.includes(address)) found.set(address, {address, archived: true});
   for (const item of reply.items) {
     const address = item?.address;
     if (!object(item) || !addresses.includes(address) || item.comments?.next_cursor) continue;
+    if (options.requireProjection && !args.fields.every(field => Object.hasOwn(item, field))) continue;
     try {
       found.set(address, await completeDetail({...args, address}, item, () => {
         throw new Error('Joppa batch item needs another comment page');

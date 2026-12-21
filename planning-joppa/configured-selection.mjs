@@ -4,6 +4,7 @@ import {retryFilter} from './retry.mjs';
 import {occupiedSlots} from './slots.mjs';
 import {contextAdmission} from './context-admission.mjs';
 import {api} from '../lane-launcher/joppa-common.mjs';
+import {snapshotReader} from './selection-snapshot.mjs';
 import {dependencySelection} from './dependency-selection.mjs';
 import {admissionAllowed} from './configured-admission.mjs';
 import {batchField, batchMixesUrgent} from './flow-batch.mjs';
@@ -120,6 +121,7 @@ async function selectConfiguredOnce({config, root, tokenFile, signal, rows, pool
     const result=await nextConfiguredItem(profile,tokenFile,signal,allow,stats,
       {freeSlots:profile.slot||profile.related?1:concurrency-pool.size-candidates.length,read,snapshot,partial,
         ...(profile.return_filters ? {prepare:args=>read('joppa_objects',args,true), discovery:selectedRead,
+          readBatch:snapshot ? snapshotReader(profile,tokenFile,signal,snapshots) : undefined,
           repository:slotted?profile.selection.data.repository:undefined} : {})});
     count+=result.count;filtered+=result.filtered;queue.push(...result.queue);queueComplete &&= result.exhausted;
     for(const row of result.candidates ?? (result.next?[result.next]:[])){

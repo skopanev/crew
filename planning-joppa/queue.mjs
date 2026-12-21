@@ -92,7 +92,7 @@ export function flowSettings(config) {
 
 // Stop when the available slots are full or the server has no more candidates.
 export async function nextConfiguredItem(config, tokenFile, signal, skip = () => false, stats = {},
-  {freeSlots = config.concurrency ?? 1, read: suppliedRead, prepare, discovery, repository, snapshot = false, partial = false} = {}) {
+  {freeSlots = config.concurrency ?? 1, read: suppliedRead, prepare, discovery, readBatch, repository, snapshot = false, partial = false} = {}) {
   config = normalizeUrgent(config);
   const flow = flowSettings(config);
   if (flow.inputs) {
@@ -141,7 +141,7 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
     const page = await (discovery ?? read)(tool, args);
     hasMore = Boolean(page?.next_cursor);
     return page;
-  }, prepare ? await prepare(query) : query, {config, repository, paginate: true, snapshot, partial: partial && !batch, signal,
+  }, prepare ? await prepare(query) : query, {config, repository, readBatch, paginate: true, snapshot, partial: partial && !batch, signal,
     selectionIssues: partial || flow.order.some(item => item.field === 'parent.dependents') ? (stats.selectionIssues ??= []) : undefined});
   const membership = {...flow.selection, ...urgentScope(config, flow.selection),assignee:'',fields,
     ...(config.exclude_tags?.length ? {data_none:{tags:config.exclude_tags}} : {})};

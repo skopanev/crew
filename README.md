@@ -103,7 +103,9 @@ If the cursor changes, the planner reads only addresses and revisions in pages o
 This applies to a single AC queue with return filters and no batch or repository slots.
 The planner discards interrupted snapshots. It tries up to five snapshots in each of two retries.
 If all attempts fail, the planner reports the error and starts no work from that pass.
-It reads current candidates one at a time in server order until it fills the free slots.
+It requests the candidate and dependency fields for up to 25 addresses at a time.
+It reads missing or incomplete details separately. An incomplete reply cannot exclude a candidate.
+The planner checks dependencies and admission one candidate at a time in server order until it fills the free slots.
 Changed rows must qualify again on the next pass. Admission and claim checks still apply.
 
 ## Runtime
