@@ -67,7 +67,7 @@ export async function pressureAuthority(run, pins, exclusions, scope) {
 
 export function patchCheck(run, pins, {size, manual}, bundleData) {
   if (!size) return 0;
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'held-source-'));
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'held-source-')));
   try {
     const input = {base: heldSource(pins).base, sourcePatch: run.pressureHold.snapshot.patch};
     const result = verifyMerge(tmp, run.repository, input, run.claim.ticket, run.repairDelivery ?? null, pins, true, manual, bundleData);
