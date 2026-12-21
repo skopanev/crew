@@ -17,6 +17,7 @@ const inside = (root, target) => {
 };
 
 export async function deferredOutcome({run, stateFile, result, announce}) {
+  need(!run.refusal, 'Only the coordinator can reconcile a saved refusal');
   try {
     requireCurrentRepair(run);
     const config = run.config.deferredOutcome;

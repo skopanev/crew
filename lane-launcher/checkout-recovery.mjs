@@ -51,7 +51,7 @@ function workerStopped(run) {
   return new Date(end).toISOString() === run.result.finishedAt && start > end && start <= Date.now();
 }
 
-function verifyOwner(run, dir, lock, timeout = false) {
+export function inspectStoppedCheckout(run, dir, lock) {
   const checkout = checkoutPath(run), source = run.repository.path, owner = run.discardCheckout;
   const control = run.hostStartup?.control, saved = run.hostCheckout;
   const state = run.config.stateDir;
@@ -78,10 +78,16 @@ function verifyOwner(run, dir, lock, timeout = false) {
   owned(source, true);
   const workerLock = path.join(dir, 'worker.lock');
   if (lock) identity(workerLock, lock);
-  need((lock || !stat(workerLock)) && !stat(path.join(dir, 'deferred-cleanup.json')) &&
-    workerStopped(run) && hostWriterGone(run), 'worker, receipt or writer state prevents recovery');
+  need((lock || !stat(workerLock)) && workerStopped(run) && hostWriterGone(run),
+    'worker or writer state prevents recovery');
   const git = gitFor(checkout);
   need(hash(git('remote', 'get-url', 'origin')) === proof.origin, 'checkout origin differs');
+  return {checkout, git, source, proof};
+}
+
+function verifyOwner(run, dir, lock, timeout = false) {
+  need(!stat(path.join(dir, 'deferred-cleanup.json')), 'cleanup receipt prevents recovery');
+  const {checkout, git, source, proof} = inspectStoppedCheckout(run, dir, lock);
   const allowAbsent = timeout || Boolean(run.initialTimeout?.digest);
   if (run.result.status === 'failed' && (allowAbsent || stat(path.join(source, '.git/config.worktree'))) &&
       git('rev-parse', '--verify', 'HEAD^{commit}') === proof.head) {

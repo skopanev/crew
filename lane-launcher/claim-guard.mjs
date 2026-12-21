@@ -1,3 +1,4 @@
+import {isDeepStrictEqual as equal} from 'node:util';
 import {currentContext} from './acceptance-identity.mjs';
 import {api, batchRequest, mutateTasks, claimTasks, sameContract} from './joppa-common.mjs';
 import {excludedNodeTag, nodeAssignee, saveNode} from './joppa-nodes.mjs';
@@ -32,11 +33,19 @@ export const released = object => current(object) && !nodeAssignee(object);
 // Acceptance context is live when it is current and not held by a planner.
 export const contextLive = object => current(object) && !nodeAssignee(object);
 // Release saves remove only data.assignee at the read revision. Joppa must then show every Task unassigned.
-export async function releaseTasks(run, persist, objects, reason, code) {
+export async function releaseTasks(run, persist, objects, reason, code, {parent, retry} = {}) {
+  let receipt;
   if (objects.length) {
-    run.releaseRequest = batchRequest(run, objects.map(object => saveNode(object, {assignee: undefined}, reason)));
+    const commands = objects.map(object => saveNode(object, {assignee: undefined}, reason));
+    // An empty parent save checks its revision without changing its data.
+    if (parent) commands.unshift(saveNode(parent, {}, 'Check the parent revision before releasing the claim.'));
+    if (retry) {
+      require(parent && retry.request_id && equal(retry, {workspace: run.workspace, request_id: retry.request_id,
+        operations: commands.map(command => ({command}))}), 'The release request changed before retry');
+      run.releaseRequest = retry;
+    } else run.releaseRequest = batchRequest(run, commands);
     persist();
-    try { await mutateTasks(run, run.releaseRequest); }
+    try { receipt = await mutateTasks(run, run.releaseRequest); }
     catch (error) { throw new Error(`${code}: ${error.message}`); }
   }
   run.releaseResults = [];
@@ -48,6 +57,7 @@ export async function releaseTasks(run, persist, objects, reason, code) {
   }
   run.releaseConfirmed = true;
   persist();
+  return receipt;
 }
 
 export async function checkClaimTag(run, persist, node, address) {

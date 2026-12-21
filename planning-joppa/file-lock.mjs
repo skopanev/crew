@@ -14,6 +14,14 @@ async function flock() {
   return library.symbols.flock;
 }
 
+const heldLocks = new WeakMap();
+export function ownsFileLock(release, filename) {
+  const held = heldLocks.get(release);
+  if (!held || held.filename !== filename || fs.realpathSync(filename) !== filename) return false;
+  const opened = fs.fstatSync(held.descriptor), current = fs.lstatSync(filename);
+  return current.isFile() && current.nlink === 1 && current.dev === opened.dev && current.ino === opened.ino;
+}
+
 export async function acquireFileLock(filename, {create = true} = {}) {
   const lock = await flock();
   const descriptor = fs.openSync(filename, (create ? fs.constants.O_CREAT : 0) | fs.constants.O_RDWR | fs.constants.O_NOFOLLOW, 0o600);
@@ -21,8 +29,11 @@ export async function acquireFileLock(filename, {create = true} = {}) {
     fs.closeSync(descriptor);
     throw new Error('Dispatcher OS lock unavailable: ' + filename + ' (exit 75)');
   }
-  let released = false;
-  return () => { if (!released) { released = true; lock(descriptor, 8); fs.closeSync(descriptor); } };
+  const release = () => {
+    if (heldLocks.delete(release)) { lock(descriptor, 8); fs.closeSync(descriptor); }
+  };
+  heldLocks.set(release, {filename, descriptor});
+  return release;
 }
 
 export async function readFileWithoutSymlinks(filename) {
