@@ -17,20 +17,20 @@ const inside = (root, target) => {
 };
 
 export async function deferredOutcome({run, stateFile, result, announce}) {
-  requireCurrentRepair(run);
-  const config = run.config.deferredOutcome;
-  if (!config) return null;
-  need(typeof config.module === 'string' && !path.isAbsolute(config.module) &&
-    !config.module.split('/').some(part => ['', '.', '..'].includes(part)) &&
-    /^[a-zA-Z0-9][a-zA-Z0-9_.-]*\.json$/.test(config.artifact ?? ''), 'Invalid deferredOutcome configuration');
-  const candidates = run.deferredArtifact ? [run.deferredArtifact] :
-    [path.join(run.runFolder, 'artifacts', config.artifact), ...fs.readdirSync(run.runFolder, {withFileTypes: true})
-      .filter(row => row.isDirectory()).map(row => path.join(run.runFolder, row.name, 'artifacts', config.artifact))];
-  const file = candidates.filter(file => fs.existsSync(file)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
-  if (!file) return null;
-  run.deferredArtifact = file;
-  save(stateFile, run);
   try {
+    requireCurrentRepair(run);
+    const config = run.config.deferredOutcome;
+    if (!config) return null;
+    need(typeof config.module === 'string' && !path.isAbsolute(config.module) &&
+      !config.module.split('/').some(part => ['', '.', '..'].includes(part)) &&
+      /^[a-zA-Z0-9][a-zA-Z0-9_.-]*\.json$/.test(config.artifact ?? ''), 'Invalid deferredOutcome configuration');
+    const candidates = run.deferredArtifact ? [run.deferredArtifact] :
+      [path.join(run.runFolder, 'artifacts', config.artifact), ...fs.readdirSync(run.runFolder, {withFileTypes: true})
+        .filter(row => row.isDirectory()).map(row => path.join(run.runFolder, row.name, 'artifacts', config.artifact))];
+    const file = candidates.filter(file => fs.existsSync(file)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
+    if (!file) return null;
+    run.deferredArtifact = file;
+    save(stateFile, run);
     const root = fs.realpathSync(run.workflow.root), module = fs.realpathSync(path.join(root, config.module));
     need(inside(root, module) && fs.lstatSync(module).isFile() &&
       inside(fs.realpathSync(run.runFolder), fs.realpathSync(file)) && fs.lstatSync(file).isFile(),
