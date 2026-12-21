@@ -20,6 +20,12 @@ export function settings(root) {
     Array.isArray(repo.failureSampleCommand) && repo.failureSampleCommand.length > 0 &&
     repo.failureSampleCommand.every(arg => typeof arg === 'string' && arg && !arg.includes('\0')),
     'failureSampleCommand requires a report and command arguments');
+  require(repo.stopAfterReproduction === undefined || typeof repo.stopAfterReproduction === 'boolean',
+    'stopAfterReproduction must be boolean');
+  require(!repo.stopAfterReproduction || repo.failureSampleCommand && !repo.failureReviewFolder &&
+    !repo.resumeGates && typeof repo.redCandidateCache === 'string' && path.isAbsolute(repo.redCandidateCache) &&
+    value.retained_runs_folder && value.retain_failed_delivery,
+    'stopAfterReproduction needs a focused command, retained evidence and a red candidate cache without resume or review mode');
   require(repo.cleanupCommand == null || typeof repo.cleanupCommand === 'string' && repo.cleanupCommand.trim(),
     'Repository cleanupCommand must be a nonempty shell command');
   require(repo.afterLanded == null || Array.isArray(repo.afterLanded) && repo.afterLanded.length > 0

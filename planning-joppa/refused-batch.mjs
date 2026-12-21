@@ -21,8 +21,10 @@ export async function beforeClaim(config, items, anchor, parents) {
   const {batch, repositories} = config;
   if (batch.by !== 'data.repository' || batch.unit_field !== 'data.delivery.branch' || !Array.isArray(repositories)) return items;
   const repo = repositories.find(item => item.id === batchField(anchor, batch.by));
-  if (!repo?.prepushFailure) return items;
+  if (!repo?.prepushFailure && !repo?.stopAfterReproduction) return items;
   const blocked = priorBuildRefusal(repo);
-  if (!blocked || await blocked(batchHeads(items)) !== 'PREPUSH_FAILED') return items;
+  const reason = blocked && await blocked(batchHeads(items));
+  if (repo.stopAfterReproduction && reason === 'BATCH_INTERACTION') return {pending: reason};
+  if (!repo.prepushFailure || reason !== 'PREPUSH_FAILED') return items;
   return smallerBatch(config, items, anchor, parents, blocked);
 }

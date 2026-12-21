@@ -46,7 +46,18 @@ Use a new tree after repair. Keep the records until review is complete. A record
 After a red full gate, Lander samples the failed files on the same combined tree first.
 A missing file or a passing sample without a receipt stops the batch with `GATE_INCOMPLETE`.
 Lander keeps the failed full check and assigns no failure to a branch.
-Only a repeated failure starts target and branch checks. A single branch unit reuses the combined sample.
+By default, only a repeated failure starts target and branch checks. A single branch unit reuses the combined sample.
+
+Set repository `stopAfterReproduction` to `true` to stop after the combined sample reproduces a failed test.
+Use `failureSampleCommand`, an absolute `redCandidateCache`, `retain_failed_delivery` and `retained_runs_folder`.
+Disable gate resume and omit the review folder.
+Lander skips the target, isolated branches and reduced groups. It records both checks and reports `BATCH_INTERACTION`.
+Publication releases the claims without assigning the batch failure to a branch.
+The retained run keeps the evidence. The cache matches the same base, sorted heads and repository settings.
+Changing the order cannot start a retry. Other groups can proceed under the existing batch rules.
+After a repair, submit the changed delivery head. A changed target commit also permits a new check.
+The updated candidate must pass the full gate before push.
+
 For a case with a literal `[test_id:…]` marker, Lander compares the tracked file on the target and the failed candidate.
 If the candidate adds the marker, a clean target sample records the missing case in `absentTests`.
 The case has no passing result there. A checkout with the marker must report that exact case.

@@ -196,6 +196,7 @@ export async function load(api, config, address) {
   }
   if (!claim) {
     packed = await beforeClaim(config, packed, row, urgentParents);
+    if (packed?.pending) return skipped(packed.pending + ': the same batch still needs a change');
     if (!packed) return skipped('PREPUSH_FAILED: the same batch already failed prepush');
   }
   const items = [];

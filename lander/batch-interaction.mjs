@@ -97,6 +97,14 @@ export function resolveBatchFailure(state, repo, heads, failed, root, failures, 
       ...(checked.passed ? {} : {pending: checked.infrastructure || (checked.compilerFailure ? 'BUILD_FAILED' : 'CANDIDATE_NOT_GREEN')})};
   }
   if (!combined.failedTests?.length) return stop('GATE_INCOMPLETE', combined);
+  if (repo.stopAfterReproduction) {
+    // Reproduction proves a batch failure. It does not identify a branch.
+    diagnosis.status = 'REPRODUCED_ON_COMBINED';
+    diagnosis.full = helpers.interaction.full;
+    diagnosis.heads = heads.map(item => item.head).sort();
+    diagnosis.reason = 'Branch isolation is disabled. Change a head or the base before checking this batch again.';
+    return stop('BATCH_INTERACTION', combined);
+  }
   const isolated = helpers.isolate(combined);
   if (isolated) return isolated;
   diagnosis.status = 'BATCH_ONLY_FAILURE';

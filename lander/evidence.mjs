@@ -16,7 +16,8 @@ export function copyEvidence(from, to) {
 }
 export function retainEvidence(value, state, items, artifactsRoot, run = process.env.MEDULLA_RUN_ID) {
   const red = item => state.failed[item.address] && !['BRANCH_MOVED', 'BRANCH_UNAVAILABLE', 'MISSING_TASK_IMPLEMENTS'].includes(state.failed[item.address]);
-  if (!value.retained_runs_folder || !value.retain_failed_delivery || !items.some(red)) return null;
+  const pending = state.pending === 'BATCH_INTERACTION' && state.batchInteraction?.status === 'REPRODUCED_ON_COMBINED';
+  if (!value.retained_runs_folder || !value.retain_failed_delivery || !(pending || items.some(red))) return null;
   const kept = path.join(value.retained_runs_folder, run);
   if (fs.existsSync(kept)) return kept;
   const staging = path.join(value.retained_runs_folder, '.' + run + '.' + randomUUID());
@@ -42,7 +43,8 @@ export function releaseEvidence(folder, address) {
     if (!state.failed?.[address]) continue;
     delete state.failed[address];
     try {
-      if (Object.keys(state.failed).length) {
+      // A separate conflict can clear while the combined failure still needs its evidence.
+      if (Object.keys(state.failed).length || state.batchInteraction?.status === 'REPRODUCED_ON_COMBINED') {
         const temporary = stateFile + '.' + randomUUID() + '.tmp';
         try { fs.writeFileSync(temporary, JSON.stringify(state)); fs.renameSync(temporary, stateFile); }
         finally { fs.rmSync(temporary, {force: true}); }
