@@ -6,22 +6,11 @@ import {hash, plain} from './group-repair.mjs';
 const need = (ok, text) => { if (!ok) throw Error(text); };
 const read = file => JSON.parse(plain(file));
 const oid = value => typeof value === 'string' && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(value);
-const fresh = repair => repair?.group?.sizeRefusal || Boolean(repair?.group?.reviewed);
+const fresh = repair => {
+  need(!Object.hasOwn(repair?.group ?? {}, 'reviewed'), 'Archived review cannot authorize a transfer');
+  return repair?.group?.sizeRefusal;
+};
 export const sizeRepair = run => fresh(run.repairDelivery) || fresh(run.claim?.ticket?.integrationRepair);
-
-function refreshCandidate(repair, candidate) {
-  const {reviewed, base} = repair.group;
-  if (reviewed?.whole) {
-    const scope = candidate.selection;
-    need(candidate.base === base && candidate.tree === reviewed.merged && candidate.key !== reviewed.whole.previousKey &&
-      candidate.gate?.verify_only === false && typeof scope?.profile === 'string' && scope.profile.trim() &&
-      !scope.localUnits && !scope.appFocused &&
-      (!scope.backendPlan || scope.backendPlan.scope === 'full') && (!scope.scope || scope.scope === 'full'),
-    'A whole Task return requires a fresh full Tester candidate');
-  }
-  if (reviewed?.tester?.kind === 'target_refresh') need(candidate.base === base && candidate.key !== reviewed.tester.key,
-    'A target refresh needs a different Tester key on the pinned target');
-}
 
 export function sizeOffer(run, file) {
   const repair = run.repairDelivery, pointer = read(file);
@@ -32,16 +21,7 @@ export function sizeOffer(run, file) {
   const request = read(path.join(folder, 'request.json'));
   need(request.schema === 1 && request.nonce === nonce && request.repository === run.repository.id &&
     oid(request.commit) && request.commit !== repair.head && oid(request.tree) &&
-    (!repair.group.reviewed || request.tree === repair.group.reviewed.merged) &&
     request.gate?.verify_only === false, 'A size repair requires a fresh candidate for Tester');
-  if (repair.group.reviewed?.whole) need(request.branch === repair.branch && request.base === repair.group.base &&
-    request.commit !== request.base, 'The whole Task offer needs the reviewed branch and target');
-  if (repair.group.reviewed?.tester?.kind === 'target_refresh') {
-    const prepared = read(path.join(path.dirname(file), 'integration-repair-prepared.json'));
-    need(request.branch === repair.branch && request.base === repair.group.base && request.commit !== request.base &&
-      equal(prepared, {...repair, targetHead: request.base, conflicts: [], mergeHead: request.commit}),
-    'The offer does not contain the prepared target merge');
-  }
   return {folder, nonce, commit: request.commit, tree: request.tree};
 }
 
@@ -53,7 +33,6 @@ export function confirmSizeTransfer(run, file, offer, receipt) {
     /^[a-f0-9]{64}$/.test(key) && path.basename(receipt) === 'accept.json' &&
     path.basename(path.dirname(receipt)) === key, 'Tester did not accept the current offer');
   const metadata = plain(path.join(path.dirname(receipt), 'candidate.json')), candidate = JSON.parse(metadata);
-  refreshCandidate(run.repairDelivery, candidate);
   const saved = plain(receipt), transfer = JSON.parse(saved);
   const original = JSON.parse(JSON.stringify(run.claim));
   const [claim] = original.tasks ?? [original];
@@ -84,12 +63,10 @@ export function requireSizePublication(run, objects, sha, branch) {
     data.delivery?.head === repair.head && data.delivery.branch === branch &&
     data.delivery.group_return?.digest === repair.group.digest, 'The size repair delivery changed');
   const {job, candidate} = requireTesterPass(run, node, sha, branch);
-  refreshCandidate(repair, candidate);
   const current = data.tester, key = current.key;
   const accept = read(path.join(job, 'accept.json')), command = accept.arguments?.operations?.[0]?.command;
   const saved = accept.result?.results?.[0]?.object;
-  need((!repair.group.reviewed || candidate.tree === repair.group.reviewed.merged) &&
-    accept.status === 'confirmed' && accept.arguments.operations.length === 1 && command.op === 'save_object' &&
+  need(accept.status === 'confirmed' && accept.arguments.operations.length === 1 && command.op === 'save_object' &&
     command.kind + ':' + command.id === node.address && command.data.stage === 'to_test' &&
     command.data.assignee === null && command.data.tester?.state === 'queued' &&
     command.data.tester?.key === key && command.data.tester.manifest_sha256 === current.manifest_sha256 &&

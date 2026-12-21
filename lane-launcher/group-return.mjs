@@ -162,19 +162,18 @@ export function returnChanges(plan, digest) {
   const key = admission ? 'admission_return' : 'group_return';
   const reset = plan.last?.rejection;
   const changes = reset ? {tags: plan.changes.tags, [reset.field]: undefined} : admission?.previous || plan.last || plan.sizeRefresh ? {} : plan.changes;
-  if (plan.reviewed) return {...(plan.reviewed.whole ? {body: plan.changes.body} : {}),
-    delivery: {...plan.delivery, group_return: {digest, receipt: plan.proof.receiptHash, reviewed: true}}};
+  need(!Object.hasOwn(plan, 'reviewed'), 'Archived review cannot authorize a return');
   return {...changes, delivery: {...plan.delivery, [key]: {receipt: plan.proof.receiptHash, digest}}};
 }
 
 export async function applyReturn(info, expected) {
   const {config, worker, repo, plan, digest, folder, node, members, parent} = info;
   const {task, run, admission} = plan;
+  need(!Object.hasOwn(plan, 'reviewed'), 'Archived review cannot authorize a return');
   const engine = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
   const pinned = path.isAbsolute(config.engine || '') && fs.realpathSync(config.engine) === engine;
   if (!expected) return {dryRun: true, digest, pinned, plan};
   need(pinned && digest === expected, 'Run the reviewed dispatcher version and confirm the current plan digest');
-  if (plan.reviewed?.whole) await info.recheck();
   const directory = path.dirname(folder);
   fs.mkdirSync(directory, {recursive: true, mode: 0o700});
   need(fs.realpathSync(directory) === directory, 'Invalid group evidence directory');
@@ -193,8 +192,7 @@ export async function applyReturn(info, expected) {
   Object.assign(next.document.data, changes);
   next.current_revision++;
   repairEvidence(config, next);
-  const reason = plan.reviewed?.tester?.kind === 'target_refresh' ? 'Review the clean target merge with a fresh Tester run. Plan ' + digest :
-    plan.reviewed ? 'Review one manual correction with a fresh Tester run. Plan ' + digest :
+  const reason =
     plan.last?.rejection ? 'Replace a rejected manual correction and reset its repair count. Plan ' + digest :
     plan.sizeRefresh ? 'Refresh the size refusal on the current target. Require a fresh Tester run. Plan ' + digest :
     plan.sizeRefusal ? 'Return the delivery for repair and a fresh Tester run after size refusal ' + run + '. Plan ' + digest :
@@ -206,10 +204,9 @@ export async function applyReturn(info, expected) {
   commands.push(saveNode(node, changes, reason));
   const request = batchRequest(config, commands);
   request.request_id = (admission ? 'admission-return-' : 'group-return-') + digest;
-  if (admission || plan.last || plan.sizeRefresh || plan.reviewed) await info.recheck();
+  if (admission || plan.last || plan.sizeRefresh) await info.recheck();
   await verifyPins(config, repo, plan);
-  if (plan.sizeRefresh || plan.reviewed) repairEvidence(config, next);
-  if (plan.reviewed?.whole) info.checkSettings();
+  if (plan.sizeRefresh) repairEvidence(config, next);
   const reply = await mutateTasks({config, joppaWorker: worker}, request);
   const revision = reply.results.at(-1).object.revision;
   need(revision === next.current_revision && reply.results.slice(0, -1).every((item, index) =>

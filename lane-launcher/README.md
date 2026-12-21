@@ -369,48 +369,8 @@ Task title prefixes such as `[01]` and `[02]` break selection ties within one Re
 Blocking dependencies control eligibility, including dependencies within the same Requirement and repository.
 One lane uses one coder session, checkout, gate cycle, expert review, and landing for that Task.
 
-**Review a clean target merge after a Tester failure**
-
-Keep the AC stopped during review. Use this route only for one private delivery with both attempts spent.
-Commit `target-refresh.mjs` beside the configured deferred outcome module in the workflow repository.
-
-1. Prepare the [review pins](target-refresh.mjs) with `kind=target_refresh` and `status=review_only`.
-   Pin the landing commit that changed the prerequisite file from the old blob to the new blob.
-   Supply the private approval evidence in `authorization`. Omit manual kits and rejection evidence.
-2. Run `bun run repair:review LANDER.json RUN AC REVIEW.json --dry-run` with the original Tester delivery run.
-   The launcher checks the private source, the current target and the clean merge tree.
-   The merge must differ from each parent. A conflict or an empty change stops the return.
-3. Verify the plan digest independently. Applying that digest records the return and preserves the attempt count.
-   Release only the approved AC stop in a separate decision. Keep independent stops in place.
-4. Send the prepared merge through commit checks, gates and independent review. Require a new Tester key.
-   The prepared artifact records `mergeHead`. Its parents must be the source and target commits, in that order.
-   Refuse edits, manual imports and recovery patches. Restore the stop on failure.
-
-The workflow exports `verifyTargetRefresh({config, node, parent, pins, phase, verifyPrerequisite})`.
-In each phase the launcher verifies the private source bundle and builds the merge in a temporary bare repository.
-Call `verifyPrerequisite({commit, path, old_blob, new_blob})` for each required fix, including the pinned prerequisite.
-Require `true` from each call. The function throws if the commit, path or blobs differ.
-Use this function even if the primary checkout has the source commit. The merge tree can exist only in the temporary repository.
-It verifies the exact fixes, their checks, independent clearance, failure history, retest branches and stop ownership.
-It must reject missing evidence or any independent hold. It returns exactly `{approved: true, proofHash}`.
-Use the same lowercase SHA-256 for the approved evidence in the review, claim and imported phases.
-Check the current state in each phase. Exclude phase and subsequent claim revisions from the hash.
-
-**Review one Task body change after a rejected manual Tester repair**
-
-Keep the AC stopped. This procedure permits one adjacent revision after the stop transfer.
-Only `data.body` can change. The two spent attempts stay on the Task.
-
-1. Ask an independent reviewer to compare both Task bodies with the corrected kit and the current target.
-2. Get the reviewer's JSON decision through a trusted channel. Verify the reviewer's identity separately.
-   Save the file beside `REVIEW.json` as `<bundle>.body-review.json`. Include the bundle extension.
-   The decision needs a `reviewer`, a `rationale` for applicability, a `verdict` of `CLEAR` and the exact `subject`.
-   [bodyReviewSubject](body-review.mjs) defines the subject. It binds both contract digests, the AC, the launch and the kit.
-   The change hash covers the UTF-8 bytes of `JSON.stringify([oldBody, newBody])`.
-3. Add the file's SHA256 as `body_review_sha256` in a fresh review with the current revisions and original `rejection_sha256`.
-4. Run `repair:review` with `--dry-run`. Check `plan.proof.bodyReview` and the new manifest before approving the new plan digest.
-   The operator must verify the decision. The launcher checks its content and hash. It cannot authenticate the reviewer.
-5. Keep the original evidence. The corrected kit still needs normal review and a new Tester run.
+A failed repair returns the Task to its configured implementation stage and clears the assignee in one save.
+The repair limit still applies. Keep earlier review receipts for audit. They cannot authorize another attempt.
 
 Before upgrading a dispatcher that used grouped runs, pause admission and audit its unclaimed Tasks.
 Each Task must land independently. Replan coupled Tasks or exclude them through the existing Joppa review state.

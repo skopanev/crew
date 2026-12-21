@@ -10,9 +10,6 @@ import {taskRepositoryChoice} from './task-contract.mjs';
 import {failedRepairChanges, repairEvidence, repairAttempts} from './repair-delivery.mjs';
 import {hash, need, plain, groupFolder} from './group-repair.mjs';
 import {hostWriterGone} from './host-cleanup.mjs';
-import {confirmRefresh} from './target-refresh.mjs';
-import {confirmLoop} from './review-loop.mjs';
-import {checkReplacedImport} from './return-replacement.mjs';
 import {read} from './initial-evidence.mjs';
 import {exists} from './host-pressure.mjs';
 import {laneAssignee} from './claim-files.mjs';
@@ -43,25 +40,6 @@ export function requireReplacement(config, node, group, imported) {
     hash(plain(path.join(dir, 'gate.log'))) === prior.proof.logHash &&
     hash(read(input.bundle)) === correction.bundleHash, 'The replacement history or bundle changed');
   return requireImport(config, node, group, imported, input, revision, base, correction);
-}
-
-export function requireReviewedImport(config, node, group, imported, parent, workflow, readNode) {
-  if (group.reviewed.tester?.kind === 'target_refresh') return confirmRefresh(config, node, parent, group, imported, checkedRun, workflow, readNode);
-  const input = files(config, node.address), revision = node.current_revision + (nodeAssignee(node) ? 0 : 1);
-  if (group.previous) checkReplacedImport(config, node, group, parent);
-  if (group.reviewed.tester?.kind === 'review_loop') confirmLoop(config, node.address, group.reviewed.tester);
-  else if (group.reviewed.tester && !group.reviewed.history && group.reviewed.tester.kind !== 'refresh_conflict') {
-    const {name, manifestHash, bundleHash, reportHash} = group.reviewed.tester;
-    const archive = path.join(input.dir, 'rejected', input.key, name);
-    need(hash(read(path.join(archive, input.key + '.reserved-' + name + '.json'))) === manifestHash &&
-      hash(read(path.join(archive, input.key + '.bundle'))) === bundleHash &&
-      hash(read(path.join(input.dir, input.key + '.rejected-' + name + '.' + manifestHash + '.json'))) === reportHash,
-    'The rejected kit archive or report changed');
-  }
-  need(hash(read(input.bundle)) === group.reviewed.bundleHash, 'The reviewed bundle changed');
-  requireImport(config, node, group, imported, input, revision, group.reviewed.base, group.reviewed);
-  if (group.reviewed.whole) return import('./whole-task-decision.mjs').then(m =>
-    m.confirmWholeTask(config, node, parent, group, input, imported));
 }
 
 export function requireAdmissionImport(config, node, group, imported) {

@@ -11,7 +11,7 @@ import {save} from './runtime.mjs';
 import {nodeAssignee, nodeStage, saveNode} from './joppa-nodes.mjs';
 import {heldBy} from './joppa-claims.mjs';
 import {writerGone, checkoutPath} from './retained-checkout.mjs';
-import {repairSettings, repairCandidate, repairParentReady, failedRepairChanges} from './repair-delivery.mjs';
+import {repairSettings, repairCandidate, repairParentReady, checkRepairAttempt, failedRepairChanges} from './repair-delivery.mjs';
 import {failureRequest, failureOrigin, infrastructureSave, infrastructureStop, INFRA_HOLD_TAG} from './failure-exit.mjs';
 import {overtimeTerminalFields} from './overtime-policy.mjs';
 const need = (ok, message) => { if (!ok) throw new Error('DELIVERY_REPAIR: ' + message); };
@@ -48,6 +48,7 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
   const task = objects[0], source = run.repairDelivery;
   need(repairCandidate(run.config, task) && task.document.data.delivery.head === source.head &&
     task.document.data.delivery.branch === source.branch, 'the saved branch identity changed during repair');
+  need(!Object.hasOwn(source.group ?? {}, 'reviewed'), 'archived review cannot release a claim');
   const origin = run.repairFailureRequest ? {} : failureOrigin(result, artifacts);
   const gate = run.repairFailureRequest ? run.repairGate : repairGate(run, result, artifacts, origin);
   if (gate) {
@@ -66,12 +67,16 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
   const finding = gate ? gateSummary(gate) : run.repairFailureRequest ? '' : (file && fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : origin.message || result.error || 'Repair did not finish').slice(0, 2500);
   if (!run.repairFailureRequest) {
     need(heldBy(run, task), 'only this run can release its repair claim');
+    checkRepairAttempt(run.config, task);
     run.repairFailureInfrastructure = infrastructure;
     run.repairPlanReturn = Boolean(scope);
+    const stage = defect || terminal ? policy.defectTaskStage : task.document.data.stage;
+    need(infrastructure || defect || terminal || typeof stage === 'string' && stage.length &&
+      [run.config.joppa.filter.data.stage].flat().includes(stage), 'repair needs the configured implementation stage');
     const commands = [infrastructure
       ? infrastructureSave(task, origin.signal, finding, run.config.infrastructureHoldTag)
       : saveNode(task, {...overtimeTerminalFields(run, task), assignee: undefined, ...(terminal ? {} : failedRepairChanges(run.config, task, source)),
-        ...(defect || terminal ? {stage: policy.defectTaskStage} : {})}, 'Release this repair claim and preserve the original pending branch.')];
+        stage}, 'Release this repair claim and preserve the original pending branch.')];
     const update = commands[0].data;
     const stop = infrastructure
       ? infrastructureStop(task, origin.signal || 'LANE_STARTUP_FAILED', update.infra_failures, run.config.infrastructureHoldTag)
@@ -113,7 +118,8 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
   const savedChanges = run.repairFailureRequest.operations.find(({command}) =>
     command.op === 'save_object' && command.kind + ':' + command.id === task.address).command.data;
   need(confirmed?.address === task.address && confirmed.historical === false && confirmed.document?.present === true &&
-    !nodeAssignee(confirmed) && repairCandidate(run.config, confirmed) &&
+    !nodeAssignee(confirmed) && confirmed.document.data.stage === (savedChanges.stage ?? task.document.data.stage) &&
+    repairCandidate(run.config, confirmed) &&
     isDeepStrictEqual(confirmed.document.data[policy.attemptField], Object.hasOwn(savedChanges, policy.attemptField)
       ? savedChanges[policy.attemptField] : task.document.data[policy.attemptField]) &&
     confirmed.document.data.delivery.head === source.head && confirmed.document.data.delivery.branch === source.branch,

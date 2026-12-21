@@ -88,7 +88,7 @@ export async function guardTaskClaims(run, persist) {
       await checkClaimTag(run, persist, parent, claim.parent.address);
     }
     if (run.repairDelivery) await validateRepairTask(run.config, object, repairReader(reader, currentNode),
-      run.repairDelivery, undefined, run.workflow);
+      run.repairDelivery);
     await readyDependency(run, persist, object, dependencies);
     require(sameContract(object, claim, run.claim), 'Task contract changed before lane startup');
   }

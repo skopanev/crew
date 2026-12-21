@@ -85,7 +85,7 @@ export function repairEvidence(config, node, liveParent) {
   const tester = data(node).tester;
   if (tester != null) need(stoppedTester(tester) || terminalTester(tester),
     'the Tester job is active or has no confirmed terminal state');
-  if (delivery.group_return?.reviewed !== true) checkRepairAttempt(config, node);
+  checkRepairAttempt(config, node);
   need(repo && delivery.target === repo.targetBranch && delivery.head === data(node).commit &&
     /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(delivery.head), 'the saved branch head, commit and target must match');
   const source = fs.realpathSync(config.sourceRoot), matches = [];
@@ -146,21 +146,9 @@ export function attachDeliveryRepair(run, object) {
   run.claim.ticket = {...run.claim.ticket, integrationRepair: repair};
 }
 
-export async function validateRepairTask(config, object, read, expected, imported, workflow) {
+export async function validateRepairTask(config, object, read, expected, imported) {
   if (imported !== undefined) need(!imported?.run?.releaseConfirmed && !['declined', 'confirmed'].includes(imported?.run?.deferredOutcome?.state),
     'a released claim cannot authorize an import');
-  return validate(config, object, read, expected, imported, workflow);
-}
-
-// A declined offer can only prove the historical import. The caller must still check the live revision at admission.
-export async function validateDeclinedReplacement(config, node, read, {run, artifacts, checkout}) {
-  const {declinedProof} = await import('./declined-replacement.mjs');
-  const {claimed, proof} = await declinedProof(config, node, read, run, artifacts, checkout);
-  await validate(config, claimed, read, run.repairDelivery, {phase: 'imported', run, artifacts});
-  return proof;
-}
-
-async function validate(config, object, read, expected, imported, workflow) {
   const route = importRoute(expected?.group);
   if (imported !== undefined) need(imported?.phase === 'imported' && route,
     'an imported replacement requires the original repair');
@@ -175,7 +163,6 @@ async function validate(config, object, read, expected, imported, workflow) {
     if (expected) need(expected.group?.digest === repair.group?.digest, 'the group return changed during the claim');
     if (repair.group.sizeParent && expected) need(isDeepStrictEqual(expected.group, repair.group),
       'the frozen size return changed during the claim');
-    if (repair.group.reviewed) need(!expected || isDeepStrictEqual(expected, repair), 'The reviewed claim changed');
     if (repair.group.last) {
       const {confirmLast} = await import('./last-member.mjs');
       await confirmLast(config, object, repair.group, read);
@@ -195,22 +182,15 @@ async function validate(config, object, read, expected, imported, workflow) {
     await verifyPins(config, taskRepositoryChoice(config, data(object), {required: true}), repair.group);
   }
   // Dispatch preflight and the worker both check before the claim. Never interrupt a held repair.
-  if (!expected && !repair.group?.reviewed && repair.reason === 'MERGE_CONFLICT')
+  if (!expected && repair.reason === 'MERGE_CONFLICT')
     await deferConflictingRepair(config, taskRepositoryChoice(config, data(object), {required: true}), repair);
   const parent = held ? liveParent : await read('joppa_objects', {address: object.document.parent,
-    fields: repair.group?.reviewed ? PARENT_DETAIL_FIELDS : ['revision', 'present', 'computed', 'data.assignee', 'data.stage']});
-  if (repair.group?.reviewed) need(parent?.current_revision === repair.group.reviewParent[1] + (repair.group.reviewed.history ? 0 : 1) &&
-    parent.address === repair.group.reviewParent[0] && contractDigest(parent) === repair.group.parentDigest &&
-    isDeepStrictEqual(parent.document.data.tags ?? [], repair.group.reviewed.history?.parentTags ?? repair.group.reviewed.tester?.parentTags ?? []), 'Expected only the approved parent release');
+    fields: ['revision', 'present', 'computed', 'data.assignee', 'data.stage']});
   if (repair.group?.sizeParent) need(isDeepStrictEqual(repair.group.sizeParent, [parent?.address, parent?.current_revision]),
     'the parent revision of the refreshed size return changed');
   need(parent?.address === object.document.parent && parent.historical === false &&
     parent.document?.present === true && !nodeAssignee(parent) && repairParentReady(config, parent),
   'the acceptance parent is not in its configured implementation stage or is held');
-  if (repair.group?.reviewed) {
-    const {requireReviewedImport} = await import('./review-return.mjs');
-    await requireReviewedImport(config, object, repair.group, imported, parent, workflow, read);
-  }
 }
 
 export function clearRepairMarkers(config, node, repair) {
@@ -239,12 +219,7 @@ export function checkRepairAttempt(config, node) {
 }
 
 export function failedRepairChanges(config, node, repair) {
-  if (repair?.group?.reviewed) {
-    const field = config.repairDelivery.attemptField, attempt = data(node)[field];
-    need(attempt?.count === config.repairDelivery.maxAttempts && isDeepStrictEqual(attempt, repair.group.attempt) &&
-      data(node).delivery?.group_return?.digest === repair.group.digest, 'The approved repair budget changed');
-    return {[field]: attempt};
-  }
+  need(!Object.hasOwn(repair?.group ?? {}, 'reviewed'), 'review evidence cannot extend the repair budget');
   const policy = repairSettings(config), delivery = data(node).delivery, count = repairAttempts(config, node) + 1;
   return {[policy.attemptField]: {branch: delivery.branch, head: delivery.head, count}};
 }

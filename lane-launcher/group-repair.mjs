@@ -5,8 +5,6 @@ import {isDeepStrictEqual} from 'node:util';
 import {repositoryGit} from './publication-guard.mjs';
 import {contractDigest} from './joppa-common.mjs';
 import {nodeAssignee} from './joppa-nodes.mjs';
-import {refreshReleases} from './refresh-release.mjs';
-import {replacementRoute} from './return-replacement.mjs';
 
 export const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 export const need = (condition, message) => {
@@ -31,11 +29,6 @@ export async function verifyPins(config, repo, group) {
     name.length && !/[\s*?\[\]\\]/.test(name)), 'Ambiguous or shared delivery branch');
   const refs = names.map(name => 'refs/heads/' + name);
   const output = await repositoryGit(config, repo, ['ls-remote', '--refs', 'origin', ...refs]);
-  // A failed Tester branch exists only in its private bundle. Check its absence on origin.
-  if (group.reviewed?.tester) {
-    need(group.pins.length === 1 && names[1] === 'ticket-' + group.reviewed.tester.sourceRun, 'Wrong Tester branch');
-    refs.pop();
-  }
   const expected = [group.base, ...group.pins.map(pin => pin.head)];
   need(isDeepStrictEqual(output.split('\n').sort(), refs.map((ref, i) => expected[i] + '\t' + ref).sort()),
     'Target or participating branch changed');
@@ -71,7 +64,6 @@ export function recordGroupRelease(run, claim, node, reply) {
 function confirmedRevision(config, node, folder, plan, marker) {
   const first = plan.revision + 1, open = node.current_revision - (nodeAssignee(node) ? 1 : 0);
   if (!Number.isSafeInteger(node.current_revision) || !Number.isSafeInteger(first)) return false;
-  if (plan.reviewed) return refreshReleases(config, node, folder, plan, marker);
   if (open === first && !plan.last) return true;
   const data = node.document.data, contract = contractDigest(node);
   let count = data.infra_failures;
@@ -109,30 +101,16 @@ function checkSizeHistory(config, plan) {
 
 // A claim must identify one import path. A malformed marker must never fall back to ordinary work.
 export function importRoute(group) {
+  need(!Object.hasOwn(group ?? {}, 'reviewed'), 'Archived review cannot authorize an import');
   const admission = group?.admission, last = group?.last;
-  const routes = [[group, 'reviewed'], [last, 'rejection'], [admission, 'sizeRejection'], [admission, 'reviewRejection']]
+  const routes = [[last, 'rejection'], [admission, 'sizeRejection'], [admission, 'reviewRejection']]
     .filter(([owner, key]) => owner && Object.hasOwn(owner, key));
   if (!routes.length) return false;
   const [[owner, key]] = routes, value = owner[key];
   need(routes.length === 1 && (owner === admission ? !last && typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) :
-    !admission && (owner === last || !last) && value && typeof value === 'object' && !Array.isArray(value)),
+    !admission && owner === last && value && typeof value === 'object' && !Array.isArray(value)),
   'Invalid or ambiguous import evidence');
   return true;
-}
-export function testerSource(config, delivery, evidence) {
-  need(config.repairDelivery.evidenceFolders.some(root => path.join(root, delivery.run, 'artifacts') === evidence) &&
-    evidence.startsWith(fs.realpathSync(config.sourceRoot) + path.sep) &&
-    delivery.log === path.join(evidence, 'gate.log') && delivery.receipt === path.join(evidence, 'receipt.json'),
-  'The Tester evidence directory changed');
-  const file = name => plain(path.join(evidence, name));
-  const receipt = file('receipt.json'), gate = JSON.parse(receipt), failed = gate.checks.at(-1);
-  const input = file('input.json'), state = file('lander.json');
-  need(JSON.parse(input).source === 'tester' && JSON.parse(state).source === 'tester' &&
-    gate.base === delivery.head && failed.command === delivery.command && failed.exit_code === delivery.exit_code &&
-    failed.sha256 === hash(file('gate.log')),
-  'Different Tester failure');
-  return {evidence, sourceRun: delivery.run, sourceHash: hash(file('source.bundle')), sourceTree: gate.tree,
-    receiptHash: hash(receipt), inputHash: hash(input), stateHash: hash(state)};
 }
 export function groupEvidence(config, node, contract) {
   const {group_return, admission_return, ...delivery} = node.document.data.delivery;
@@ -145,43 +123,7 @@ export function groupEvidence(config, node, contract) {
   const plan = JSON.parse(bytes);
   importRoute(plan);
   const admission = plan.admission, policy = config.repairDelivery;
-  need((marker.reviewed === true) === Boolean(plan.reviewed), 'Inconsistent manual review marker');
-  const tester = plan.reviewed?.tester;
-  if (plan.reviewed) {
-    const data = node.document.data, refresh = tester?.kind === 'target_refresh';
-    const pins = JSON.parse(plain(path.join(folder, 'receipt.json')));
-    const history = plan.reviewed.history;
-    need(Boolean(history) === (pins.kind === 'historical_refusal') &&
-      (!history || history.approval?.subjectHash === history.subjectHash && history.approval.verdict === 'CLEAR' &&
-        !plan.previous && (!tester || tester.kind === pins.kind && tester.proofHash === history.subjectHash && tester.key === data.tester.key)), 'Different historical approval');
-    const conflict = replacementRoute(config, plan, pins, tester);
-    if (refresh) {
-      need(pins.task_revision === plan.revision && !plan.proof.bodyReview &&
-        pins.tester_key === data.tester.key && tester.key === pins.tester_key && tester.sourceHash === pins.source_sha256 &&
-        /^[a-f0-9]{64}$/.test(tester.proofHash) && /^ticket-tester-[\w-]+$/.test(plan.attempt.branch) &&
-        isDeepStrictEqual(plan.reviewed, {base: plan.base, merged: pins.expected_tree, tester}) &&
-        isDeepStrictEqual(tester, {kind: 'target_refresh', key: pins.tester_key, proofHash: tester.proofHash,
-          reason: tester.reason, parentTags: tester.parentTags, ...testerSource(config, delivery, tester.evidence)}),
-      'Different target refresh or Tester key');
-    }
-    if (Object.hasOwn(plan.reviewed, 'tester')) {
-      need(tester && data.tester?.state === 'failed' && delivery.state === 'repair' && delivery.source === 'tester' &&
-        delivery.run === 'tester-' + data.tester.lease?.token && delivery.branch === 'ticket-' + delivery.run &&
-        delivery.head === plan.attempt.head && policy.maxAttempts === 2 && (refresh || conflict || history ? tester.sourceRun : tester.run) === plan.run &&
-        (refresh || conflict || history || !Object.hasOwn(tester, 'kind') || tester.kind === 'review_loop' && tester.reviewHash === plan.proof.logHash &&
-          !tester.manifestHash && !tester.bundleHash && !tester.rejectedFixTree) &&
-        (refresh || isDeepStrictEqual(tester, {...tester, ...testerSource(config, delivery, tester.evidence)})),
-      'The failed Tester delivery or original evidence changed');
-    } else need(data.tester?.state === 'passed' && delivery.state === 'pending', 'Expected a passed Tester delivery');
-    need(!admission && !plan.last && !plan.sizeRefusal && !plan.sizeRefresh && config.laneRuntime === 'host' &&
-      config.deferredOutcome?.module && config.deferredOutcome.artifact === 'tester-offer.json' &&
-      isDeepStrictEqual(marker, {digest: hash(bytes), receipt: plan.proof.receiptHash, reviewed: true}) &&
-      isDeepStrictEqual(plan.pins, [{address: node.address, head: delivery.head, branch: delivery.branch}]) &&
-      plan.target === delivery.target && plan.guards[1][0] === node.document.parent && plan.stage === data.stage &&
-      isDeepStrictEqual(data.tags, [policy.redTag]) &&
-      (refresh || conflict || plan.attempt?.branch === delivery.branch) && plan.attempt.count === policy.maxAttempts &&
-      isDeepStrictEqual(data[policy.attemptField], plan.attempt), 'The reviewed conflict, budget or Tester handoff changed');
-  }
+  need(!Object.hasOwn(marker, 'reviewed'), 'Archived review cannot authorize a repair');
   if (plan.sizeRefresh) {
     checkSizeHistory(config, plan);
     const policy = config.repairDelivery;
@@ -203,13 +145,11 @@ export function groupEvidence(config, node, contract) {
     hash(plain(path.join(folder, admission ? 'decision.json' : 'gate.log'))) === plan.proof.logHash,
   'The group return expired or no longer matches this Task');
   return {branch: delivery.branch, head: delivery.head, target: delivery.target,
-    reason: tester ? tester.reason : plan.reviewed ? plan.reviewed.history?.reason ?? 'MERGE_CONFLICT' : admission ? admission.code : 'GROUP_PREPUSH_FAILED',
-    run: tester ? delivery.run : plan.run,
-    evidence: tester ? tester.evidence : config.laneRuntime === 'host' ? folder :
+    reason: admission ? admission.code : 'GROUP_PREPUSH_FAILED',
+    run: plan.run,
+    evidence: config.laneRuntime === 'host' ? folder :
       path.join('/workspace', path.basename(config.sourceRoot), path.relative(config.sourceRoot, folder)),
     group: {base: plan.base, target: plan.target, pins: plan.pins, digest: marker.digest,
-      ...(plan.reviewed ? {reviewed: plan.reviewed, attempt: plan.attempt, reviewParent: plan.guards[1],
-        parentDigest: plan.parentDigest, ...(plan.previous && {previous: plan.previous})} : {}),
       ...(plan.sizeRefusal ? {sizeRefusal: true} : {}),
       ...(plan.sizeRefresh ? {sizeParent: plan.guards[1]} : {}),
       ...(plan.last ? {last: plan.last} : {}),

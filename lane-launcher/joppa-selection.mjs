@@ -31,9 +31,6 @@ export function runHoldsTasks(run, currentTasks) {
 
 // A branch shared by unrelated Tasks must not hide an eligible neighbour.
 function refusedDelivery(address, delivery) {
-  const marker = delivery?.group_return;
-  if (marker?.reviewed === true && typeof marker.digest === 'string' && /^[a-f0-9]{64}$/.test(marker.digest))
-    return {'delivery.group_return.digest': [marker.digest]};
   const branch = delivery?.branch;
   if (text(branch) && branch.startsWith('ticket-' + executionId(address) + '-'))
     return {'delivery.branch': [branch]};
@@ -80,7 +77,7 @@ export async function nextTask(config, {freeSlots = config.limit ?? 1, accept = 
         if (key.startsWith('data.') && (value !== null || Object.hasOwn(data, key.slice(5)))) data[key.slice(5)] = value;
       }
       if (config.repairDelivery && repairCandidate(config, {data})) {
-        try { if (data.delivery?.group_return?.reviewed !== true) checkRepairAttempt(config, {data}); }
+        try { checkRepairAttempt(config, {data}); }
         catch (error) {
           selectionIssues.push({task: row.address, revision: row.revision, code: error.code, message: error.message});
           continue;

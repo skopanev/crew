@@ -50,55 +50,6 @@ Each record covers one exact claim and release. A retry requires the complete se
 An infrastructure hold stops retries. Missing evidence or an unrelated edit also stops the claim.
 Keep the original plan. Check any external correction against the new claim revision before retrying.
 
-## Review a clean refresh after a new stop on the same target
-
-Use this route only for an original `target_refresh`. Keep the old plan, receipt, log and repair count.
-The parent history must show one release and one new stop. Only the stop tag can change.
-The Task can have zero, one or two confirmed infrastructure releases after the original return.
-Each release must prove that setup failed before any manual import or review.
-
-1. Keep the parent stopped. Check the original source, target, prerequisite, Tester key and merged tree.
-2. Set `previous_return` to the current `delivery.group_return.digest`. Pin the current Task and parent revisions.
-3. Obtain fresh independent approval for this return. The workflow verifier must check the new authorization.
-4. Preview the new pins with `bun run repair:review LANDER.json RUN AC REVIEW.json --dry-run`.
-5. Check the new digest and the evidence before the separate approval to apply it.
-
-The preview cannot authorize a claim. A stopped parent still blocks admission.
-The dispatcher checks the prior evidence again at claim and import. The normal review and full Tester run still apply.
-
-## Replace a stale reviewed return before its first claim on a changed target
-
-A target change before the first claim makes a reviewed return fail its pin check. A new review can replace it.
-Add `previous_return` with the full digest of the current `delivery.group_return` to the new pins.
-Use the live Task revision as `task_revision`. Run `bun run repair:review` with the new review, first with `--dry-run`.
-
-Crew checks the old plan, receipt and log by their digests. The Task must be exactly one revision after the old plan.
-It must have no assignee, no reserved manual kit and no change other than the old marker. This proves no claim or import.
-The parent may show one stop release, or one release and one new stop with only the tag changed.
-Pin `ac_revision` to the old guard after one release, or to the live revision after a new stop.
-The target branch, workspace and server stay the same. The new target head must differ from the old base.
-Crew repeats the original checks on the old Task and parent revisions. It checks the new pins on fresh refs and trees.
-The parent relations must stay the same across the release and the new stop.
-The route and the source evidence stay the same: a manual correction or a review loop needs a new correction on the new target.
-A rejected manual kit is replayed from its archive folder and native run artifacts. Crew does not move the files back.
-A manual route with a body review needs a fresh body review of the new correction.
-
-A target refresh with a real conflict on the new target uses `kind: refresh_conflict`.
-The pins add `fix`, `fix_tree`, `base`, `bundle` and `bundle_sha256`. `base` and `target_head` are the new target.
-Crew replays the old clean merge with the old pins. The resolution must have the source and the new target as parents.
-Keep every edit inside the Task and repository paths. Preserve the prerequisite blobs.
-Normally the resolution changes only the conflict paths. A clean text merge can also need a correction.
-For this case, both sides must have changed each additional path since the merge base.
-List exactly these additional edits in sorted `extra_paths` without duplicates.
-Set `extra_sha256` to the SHA-256 of the trimmed output of
-`git --literal-pathspecs diff --binary --no-renames --full-index MERGE_TREE FIX -- PATHS`.
-Use the merge tree of the source and new target. Include the paths and digest in the clearance.
-Omit both fields when there are no additional edits.
-The workflow verifier approves the review phase with a new clearance. The parent must stay stopped at the new guard.
-The claim uses the normal manual manifest and import. A separate release must follow the new guard.
-
-Keep the old folder, both repair attempts and the old receipt. Claim and import check the old evidence again.
-
 ## Refresh the last of seven deliveries
 
 Keep the persistent exclusion and the original empty checkout. Confirm that the dispatcher loaded the exclusion.
@@ -172,33 +123,3 @@ Apply repeats the check and verifies both heads before the revision-guarded batc
 The batch updates only the delivery marker. A new private receipt links to the previous evidence.
 If a branch moves after the last remote read, the claim checks both heads again.
 The repair still requires a new candidate and a confirmed Tester transfer.
-
-## Review a historical refusal without a transfer
-
-Use one Task per review. Preserve all holds, previous failures, attempts and source artifacts.
-Never recreate a tag or claim a past transfer. Do not select this route for an ordinary stopped parent.
-
-1. Run `bun run repair:review LANDER.json RUN AC REVIEW.json --dry-run`.
-   Use the full archived run name. Set `kind` to `historical_refusal` and `status` to `review_only`.
-   Pin `task`, `task_revision`, `ac_revision`, `removal_revision`, `repository`, `branch`, `source_head`, `target` and `target_head`.
-   For a changed delivery head, pin the exact second pass as `pass_revision`.
-   Give the MANUAL_REVIEW report to the reviewer. Its digest cannot return the Task.
-2. Keep the delivery excluded during preparation. Verify product holds and every outstanding failure with the owner.
-   Supply a fresh correction with exactly two parents in order, the delivery head and the current target.
-   Add `bundle` (task-ID.bundle), `bundle_sha256`, `base` (current target), `fix`, `fix_tree` and `expected_tree` (same tree).
-   Preview again. The REVIEW_REQUIRED report binds the current revisions, evidence and correction to `subjectHash`.
-3. Obtain independent clearance for this exact subject. The reviewer records a JSON comment on the existing review node.
-   Include exactly seven keys. Use `subjectHash`, `reviewer` (the comment alias), `rationale`, `verdict` (CLEAR), `unresolved` (empty array),
-   `product_hold` (false) and `evidence_sha256` for the nonempty verification record beside the bundle as `task-ID.bundle.evidence`.
-   Set `review_node`, `review_id` (comment ID) and `clearance_sha256` (exact comment text) in REVIEW.json.
-4. Authenticate the reviewer and verify the evidence. Confirm client support for the historical import.
-   Repeat the preview on the pinned engine. Stage the returned manifest and bundle in the manual correction directory.
-   Obtain separate authorization for this Task. Only then substitute `--apply DIGEST` for `--dry-run`.
-5. Check the saved receipt and exact Task revision before normal admission. The operator controls the exclusion.
-   The parent stays at its current revision. Only the reviewed delivery marker changes.
-   The next claim must import the pinned correction and pass normal review and fresh testing.
-
-## Return a whole Task after the target adds a conflict
-
-Follow the [whole Task procedure](WHOLE_TASK_RETURN.md) for a complete preview and independent review.
-Require a separate operator decision before the return. Keep both attempts and require a fresh full Tester run.
