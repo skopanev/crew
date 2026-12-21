@@ -199,3 +199,16 @@ Dolber must create a new repair candidate. Require fresh review and Tester resul
 
 If publication stops, inspect the hidden `.stale-<key>` directory and the Joppa receipt.
 The index becomes visible only after a confirmed batch. Do not retry an uncertain request.
+
+## Pending host offer with missing scratch
+
+A coordinator can call `inspectMissingScratch({stateFile, stateDir, artifact})` from
+`lane-launcher/missing-scratch.mjs` under the offer lock before another preparation attempt.
+Use the dispatcher state directory and the original launch and offer files.
+Check for durable admission first. Keep its replay path available.
+
+The function reads local evidence only. A null result keeps the ordinary path.
+An error requires inspection. A held result identifies a stopped offer whose original private directory was lost.
+Verify the live Task revision and holder. Exclude competing admissions and returns before recording a separate hold.
+Skip preparation and transfer for that offer. Check the evidence again if it changes.
+The hold gives no permission to release the claim, reset counters, remove the checkout or publish a result.
