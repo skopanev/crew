@@ -13,17 +13,7 @@ export function restoreOvertime(env = process.env) {
   const ticket = JSON.parse(fs.readFileSync(path.join(artifacts, 'ticket.json'), 'utf8'));
   const recovery = ticket.overtimeRecovery;
   if (recovery?.pressure && fs.existsSync(path.join(artifacts, 'overtime-restored.json'))) return 'error';
-  const group = ticket.integrationRepair?.group;
-  need(!Object.hasOwn(group ?? {}, 'reviewed'), 'Archived review cannot restore work');
-  if (group?.last?.rejection) {
-    const record = JSON.parse(fs.readFileSync(path.join(artifacts, 'manual-fix.json')));
-    const fix = group.last.correction;
-    need(!recovery && record.task === ticket.address && record.run === path.basename(env.MEDULLA_RUN_DIR) &&
-      record.target === group.base && record.fix === fix.fix && record.fix_tree === fix.tree &&
-      record.expected_tree === fix.merged && createHash('sha256').update(
-        fs.readFileSync(path.join(artifacts, 'manual-fix.bundle'))).digest('hex') === fix.bundleHash,
-    'Missing or changed manual replacement');
-  }
+  need(!Object.hasOwn(ticket.integrationRepair ?? {}, 'group'), 'Archived returns cannot restore work');
   if (!recovery) return false;
   const report = {task: ticket.address, sha256: recovery.sha256, base: recovery.base};
   let restored = false;

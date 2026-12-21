@@ -19,7 +19,7 @@ The digest binds the proposed save to the original evidence, dispatcher process 
 Only after independent review and operator approval, replace `--dry-run` with `--apply DIGEST`.
 The command takes the worker lock and saves the original launch, Task and request in a private `initial-timeout.json`.
 It releases one claim and increments the infrastructure count once. It preserves the Task stage and any repair attempt.
-A group repair also requires a matching infrastructure release receipt. Its prior target can be stale.
+The command refuses delivery repairs.
 The receipt confirms the release only. It grants no permission to reuse a plan or dispatch a Task.
 
 If the response is lost, inspect the saved request and current Task. Retry only the same digest with unchanged evidence.

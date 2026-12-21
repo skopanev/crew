@@ -9,7 +9,7 @@ export function prepareDeliveryRepair(env = process.env) {
   const input = ticket.ticket ?? ticket;
   const repair = input.integrationRepair;
   const need = (ok, message) => { if (!ok) throw new Error(message); };
-  need(repair && typeof repair === 'object' && !Object.hasOwn(repair.group ?? {}, 'reviewed'), 'Expected an ordinary integration repair');
+  need(repair && typeof repair === 'object' && !Object.hasOwn(repair, 'group'), 'Expected an ordinary integration repair');
   need(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(repair.head ?? ''), 'Invalid repair head');
   need(repair.target === env.TARGET_BRANCH && repair.branch !== repair.target, 'Repair target differs from the configured target');
   need(/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(env.ticket_id ?? ''), 'Invalid repair Task ID');
@@ -45,7 +45,6 @@ export function prepareDeliveryRepair(env = process.env) {
   const head = git('rev-parse', '--verify', `refs/remotes/origin/${repair.branch}^{commit}`);
   need(head === repair.head, 'The repair branch changed after the host claim');
   const target = git('rev-parse', '--verify', `refs/remotes/origin/${repair.target}^{commit}`);
-  if (repair.group) need(target === repair.group.base, 'The compatibility target changed after the group return');
   git('merge-base', head, target);
   git('checkout', '-B', 'ticket-' + env.ticket_id, head);
   need(!git('status', '--porcelain'), 'The repair checkout is not clean');

@@ -2,7 +2,6 @@ import {confirmStops, publishStops, laneStops, repairStop} from './ac-stop.mjs';
 // Preserve the pending branch. Return the parent for a defect or an exhausted deadline.
 import fs from 'node:fs';
 import {CONTRACT_FIELDS} from './joppa-detail.mjs';
-import {recordGroupRelease} from './group-repair.mjs';
 import {repairGate, gateSummary} from './repair-gate.mjs';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
@@ -11,7 +10,7 @@ import {save} from './runtime.mjs';
 import {nodeAssignee, nodeStage, saveNode} from './joppa-nodes.mjs';
 import {heldBy} from './joppa-claims.mjs';
 import {writerGone, checkoutPath} from './retained-checkout.mjs';
-import {repairSettings, repairCandidate, repairParentReady, checkRepairAttempt, failedRepairChanges} from './repair-delivery.mjs';
+import {requireCurrentRepair, repairSettings, repairCandidate, repairParentReady, checkRepairAttempt, failedRepairChanges} from './repair-delivery.mjs';
 import {failureRequest, failureOrigin, infrastructureSave, infrastructureStop, INFRA_HOLD_TAG} from './failure-exit.mjs';
 import {overtimeTerminalFields} from './overtime-policy.mjs';
 const need = (ok, message) => { if (!ok) throw new Error('DELIVERY_REPAIR: ' + message); };
@@ -48,7 +47,7 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
   const task = objects[0], source = run.repairDelivery;
   need(repairCandidate(run.config, task) && task.document.data.delivery.head === source.head &&
     task.document.data.delivery.branch === source.branch, 'the saved branch identity changed during repair');
-  need(!Object.hasOwn(source.group ?? {}, 'reviewed'), 'archived review cannot release a claim');
+  requireCurrentRepair(run);
   const origin = run.repairFailureRequest ? {} : failureOrigin(result, artifacts);
   const gate = run.repairFailureRequest ? run.repairGate : repairGate(run, result, artifacts, origin);
   if (gate) {
@@ -111,9 +110,9 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
     }});
     save(stateFile, run);
   }
-  const reply = await publishStops(run, 'repairFailureRequest', () => save(stateFile, run));
+  await publishStops(run, 'repairFailureRequest', () => save(stateFile, run));
   const stopped = await confirmStops(run, run.repairFailureRequest);
-  const fields = infrastructure && source.group ? [...CONTRACT_FIELDS, 'computed'] : ['revision', 'present', 'data', 'computed'];
+  const fields = ['revision', 'present', 'data', 'computed'];
   const confirmed = await read('joppa_objects', {address: task.address, fields});
   const savedChanges = run.repairFailureRequest.operations.find(({command}) =>
     command.op === 'save_object' && command.kind + ':' + command.id === task.address).command.data;
@@ -136,7 +135,6 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
       confirmed.document.data.stage === policy.defectTaskStage,
       'the acceptance and Task return were not confirmed');
   }
-  if (infrastructure && source.group && !savedChanges.tags) recordGroupRelease(run, claims[0], confirmed, reply);
   run.releaseConfirmed = true;
   result.released = true; result.repairPending = true; result.held = false; result.blocked = false;
   if (infrastructure) {

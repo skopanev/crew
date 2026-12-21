@@ -1,5 +1,5 @@
+import {requireCurrentRepair} from './repair-delivery.mjs';
 import {currentContext} from './acceptance-identity.mjs';
-import {sizeRepair} from './size-handoff.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
@@ -26,7 +26,7 @@ const require = (condition, message) => { if (!condition) throw new Error(messag
 
 export async function finishTask(run, stateFile, result, artifacts) {
   if (run.releaseConfirmed === true) return;
-  require(result.code !== 0 || !sizeRepair(run), 'Size repairs can succeed only through the Tester handoff');
+  requireCurrentRepair(run);
   require(!run.releaseRequest, 'PACKAGE_RELEASE_UNCONFIRMED: Tasks remain held for inspection');
   require(!run.recoveryNoteRequest, 'RECOVERY_NOTE_UNCONFIRMED: Task remains held for inspection');
   require(!hasRecoveryCheckpoint(run.recovery), 'RECOVERY_HANDOFF_UNCONFIRMED: Task remains held for inspection');

@@ -1,7 +1,6 @@
 import {testerRepairReturn} from './tester-repair-return.mjs';
 // A configured red pending branch keeps its Task and its reviewed scope during integration repair.
 import {PARENT_DETAIL_FIELDS} from './parent-state.mjs';
-import {groupEvidence, verifyPins, importRoute} from './group-repair.mjs';
 import {deferConflictingRepair} from './repair-conflict.mjs';
 import {readLanderInput} from '../planning-joppa/lander-input.mjs';
 import fs from 'node:fs';
@@ -90,7 +89,6 @@ export function repairEvidence(config, node, liveParent) {
     /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(delivery.head), 'the saved branch head, commit and target must match');
   const source = fs.realpathSync(config.sourceRoot), matches = [];
   const expected = repairContract(node, policy);
-  if (Object.hasOwn(delivery, 'group_return') || Object.hasOwn(delivery, 'admission_return')) return groupEvidence(config, node, expected);
   let contractChanged = false;
   // Medulla removes old run folders. The Lander keeps the evidence of a red pending Task in the evidence folders.
   const history = path.join(policy.historyFolder || policy.runsFolder + '-history', 'evidence');
@@ -147,47 +145,18 @@ export function attachDeliveryRepair(run, object) {
 }
 
 export async function validateRepairTask(config, object, read, expected, imported) {
-  if (imported !== undefined) need(!imported?.run?.releaseConfirmed && !['declined', 'confirmed'].includes(imported?.run?.deferredOutcome?.state),
-    'a released claim cannot authorize an import');
-  const route = importRoute(expected?.group);
-  if (imported !== undefined) need(imported?.phase === 'imported' && route,
-    'an imported replacement requires the original repair');
+  need(imported === undefined && !Object.hasOwn(expected ?? {}, 'group'), 'Archived returns cannot authorize a repair');
   if (expected) need(repairCandidate(config, object) && object.document.data.delivery.branch === expected.branch &&
     object.document.data.delivery.head === expected.head, 'the frozen repair marker or branch changed');
   if (!repairCandidate(config, object)) return;
-  const held = stoppedTester(data(object).tester) && data(object).tester.cause === 'GATE_INFRA exit 1' && !data(object).delivery.group_return;
+  const held = stoppedTester(data(object).tester) && data(object).tester.cause === 'GATE_INFRA exit 1';
   const liveParent = held && await read('joppa_objects', {address: object.document.parent, fields: PARENT_DETAIL_FIELDS});
   const repair = repairEvidence(config, object, liveParent);
-  if (imported) need(isDeepStrictEqual(expected, repair), 'the imported repair differs from the original claim');
-  if (expected?.group || repair.group) {
-    if (expected) need(expected.group?.digest === repair.group?.digest, 'the group return changed during the claim');
-    if (repair.group.sizeParent && expected) need(isDeepStrictEqual(expected.group, repair.group),
-      'the frozen size return changed during the claim');
-    if (repair.group.last) {
-      const {confirmLast} = await import('./last-member.mjs');
-      await confirmLast(config, object, repair.group, read);
-      if (repair.group.last.rejection) {
-        const {requireReplacement} = await import('./review-return.mjs');
-        requireReplacement(config, object, repair.group, imported);
-      }
-    }
-    if (repair.group.admission) {
-      const {confirmAdmission} = await import('./admission-repair.mjs');
-      await confirmAdmission(config, object, repair.group, read);
-      if (repair.group.admission.sizeRejection || repair.group.admission.reviewRejection) {
-        const {requireAdmissionImport} = await import('./review-return.mjs');
-        requireAdmissionImport(config, object, repair.group, imported);
-      }
-    }
-    await verifyPins(config, taskRepositoryChoice(config, data(object), {required: true}), repair.group);
-  }
   // Dispatch preflight and the worker both check before the claim. Never interrupt a held repair.
   if (!expected && repair.reason === 'MERGE_CONFLICT')
     await deferConflictingRepair(config, taskRepositoryChoice(config, data(object), {required: true}), repair);
   const parent = held ? liveParent : await read('joppa_objects', {address: object.document.parent,
     fields: ['revision', 'present', 'computed', 'data.assignee', 'data.stage']});
-  if (repair.group?.sizeParent) need(isDeepStrictEqual(repair.group.sizeParent, [parent?.address, parent?.current_revision]),
-    'the parent revision of the refreshed size return changed');
   need(parent?.address === object.document.parent && parent.historical === false &&
     parent.document?.present === true && !nodeAssignee(parent) && repairParentReady(config, parent),
   'the acceptance parent is not in its configured implementation stage or is held');
@@ -211,7 +180,15 @@ export function repairAttempts(config, node) {
   return previous.count;
 }
 
+export function requireCurrentRepair(run) {
+  need(!Object.hasOwn(run.repairDelivery ?? {}, 'group') &&
+    !Object.hasOwn(run.claim?.ticket?.integrationRepair ?? {}, 'group'), 'Archived returns cannot authorize a repair');
+}
+
 export function checkRepairAttempt(config, node) {
+  const delivery = data(node).delivery;
+  need(!Object.hasOwn(delivery ?? {}, 'group_return') && !Object.hasOwn(delivery ?? {}, 'admission_return'),
+    'Archived returns cannot authorize a repair');
   const policy = config.repairDelivery, saved = data(node)[policy.attemptField];
   need(repairAttempts(config, node) < policy.maxAttempts, 'the repair attempt limit is reached for this Task');
   need(saved?.branch === undefined || saved.branch === data(node).delivery?.branch,
@@ -219,7 +196,7 @@ export function checkRepairAttempt(config, node) {
 }
 
 export function failedRepairChanges(config, node, repair) {
-  need(!Object.hasOwn(repair?.group ?? {}, 'reviewed'), 'review evidence cannot extend the repair budget');
+  need(!Object.hasOwn(repair ?? {}, 'group'), 'Archived returns cannot extend the repair budget');
   const policy = repairSettings(config), delivery = data(node).delivery, count = repairAttempts(config, node) + 1;
   return {[policy.attemptField]: {branch: delivery.branch, head: delivery.head, count}};
 }

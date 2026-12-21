@@ -36,12 +36,7 @@ Each panel reads its project, filters, repositories and limits from its configur
 | `bun run ready:branch import\|check\|guard` | Import a configured source branch or check it inside the current lane environment. |
 | `bun run outcome:initial LAUNCH.json CONFIG.json FIELD --dry-run` | [Inspect a held timeout before the initial checkout](lane-launcher/INITIAL_TIMEOUT.md). |
 | `bun run outcome:recover /path/to/launch.json [--dry-run\|--apply]` | Inspect or retry the native outcome of one stopped, held lane. |
-| `bun run repair:admission LANDER.json TASK REVISION HEAD BASE REASON FIX BUNDLE --dry-run` | [Check one admission refusal](lane-launcher/ADMISSION_RETURN.md) against a prepared correction. |
-| `bun run repair:release LANDER.json RUN TASK REVISION WORKSPACE_UUID RECEIPT.json RECEIPT_SHA256 --dry-run` | [Check a missing infrastructure release](lane-launcher/ADMISSION_RETURN.md#recover-a-missing-infrastructure-release) after a parent stop. |
-| `bun run repair:admission:check LANDER.json TASK REVISION DIGEST [ORIGINAL.json] --dry-run` | [Recheck a recorded admission decision](lane-launcher/ADMISSION_RETURN.md#verify-a-return-after-a-runtime-change) without writing a return. |
 | `bun run lander:recover-prepush LANDER.json RUN --dry-run` | [Inspect a stopped batch](lander/README.md#release-a-stopped-prepush-batch) after a parent hold and a verified prepush failure. |
-| `bun run repair:size LANDER TASK REVISION PRIOR_DIGEST --dry-run` | [Check a returned delivery on an advanced target](lane-launcher/GROUP_RETURN.md#refresh-a-size-return). |
-| `bun run repair:group LANDER.json RUN TASK [--dry-run\|--apply DIGEST]` | [Return one branch for compatibility review](lane-launcher/GROUP_RETURN.md) after a verified group refusal. |
 | `bun run pressure:continue LAUNCH CONFIG PINS --dry-run` | [Check one held host claim](lane-launcher/HOST_HOLD.md#continue-a-confirmed-host-hold) before continuation. |
 | `bun run pressure:import LAUNCH CONFIG PINS --dry-run` | [Check one saved host patch](lane-launcher/HOST_HOLD.md#stage-a-reviewed-patch) before a new claim. |
 | `bun run infra:recover LAUNCH.json CONFIG.json FIX_COMMIT [--dry-run]` | Inspect one confirmed preparation infrastructure hold. Preserve its counters and source. |

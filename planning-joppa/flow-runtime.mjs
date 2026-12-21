@@ -135,26 +135,11 @@ export async function execute(command, env, cwd, config, snapshot) {
         const resultFile = path.join(folder, 'artifacts/result.json');
         write(resultFile, {...(fs.existsSync(resultFile) ? read(resultFile) : {}), ...diagnosis});
       }
-      let summary, reported = false;
-      const report = async issue => {
-        if (issue) console.error(issue.code + ' ' + issue.message);
-        try { await notifyRepeat(config, summary, issue, !finished || !shutdownConfirmed || stopped || diagnosis || child?.signalCode); }
-        catch (error) { console.error('Lander repeat notification failed: ' + error.message); }
-        reported = true;
-      };
+      let summary;
       try { summary = recordHistory(config, folder, {finished: true}); }
       catch (error) { console.error('Workflow history could not be saved: ' + error.message); }
-      // Only the final release observation proves that this run no longer owns any Task.
-      if (snapshot && shutdownConfirmed && !stopped && !diagnosis && config.repair_budget &&
-          summary?.publication_confirmed && summary.reason_code === 'PREPUSH_FAILED') {
-        try {
-          const {returnReleasedSize} = await import('../lander/size-return.mjs');
-          await returnReleasedSize(snapshot, config, folder, report);
-        } catch (error) {
-          console.error(error.sizeReturnIssue ? 'Size return stopped.' : 'Size return apply did not start.', error.message);
-        }
-      }
-      if (!reported) await report();
+      try { await notifyRepeat(config, summary, undefined, !finished || !shutdownConfirmed || stopped || diagnosis || child?.signalCode); }
+      catch (error) { console.error('Lander repeat notification failed: ' + error.message); }
       scheduleRetention(config);
     }
   }

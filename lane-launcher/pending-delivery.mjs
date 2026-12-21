@@ -1,10 +1,9 @@
 // A checked branch waits for target integration. It does not complete its Tasks.
-import {requireSizePublication} from './size-handoff.mjs';
 import {isDeepStrictEqual} from 'node:util';
 import {api, batchRequest} from './joppa-common.mjs';
 import {writeOutcome} from './outcome-write.mjs';
 import {saveNode} from './joppa-nodes.mjs';
-import {clearRepairMarkers} from './repair-delivery.mjs';
+import {requireCurrentRepair, clearRepairMarkers} from './repair-delivery.mjs';
 import {branchSuccessStatus} from './branch-outcome.mjs';
 import {overtimeTerminalFields} from './overtime-policy.mjs';
 const require = (ok, message) => { if (!ok) throw new Error(message); };
@@ -31,7 +30,7 @@ function removeRed(policy, data) {
 export async function recordPendingDelivery({run, objects, sha, branch, runId, persist, result, refresh, resets = [], retest}) {
   require(retest === undefined, 'Unsupported retest request. Use the normal Tester queue.');
   validatePendingDelivery(run.config);
-  requireSizePublication(run, objects, sha, branch);
+  requireCurrentRepair(run);
   require(!run.completionRequest, 'An earlier branch completion request needs recovery before pending delivery');
   const saved = run.pendingDeliveryRequest?.operations[0]?.command.data.delivery;
   const delivery = {state: 'pending', branch, head: sha, target: run.repository.targetBranch, run: runId,
@@ -39,6 +38,9 @@ export async function recordPendingDelivery({run, objects, sha, branch, runId, p
   const changes = {...run.config.pendingDeliveryData, assignee: undefined, commit: sha,
     repository: run.repository.id, delivery};
   const markers = node => {
+    const previous = node.document?.data?.delivery ?? node.data?.delivery ?? {};
+    require(!Object.hasOwn(previous, 'group_return') && !Object.hasOwn(previous, 'admission_return'),
+      'Archived returns cannot authorize publication');
     if (run.repairDelivery) {
       const patch = clearRepairMarkers(run.config, node, run.repairDelivery), policy = run.config.repairDelivery;
       require(!policy || patch[policy.attemptField].count <= policy.maxAttempts, 'Repair budget exceeded');
@@ -57,10 +59,7 @@ export async function recordPendingDelivery({run, objects, sha, branch, runId, p
       'Saved branch handoff differs from the checked publication; inspect its receipt');
   } else run.pendingDeliveryRequest = batchRequest(run, commands);
   persist();
-  await writeOutcome(run, 'pendingDeliveryRequest', persist, refresh, nodes => {
-    requireSizePublication(run, nodes, sha, branch);
-    return commandsFor(nodes).map(command => ({command}));
-  });
+  await writeOutcome(run, 'pendingDeliveryRequest', persist, refresh, nodes => commandsFor(nodes).map(command => ({command})));
   const tasks = [];
   for (const node of objects) {
     const current = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: node.address,

@@ -9,8 +9,7 @@ import {closeJoppaClients} from './joppa-api.mjs';
 import {CONTRACT_FIELDS} from './joppa-detail.mjs';
 import {heldBy, released} from './claim-guard.mjs';
 import {infrastructureSave, infrastructureStop} from './failure-exit.mjs';
-import {repairCandidate, repairEvidence} from './repair-delivery.mjs';
-import {recordGroupRelease} from './group-repair.mjs';
+import {repairCandidate} from './repair-delivery.mjs';
 import {taskQuery} from './task-filter.mjs';
 import {command, save} from './runtime.mjs';
 import {laneAssignee} from './claim-files.mjs';
@@ -37,11 +36,7 @@ function checkTask(run, config, task, field) {
   need(/^[a-z][a-z0-9_]*$/.test(field) && field !== 'assignee' && Object.hasOwn(data, field) &&
     typeof data[field] === 'string' && data[field].trim() && Array.isArray(exclusions) &&
     exclusions.includes(data[field]), 'The live dispatcher must exclude a persistent Task field');
-  if (run.repairDelivery) {
-    const repair = repairEvidence(run.config, task);
-    need(repair.group && !repair.group.admission && equal(repair, run.repairDelivery) &&
-      equal(config.repairDelivery, run.config.repairDelivery), 'The group return or repair policy changed');
-  } else need(!data.delivery && !repairCandidate(config, task), 'Unexpected delivery on an ordinary Task');
+  need(!run.repairDelivery && !data.delivery && !repairCandidate(config, task), 'Expected an ordinary Task');
 }
 
 export function checkRelease(task, confirmed, command) {
@@ -59,7 +54,7 @@ function proposal(run, proof, task, field, configFile, configBytes) {
     'The host timed out during initial checkout. Keep the dispatcher exclusion and the checkout.', run.config.infrastructureHoldTag);
   need(!infrastructureStop(task, 'OVER_TIME', command.data.infra_failures) && command.data.assignee === null, 'A threshold hold needs separate review');
   const plan = {run: run.claim.runId, workspace: run.workspace, task: task.address, revision: task.current_revision,
-    contract: contractDigest(task), taskData: digest(task.document.data), group: run.repairDelivery?.group.digest ?? null,
+    contract: contractDigest(task), taskData: digest(task.document.data), group: null,
     proof, exclusion: field, configFile, configHash: hash(configBytes), command};
   const id = digest(plan), request = batchRequest(run, [command]);
   request.request_id = 'initial-timeout-' + id;
@@ -77,23 +72,16 @@ function archive(file, data) {
 }
 
 function record(file, run, task, confirmed, request, reply, id) {
-  const repair = Boolean(run.repairDelivery);
   const object = reply.results[0].object;
   need(object.address === task.address && object.revision === confirmed.current_revision, 'Invalid release receipt');
-  if (repair) {
-    run.repairFailureRequest = request;
-    run.repairFailureInfrastructure = true;
-    recordGroupRelease(run, run.claim.tasks[0], confirmed, reply);
-  } else {
-    run.blockRequest = request;
-    run.failureInfrastructure = true;
-  }
+  run.blockRequest = request;
+  run.failureInfrastructure = true;
   run.initialTimeout = {digest: id, priorResult: run.result, request: request.request_id};
   run.releaseConfirmed = true;
   run.result = {status: 'failed', code: run.result.code, finishedAt: run.result.finishedAt, reasonCode: 'OVER_TIME',
     held: false, blocked: false, released: true, infrastructureFailure: true, infrastructureHeld: false,
-    ...(repair ? {repairPending: true} : {requeued: true}),
-    tasks: [{address: task.address, revision: confirmed.current_revision, status: repair ? 'pending' : 'requeued'}]};
+    requeued: true,
+    tasks: [{address: task.address, revision: confirmed.current_revision, status: 'requeued'}]};
   save(file, run);
 }
 
