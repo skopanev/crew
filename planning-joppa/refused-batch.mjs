@@ -27,12 +27,18 @@ export async function beforeClaim(config, items, anchor, parents, remaining = []
   if (reason === 'GATE_INCOMPLETE') {
     // Continue the same admission scan. Keep the selected branch and the full branch count.
     const unit = item => batchField(item, batch.unit_field);
-    const first = items.filter(item => unit(item) === unit(anchor));
-    const rest = items.filter(item => unit(item) !== unit(anchor));
+    const units = [...new Set(items.map(unit))].reverse();
+    const urgent = item => batchUrgent(item, config.urgent_tag, parents);
+    const priority = new Set(items.filter(urgent).map(unit));
     for await (const members of remaining) {
-      const next = batchItems(batch, [...first, ...members, ...rest], config.urgent_tag, parents);
-      if (!next.includes(anchor) || !next.includes(members[0]) || new Set(next.map(unit)).size !== batch.size) continue;
-      if (!await blocked(batchHeads(next))) return next;
+      const promote = members.some(urgent);
+      for (const omitted of units) {
+        if (omitted === unit(anchor) || priority.has(omitted) && !promote) continue;
+        const rows = [...items.filter(item => unit(item) !== omitted), ...members];
+        const next = batchItems(batch, rows, config.urgent_tag, parents);
+        if (next.length !== rows.length || !next.includes(anchor) || new Set(next.map(unit)).size !== batch.size) continue;
+        if (!await blocked(batchHeads(next))) return next;
+      }
     }
     return {pending: reason};
   }
