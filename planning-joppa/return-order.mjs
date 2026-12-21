@@ -1,8 +1,9 @@
 // A return reason changes rank only. Each rank retains its complete eligibility clauses.
 import {batchField, batchMixesUrgent} from './flow-batch.mjs';
 import {nodePages} from '../lane-launcher/joppa-nodes.mjs';
+import {snapshotPages} from './selection-snapshot.mjs';
 
-export async function* returnPages(read, query, config, repository, signal) {
+export async function* returnPages(read, query, config, repository, signal, readCurrent) {
   const filters = config.return_filters;
   if (!Array.isArray(filters) || !filters.length || filters.length > 10 ||
       filters.some(filter => !filter || !Object.keys(filter).length || Object.entries(filter).some(([key, value]) =>
@@ -48,6 +49,10 @@ export async function* returnPages(read, query, config, repository, signal) {
     const returned = scoped.length === 1 ? {...scoped[0], any_of: reasons} :
       {all_of: [{any_of: reasons}, rank(scoped)]};
     ordered.push(returned, rank(scoped));
+  }
+  if (readCurrent) {
+    yield* snapshotPages(read, readCurrent, {...query, tiers: ordered}, signal);
+    return;
   }
   const seen = new Map();
   const candidatePage = async (tool, args) => {

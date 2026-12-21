@@ -111,6 +111,12 @@ export async function* selectionPages(read, query, {selectionIssues = [], pagina
     return readPage(tool, args);
   };
   if (!paginate) { yield await checkedRead('joppa_objects', {...first, fields, limit}); return; }
+  // Recover the ordered AC list before the first dependency or admission check.
+  if (snapshot && expandSnapshot && config?.return_filters && !config.batch && repository === undefined &&
+      config.wait_for_dependencies && config.require_done_ac_dependencies === true && first.kind === 'ac') {
+    yield* returnPages(readPage, {...first, fields}, config, repository, signal, read);
+    return;
+  }
   const pages = config?.return_filters ? returnPages(readPage, {...first, fields}, config, repository, signal) :
     nodePages(checkedRead, {...first, fields}, {initialLimit: limit, maxRestarts: 0});
   if (!snapshot) { yield* pages; return; }
