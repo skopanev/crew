@@ -138,7 +138,7 @@ export async function execute(command, env, cwd, config, snapshot) {
       let summary, reported = false;
       const report = async issue => {
         if (issue) console.error(issue.code + ' ' + issue.message);
-        try { await notifyRepeat(config, summary, issue); }
+        try { await notifyRepeat(config, summary, issue, !finished || !shutdownConfirmed || stopped || diagnosis || child?.signalCode); }
         catch (error) { console.error('Lander repeat notification failed: ' + error.message); }
         reported = true;
       };

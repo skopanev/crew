@@ -22,3 +22,11 @@ Candidate selection alone does not count as a run.
 The runner stores counters and pending messages under the history folder.
 It starts counting when the option is enabled. It retries an unconfirmed message on the next run for that branch.
 An alert failure does not change the result or the claim.
+
+## Combined failures
+
+For a repository with `stopAfterReproduction`, route `repeatNotify` to the internal operator.
+After confirmed release, the first `REPRODUCED_ON_COMBINED` sends the run ID and links to both receipts.
+The delivery key uses the base and sorted heads within the destination branch.
+These runs do not count toward the two-run alert. Timeouts and interruptions send no alert.
+A queued notification stays bound to its original recipient.
