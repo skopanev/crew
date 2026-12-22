@@ -27,7 +27,7 @@ export async function checkStartupPressure(run, persist) {
   throw new Error('HOST_PRESSURE before checkout. The Task is available for retry.');
 }
 
-function evidenceFolder(run) {
+export function evidenceFolder(run) {
   const root = directory(run.runFolder);
   need(root === path.join(run.hostStartup.control, 'runs'), 'wrong run root');
   const folders = fs.readdirSync(root).filter(name => fs.lstatSync(path.join(root, name)).isDirectory());
@@ -49,7 +49,7 @@ function checkAttempt(binding, row) {
   need(row.fallback === false && match[3] === 'p' && Number.isSafeInteger(row.attempts) &&
     Number(match[4]) <= row.attempts, 'attempt outside recorded primary phase');
 }
-function receipt(run, folder, stops, snapshot) {
+export function pressureRecord(run, folder, stops, snapshot) {
   const root = run.hostStartup.control, key = stops[0].source.episode;
   const journal = fs.readFileSync(path.join(folder, 'journal.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   for (const {source, binding} of stops) {
@@ -71,14 +71,17 @@ function receipt(run, folder, stops, snapshot) {
   need(journal.some(row => row.signal === 'HOLD') && !journal.some(row =>
     ['git_landing', 'notify_success', 'tester_handoff'].includes(row.node)), 'no clean hold route');
   need(hostWriterGone(run) && equal(pressureEvidence(root), stops), 'stop evidence changed');
+  return {schema: 1, claim: policyFor(run), episode: key, stops, snapshot,
+    contexts: overtimeContexts(run.claim.contexts), repository: run.repository.id};
+}
+function receipt(run, folder, stops, snapshot) {
+  const record = pressureRecord(run, folder, stops, snapshot), key = record.episode;
   const state = directory(fs.realpathSync(run.config.stateDir));
   const holds = path.join(state, 'pressure-holds');
   if (!exists(holds)) fs.mkdirSync(holds, {mode: 0o700, recursive: true});
   const task = path.join(directory(holds), executionId(run.task));
   if (!exists(task)) fs.mkdirSync(task, {mode: 0o700, recursive: true});
   const file = path.join(directory(task), key + '.json');
-  const record = {schema: 1, claim: policyFor(run), episode: key, stops, snapshot,
-    contexts: overtimeContexts(run.claim.contexts), repository: run.repository.id};
   need(equal(marker(record.claim.lock), stops[0].source), 'episode ended or changed before recording');
   once(file, record);
   return file;

@@ -59,3 +59,26 @@ Neither outcome releases a claim, resets a counter or grants a retry.
 Keep the original claim, checkout, journal and saved patch for inspection.
 The worker refuses archived continuations. A staged pressure import blocks a new claim for that Task.
 A workflow deadline can restore its own verified patch through the normal workflow.
+
+## Operator release
+
+Use this procedure only for one confirmed pressure stop before publication.
+The Task must still have its original assignment and revision.
+The saved checkout must be clean and the patch must reproduce the saved tree.
+The patch must also apply to the current target without conflicts.
+
+1. Write a private text file outside the checkout. Describe the change and all unresolved review findings. Require fresh review and verification.
+2. Run `bun run lane:recover LAUNCH.json --dry-run --note FILE`. Check the Task, revision, receipt, target, changed files and note.
+3. Stop the dispatcher for this operation. Run `bun run lane:recover LAUNCH.json --apply DIGEST --note FILE` with the same files.
+4. Check `pressure-released.json` in the launch directory. Check the note and assignment on the Task before you restart the dispatcher.
+
+The command keeps the entire checkout in a private archive.
+It saves the exact request in `pressure-release.json` before the move.
+One atomic batch checks the acceptance revision, clears the assignment and records the note.
+The note binds the instructions to the original launch and pressure receipt.
+The command retains the held outcome, evidence, stage and counters.
+It does not import a patch or carry a review decision to the next worker.
+
+If a request has no confirmed receipt, keep the dispatcher stopped.
+Inspect the saved request, archive and current Task before any other action.
+Do not issue a second release.

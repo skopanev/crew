@@ -73,7 +73,13 @@ export async function inspectInterruptedLane(filename) {
   const digest = hash(JSON.stringify({launch: hash(bytes), native, source, taskRevision: task.current_revision}));
   return {file, run, task, dir, checkout, sourcePath, native, source, stop, digest};
 }
-export async function recoverInterruptedLane(filename, apply = null) {
+export async function recoverInterruptedLane(filename, apply = null, summary) {
+  if (readRun(filename).result?.reasonCode === 'HOST_PRESSURE') {
+    need(summary, 'supply --note FILE with the change summary and review findings');
+    const {recoverPressure} = await import('./pressure-recovery.mjs');
+    return recoverPressure(path.resolve(filename), path.resolve(summary), apply);
+  }
+  need(!summary, '--note only applies to a confirmed pressure hold');
   if (readRun(filename).result?.reasonCode === 'LANE_STARTUP_FAILED') {
     const {recoverStartup} = await import('./startup-recovery.mjs');
     return recoverStartup(path.resolve(filename), apply);
@@ -141,6 +147,11 @@ export async function recoverInterruptedLane(filename, apply = null) {
   } finally { unlockNative?.(); unlockRecovery?.(); unlockDispatch(); }
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try { const args = argumentsFor(process.argv.slice(2)); console.log(JSON.stringify(await recoverInterruptedLane(args.file, args.apply), null, 2)); }
+  try {
+    const argv = process.argv.slice(2);
+    const summary = argv.at(-2) === '--note' ? argv.splice(-2)[1] : undefined;
+    const args = argumentsFor(argv);
+    console.log(JSON.stringify(await recoverInterruptedLane(args.file, args.apply, summary), null, 2));
+  }
   catch (error) { console.error(error.message); process.exitCode = 2; }
 }
