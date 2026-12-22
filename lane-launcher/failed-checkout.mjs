@@ -147,7 +147,7 @@ export function cleanupTransferredCheckout(run, stateFile, announce) {
 }
 
 // Called only after the worker saved the outcome. Never discard an uncertain or foreign checkout.
-export function discardFailedCheckout(run, stateFile, announce, artifacts = null) {
+export function discardFailedCheckout(run, stateFile, announce, artifacts = null, beforeRemove = null) {
   const record = run.discardCheckout, result = run.result;
   if (run.config.discardFailedWorktree !== true || !record || record.removed || result?.status !== 'failed' || result.code === 73) return;
   if (result.held && result.publicationUncertain) {
@@ -173,6 +173,7 @@ export function discardFailedCheckout(run, stateFile, announce, artifacts = null
       return;
     }
     preserveReviewWork(run, artifacts, snapshot, announce);
+    beforeRemove?.(snapshot);
     removeOwnedCheckout(run, stateFile, record);
     announce('[lane] DISCARDED failed checkout; recovery patch preserved');
   } catch (error) {

@@ -22,6 +22,17 @@ export function failedScratchCleanupNames(host) {
   return failed;
 }
 
+export function checkFailedOutcome(current) {
+  const result = current.result, original = current.deferredOriginalResult ?? result;
+  need(result?.status === 'failed' && Number.isSafeInteger(result.code) && result.code > 0 &&
+    Number.isFinite(Date.parse(result.finishedAt)) && !result.signal && !result.held && !result.handoffPending &&
+    !result.cleanupError && !result.publicationUncertain && !result.postLandWarning && !original.signal &&
+    !original.cleanupError && !original.publicationUncertain && !original.postLandWarning &&
+    !current.resume && !current.finalizeOnly && !current.retained && !current.interruptedRecovery &&
+    !current.outcomeRecovery && !current.recovery?.cleanupError && current.deferredOutcome?.state !== 'pending',
+  'failed outcome is incomplete or recovery still needs its inputs');
+}
+
 function failedOutcomeReady(run, saved, names, checkout) {
   need(isDeepStrictEqual(saved.config.host.scratchCleanup, run.config.host.scratchCleanup) &&
     isDeepStrictEqual(run.hostStartup.failedScratchCleanup, names) &&
@@ -37,16 +48,7 @@ function failedOutcomeReady(run, saved, names, checkout) {
     isDeepStrictEqual(saved.engine, run.engine) && isDeepStrictEqual(proof.scratch, run.hostStartup.scratch) &&
     isDeepStrictEqual(proof.failedScratchCleanup, names) && proof.preparedAt === run.hostStartup.preparedAt &&
     saved.hostStartup.preparedAt === run.hostStartup.preparedAt, 'failed cleanup startup proof differs');
-  for (const current of [run, saved]) {
-    const result = current.result, original = current.deferredOriginalResult ?? result;
-    need(result?.status === 'failed' && Number.isSafeInteger(result.code) && result.code > 0 &&
-      Number.isFinite(Date.parse(result.finishedAt)) && !result.signal && !result.held && !result.handoffPending &&
-      !result.cleanupError && !result.publicationUncertain && !result.postLandWarning && !original.signal &&
-      !original.cleanupError && !original.publicationUncertain && !original.postLandWarning &&
-      !current.resume && !current.finalizeOnly && !current.retained && !current.interruptedRecovery &&
-      !current.outcomeRecovery && !current.recovery?.cleanupError && current.deferredOutcome?.state !== 'pending',
-    'failed outcome is incomplete or recovery still needs its inputs');
-  }
+  for (const current of [run, saved]) checkFailedOutcome(current);
   need(run.result.blockConfirmed === true && saved.result.blockConfirmed === true ||
     run.releaseConfirmed === true && saved.releaseConfirmed === true, 'failed outcome is not confirmed');
 }

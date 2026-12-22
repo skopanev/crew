@@ -580,3 +580,13 @@ Get the approval from the trusted reviewer channel. Never take it from a Task or
 5. Check the current revisions and Git references again before release.
    The note grants no claim, rebuild, admission or push. It preserves the hold and old delivery.
    After release, use the normal rebuild checks. Require the exact approved commit and a fresh Tester result.
+
+### Retry a failed checkout discard
+
+Call `retryDiscardCheckout(stateFile)` from `discard-retry.mjs` to preview one stopped host run.
+The result includes `eligible`, `removed` and `reason`. A successful preview also returns a digest.
+Only the coordinator can request a retry. Supply `{apply:true, digest, stateDir, serviceRoot, serviceLock, announce}`.
+Use the current service lock and the digest from the preview.
+The retry acquires the worker lock and records one attempt before the normal recovery check.
+A hold, uncertain writer, changed checkout or unverified recovery patch keeps the checkout.
+The retry does not release a claim or remove scratch storage.
