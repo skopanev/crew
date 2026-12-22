@@ -532,7 +532,10 @@ Tasks that share `delivery.branch` form one branch unit.
 Lander merges the descendant heads first and keeps every Task in that unit together.
 A merge conflict excludes the whole unit. Lander checks that unit separately against the original target.
 If only the combination conflicts, Lander defers the unit with `BATCH_INTERACTION` and continues with independent branches.
-Deferred Tasks keep their stages, delivery data and repair budgets. A later run checks them against its own target.
+After a push, Lander retries a deferred merge on the published target in an isolated checkout.
+It uses the same migration policy and does not start a build. It checks the remote target and branch before and after the merge.
+A confirmed conflict returns the whole unit for repair in the same report. Other deferred Tasks keep their stages, delivery data and repair budgets.
+The migration batch limit never triggers this check.
 Only a conflict on the target itself can return a head with `MERGE_CONFLICT`.
 Before it prepares the result, Lander checks that the target and branch still point to the tested commits.
 After a partial landing, Lander verifies the conflict again on the new target with Git.

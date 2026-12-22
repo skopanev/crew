@@ -128,7 +128,7 @@ function branchTips(state, heads) {
   return branchUnits(heads).flatMap(unit => unit.filter((item, index) => !unit.some((other, otherIndex) =>
     otherIndex !== index && (other.head === item.head ? otherIndex < index : ancestor(state.checkout, item.head, other.head)))));
 }
-function merge(state, heads, repo, reset = true) {
+export function merge(state, heads, repo, reset = true) {
   if (reset) {
     state.mergeOrder = [];
     git(state.checkout, 'reset', '--hard', state.base);
@@ -149,7 +149,7 @@ function merge(state, heads, repo, reset = true) {
     try { runGit(state.checkout, ['merge', '--no-ff', ...(renumber ? ['--no-commit'] : ['--no-edit']),
       '-m', 'Integrate checked Task branch', item.head], env); }
     catch (error) {
-      if (!git(state.checkout, 'diff', '--name-only', '--diff-filter=U')) throw error;
+      if ((state.verifyDeferred && error.status !== 1) || !git(state.checkout, 'diff', '--name-only', '--diff-filter=U')) throw error;
       conflicted = true;
     }
     if (renumber) {
@@ -157,12 +157,14 @@ function merge(state, heads, repo, reset = true) {
         env:{...process.env,LANDER_MERGE_BASE:base,LANDER_MERGE_TARGET:target,LANDER_MERGE_HEAD:item.head},maxBuffer:8 * 1024 * 1024});
       fs.appendFileSync(path.join(git(state.checkout,'rev-parse','--absolute-git-dir'),'migration-renumber.log'),
         JSON.stringify({head:item.head,status:result.status,stdout:result.stdout,stderr:result.stderr}) + '\n');
-      if (result.status !== 0 || git(state.checkout,'diff','--name-only','--diff-filter=U')) {
+      const unmerged = (state.verifyDeferred || result.status === 0) && git(state.checkout,'diff','--name-only','--diff-filter=U');
+      if (result.status !== 0 || unmerged) {
         git(state.checkout,'merge','--abort');
         git(state.checkout,'reset','--hard',target);
         git(state.checkout,'clean','-fdx');
-        return result.error || result.signal || [124,125,126,127,130,137,143].includes(result.status) ?
-          {infrastructure:'GATE_INTERRUPTED',retainCheckout:true} : {conflict:item.address, conflictBase: conflicted ? target : null, conflictHead};
+        if (result.error || result.signal || [124,125,126,127,130,137,143].includes(result.status)) return {infrastructure:'GATE_INTERRUPTED',retainCheckout:true};
+        if (state.verifyDeferred && ![0,1].includes(result.status)) return {infrastructure:'GATE_INTERRUPTED'};
+        return {conflict:item.address, conflictBase: conflicted && (!state.verifyDeferred || unmerged) ? target : null, conflictHead};
       }
       runGit(state.checkout, ['commit', '-m', 'Renumber migrations'], env);
     } else if (conflicted) {
@@ -206,7 +208,6 @@ export function candidate(state, repo, heads, root) {
     return evaluateCandidate(state, repo, selected, root, helpers);
   }, git);
 }
-
 export function isolatedBranch({state, clock, repo, unit, root, index, failures}) {
   const parent = fs.realpathSync(path.dirname(state.checkout));
   const isolated = create({...repo, path: state.checkout, targetBranch: state.target}, parent, `branch-${index}`);

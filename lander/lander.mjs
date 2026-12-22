@@ -16,7 +16,7 @@ import {doneTaskStage} from '../lane-launcher/joppa-nodes.mjs';
 import {recordHistory} from '../planning-joppa/run-history.mjs';
 import {taskTests} from './task-tests.mjs';
 import {settings as landerSettings} from './settings.mjs';
-import {read, write, require, git, ancestor, remoteHeads, targetHead, create, pin, candidate,
+import {read, write, require, git, ancestor, remoteHeads, targetHead, create, merge, pin, candidate,
   environment, cleanup, tooling} from './git.mjs';
 const root = path.join(process.env.MEDULLA_RUN_DIR, 'artifacts');
 const stateFile = path.join(root, 'lander.json');
@@ -25,8 +25,8 @@ const config = () => read(process.env.PLANNING_JOPPA_CONFIG), settings = () => l
 const repository = state => config().repositories.find(repo => repo.id === state.repository);
 const saveHistory = (finished = false) => recordHistory(config(), process.env.MEDULLA_RUN_DIR, {finished});
 function output(state, landed = []) {
-  const {value, assignment, items, failedData, budget} = settings(), operations = [];
-  if (confirmConflicts(state, remoteHeads)) write(stateFile, state);
+  const {value, assignment, items, failedData, budget, repo} = settings(), operations = [];
+  if (confirmConflicts(state, remoteHeads, {repo, items, create, merge, cleanup})) write(stateFile, state);
   try {
     retainEvidence(value, state, items, root);
     for (const item of landed) {

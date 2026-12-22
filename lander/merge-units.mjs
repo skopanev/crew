@@ -1,3 +1,5 @@
+import path from 'node:path';
+import {branchUnits} from './candidate-policy.mjs';
 import {spawnSync} from 'node:child_process';
 import {parallelBranchChecks} from './parallel-branches.mjs';
 
@@ -65,10 +67,73 @@ function stillConflicts(checkout, target, head) {
   return /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(tree) && Boolean(first);
 }
 
+// Recheck only whole units with the original delivery evidence. Diagnostic omissions have no pins.
+function deferredUnits(state, items) {
+  const claimed = new Map(items.map(item => [item.address, item.document.data]));
+  const valid = value => typeof value === 'string' && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(value);
+  if (!valid(state.landed)) return [];
+  return branchUnits(state.deferred).filter(unit => {
+    const {branch, head} = unit[0];
+    if (!branch || !valid(head) || branch === state.target ||
+        new Set(unit.map(item => item.address)).size !== unit.length ||
+        items.filter(item => item.document.data.delivery?.branch === branch).length !== unit.length) return false;
+    return unit.every(item => {
+      const data = claimed.get(item.address), delivery = data?.delivery;
+      return item.reason === 'BATCH_INTERACTION' && item.base === state.base && valid(item.before) &&
+        item.head === head && delivery?.head === head && delivery.branch === branch &&
+        delivery.target === state.target && data.commit === head && !state.failed[item.address] &&
+        !state.pins.some(pin => pin.address === item.address);
+    });
+  });
+}
+
+// Never reset the checkout that supplied the successful gate and push evidence.
+function recheckDeferred(state, remoteHeads, {repo, items, create, merge, cleanup}) {
+  const units = deferredUnits(state, items);
+  if (!units.length) return false;
+  const unchanged = groups => {
+    const refs = remoteHeads(state.checkout, [state.target, ...groups.map(([pin]) => pin.branch)]);
+    if (refs.get('refs/heads/' + state.target) !== state.landed) return [];
+    return groups.filter(([pin]) => refs.get('refs/heads/' + pin.branch) === pin.head);
+  };
+  const pending = unchanged(units);
+  if (!pending.length) return false;
+  const parent = path.dirname(state.checkout), proven = [];
+  const copy = create({...repo, path:state.checkout, targetBranch:state.target}, parent, 'conflict');
+  try {
+    copy.base = state.landed;
+    copy.verifyDeferred = true;
+    for (const unit of pending) {
+      const result = merge(copy, unit, repo);
+      if (result.infrastructure || result.retainCheckout) {
+        copy.checked = result;
+        return false;
+      }
+      if (result.conflict && result.conflictBase === state.landed && result.conflictHead === unit[0].head)
+        proven.push(unit);
+    }
+  } finally { cleanup(copy, parent, repo.cleanupCommand); }
+  if (!proven.length) return false;
+  const confirmed = unchanged(proven).flat();
+  if (!confirmed.length) return false;
+  for (const {address, branch, head} of confirmed) {
+    state.failed[address] = 'MERGE_CONFLICT';
+    state.pins.push({address, branch, head});
+    (state.targetConflicts ??= {})[address] = {base:state.landed, branch, tip:head, confirmedTarget:state.landed};
+  }
+  state.deferred = state.deferred.filter(item => !confirmed.includes(item));
+  return true;
+}
+
 // A push, a concurrent update or a lost remote can invalidate a previously isolated failure.
-export function confirmConflicts(state, remoteHeads) {
+export function confirmConflicts(state, remoteHeads, helpers) {
   const conflicts = Object.keys(state.failed).filter(address => state.failed[address] === 'MERGE_CONFLICT');
-  if (!conflicts.length) return false;
+  let promoted = false;
+  if (state.landed && state.deferred?.length) {
+    try { promoted = recheckDeferred(state, remoteHeads, helpers); }
+    catch (error) { console.error('Lander deferred merge unavailable: ' + error.message); }
+  }
+  if (!conflicts.length) return promoted;
   const pins = new Map(state.pins.map(item => [item.address, item]));
   let refs;
   try {
@@ -77,6 +142,8 @@ export function confirmConflicts(state, remoteHeads) {
   const current = refs?.get('refs/heads/' + state.target), checked = new Map();
   for (const address of conflicts) {
     const pin = pins.get(address), proof = state.targetConflicts?.[address];
+    if (current && current === state.landed && proof?.base === current && proof.confirmedTarget === current &&
+        pin && pin.head === proof.tip && pin.branch === proof.branch && refs.get('refs/heads/' + pin.branch) === pin.head) continue;
     if (current && pin && proof?.base === state.base && proof.branch === pin.branch &&
         refs.get('refs/heads/' + pin.branch) === proof.tip) {
       if (current === state.base && !state.landed) continue;
