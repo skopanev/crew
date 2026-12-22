@@ -15,7 +15,7 @@ function checkRetry(run, dir, lock) {
   need(run.releaseConfirmed === true && result?.status === 'failed' && result.released === true &&
     result.held === false && !result.blocked && !result.completed && !result.handedOff && result.code !== 73 &&
     !run.pressureHold && !run.startupPressure && !run.parentReleaseUnconfirmed && !run.initialTimeout &&
-    !run.blockRequest && !run.blockConfirmed && !run.deferredCheckout && !exists(path.join(dir, 'deferred-cleanup.json')),
+    !run.blockRequest && !run.blockConfirmed && !run.deferredCheckout,
     'Missing confirmed terminal release or active hold');
   checkFailedOutcome(run);
   const declined = run.deferredOutcome?.state === 'declined' && result.handoffPending === false &&
@@ -27,6 +27,12 @@ function checkRetry(run, dir, lock) {
   const {checkout, git, proof} = inspectStoppedCheckout(run, dir, lock);
   need(bytes(path.join(checkout, '.git/lane-base')).toString().trim() === proof.head, 'Missing original lane base');
   const head = git('rev-parse', '--verify', 'HEAD^{commit}');
+  const receipt = path.join(dir, 'deferred-cleanup.json');
+  if (declined) {
+    const saved = JSON.parse(bytes(receipt));
+    need(saved.dev === record.dev && saved.ino === record.ino && saved.head === head,
+      'Declined checkout receipt changed');
+  } else need(!exists(receipt), 'Unexpected transfer receipt');
   git('merge-base', '--is-ancestor', proof.head, head);
   need(!git('status', '--porcelain', '--ignored', '--untracked-files=all', '--ignore-submodules=none') &&
     !git('ls-files', '-v', '-z').split('\0').some(line => line && !line.startsWith('H ')),
@@ -63,7 +69,8 @@ export function retryDiscardCheckout(stateFile, {apply = false, digest, announce
       need(current.head === plan.head && current.tree === plan.tree, 'Checkout changed since preview');
     };
     verify();
-    once(attempt, {schema:1, id:randomUUID(), digest:key});
+    const id = randomUUID();
+    once(attempt, {schema:1, id, digest:key});
     const artifacts = path.join(run.runFolder, 'artifacts');
     discardFailedCheckout(run, stateFile, announce, artifacts, snapshot => {
       verify();
