@@ -73,6 +73,11 @@ export async function recoverPressure(file, summary, apply) {
     const request = pressureRequest(run, claim, note);
     const prepared = path.join(dir, 'pressure-release.json');
     once(prepared, {digest, plan, request});
+    if (proof.stop) {
+      const file = path.join(dir, 'verified-stop.json');
+      once(file, proof.stop);
+      need(sha(bytes(file)) === proof.receipt, 'stop receipt differs');
+    }
     const destination = archiveSource(source, digest);
     need(locked() && !marker(run.config.sharedLockDir) && sha(bytes(file)) === plan.launch, 'inspect archived checkout');
     let failure;

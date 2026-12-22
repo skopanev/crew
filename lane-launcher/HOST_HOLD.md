@@ -62,7 +62,14 @@ A workflow deadline can restore its own verified patch through the normal workfl
 
 ## Operator release
 
-Use this procedure only for one confirmed pressure stop before publication.
+Use this procedure only for one verified stop before publication.
+For a confirmed pressure stop, keep the original pressure receipt.
+If the guard confirmed the stop without a marker, only an empty first implementation can qualify.
+The command checks the exact attempts, journal, guard, original base and empty patch.
+It refuses other unconfirmed holds. It never assigns a pressure episode.
+
+Before release, verify that the next worker can read the RECOVERY field `stop_receipt_sha256`.
+The preview shows the proposed record. Only the approved release writes `verified-stop.json` beside the launch.
 The Task must still have its original assignment and revision.
 The saved checkout must be clean and the patch must reproduce the saved tree.
 The patch must also apply to the current target without conflicts.
@@ -75,7 +82,7 @@ The patch must also apply to the current target without conflicts.
 The command keeps the entire checkout in a private archive.
 It saves the exact request in `pressure-release.json` before the move.
 One atomic batch checks the acceptance revision, clears the assignment and records the note.
-The note binds the instructions to the original launch and pressure receipt.
+The note binds the instructions to the original launch and its receipt.
 The command retains the held outcome, evidence, stage and counters.
 It does not import a patch or carry a review decision to the next worker.
 

@@ -37,8 +37,8 @@ export function observeGuard(root, binding, result) {
     return {source, seen: Date.now(), digest: sha(raw)};
   } catch { stop(root); return {uncertain: true}; }
 }
-export function pressureEvidence(root, current = null) {
-  const identity = policy(root), found = [];
+function* checkedInvocations(root, current) {
+  const identity = policy(root);
   for (const name of names(root)) {
     const row = json(path.join(root, name)), a = row.binding;
     need(row.schema === 1 && (!current || a.run === current.run) &&
@@ -61,12 +61,23 @@ export function pressureEvidence(root, current = null) {
     const guard = JSON.parse(data);
     need(guard.stop_confirmed === true && guard.survivors_unknown !== true && equal(guard.survivors, []) &&
       guard.fail_closed !== true, 'writers unconfirmed');
+    yield {row, guard};
+  }
+  need(current || fs.readdirSync(root).filter(n => /^attempt-.*\.json$/.test(n)).length === names(root).length,
+    'some attempts lack a receipt');
+}
+export const finishedInvocations = root => [...checkedInvocations(root, null)];
+
+export function pressureEvidence(root, current = null) {
+  const found = [];
+  for (const {row, guard} of checkedInvocations(root, current)) {
+    const a = row.binding;
     if (!row.pressure && !String(guard.reason).startsWith('HOST_PRESSURE:')) continue;
     const source = row.pressure?.source, time = Date.parse(guard.observed_at);
     need(row.pressure?.digest === row.sha256 && source && guard.invocation_uuid === a.uuid &&
       equal(guard.pressure_marker, source) &&
       ['host-pressure', 'host-pressure.fd'].includes(source.name) &&
-      source.source === path.join(identity.lock, source.name) &&
+      source.source === path.join(a.lock, source.name) &&
       source.episode === sha(JSON.stringify([source.source, source.id, source.hash])) &&
       guard.schema === 1 && guard.mode === 'prefix' && guard.root?.uid === process.getuid() &&
       guard.fail_closed === false && row.code === 10 && row.signal === null &&
@@ -75,7 +86,5 @@ export function pressureEvidence(root, current = null) {
         BigInt(n) / 1000000n <= BigInt(time)), 'receipt has no matching pressure episode');
     found.push({binding: a, sha256: row.sha256, source});
   }
-  need(current || fs.readdirSync(root).filter(n => /^attempt-.*\.json$/.test(n)).length === names(root).length,
-    'some attempts lack a receipt');
   return found;
 }

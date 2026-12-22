@@ -8,7 +8,8 @@ import {need, sha} from './host-pressure.mjs';
 import {ownedLaneClaims} from './terminal-claims.mjs';
 
 export function recoveryNote(run, receipt, instructions) {
-  const header = {task: run.task, dolber_run: run.claim.runId, pressure_receipt_sha256: receipt};
+  const key = run.result.reasonCode === 'HOLD_UNCONFIRMED' ? 'stop_receipt_sha256' : 'pressure_receipt_sha256';
+  const header = {task: run.task, dolber_run: run.claim.runId, [key]: receipt};
   const text = 'RECOVERY ' + JSON.stringify(header) + '\n' + instructions.trim();
   need(instructions.trim() && !/[\0\r]/.test(instructions) && [...text].length <= 3000,
     'supply a short recovery summary and review findings');
@@ -52,7 +53,7 @@ export async function pressureClaim(run) {
 
 export function pressureRequest(run, claim, note) {
   return batchRequest(run, [saveNode(claim.ac, {}, 'Check the acceptance revision before release.'),
-    saveNode(claim.task, {assignee: null}, 'Release the stopped worker after a verified pressure hold.'), note]);
+    saveNode(claim.task, {assignee: null}, 'Release the stopped worker after a verified stop.'), note]);
 }
 
 export async function confirmRelease(run, claim, note) {
