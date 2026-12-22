@@ -45,10 +45,14 @@ function exactCase(rows, {test, file, marker}, outcome) {
 }
 
 // Return the obligations for the reduced full gate. Uncertain evidence keeps the ordinary search.
-export function confirmationCases(state, full, baseline, isolated, unit, remaining, repo, helpers) {
+export function confirmationCases(state, source, baseline, isolated, unit, remaining, repo, helpers) {
   if (!remaining.length || baseline?.commit !== state.base || !isolated.failedTests?.length) return null;
   try {
-    const original = verifiedRows(state, full, repo, helpers, false, true);
+    const original = verifiedRows(state, source, repo, helpers, false, !source.probe);
+    // A probe can shorten isolation only if it reproduces every saved case in a single verified report.
+    if (source.probe && (source.probe.length !== 1 || source.receipts?.length > 1 ||
+        !source.probe[0][1].every(test => original?.some(row => row.file === source.probe[0][0] &&
+          row.test === test && row.outcome === 'fail')))) return null;
     const target = verifiedRows(state, baseline, repo, helpers, true, false);
     const sample = verifiedRows(state, isolated, repo, helpers, false, false);
     if (!original || !target || !sample) return null;
@@ -62,15 +66,15 @@ export function confirmationCases(state, full, baseline, isolated, unit, remaini
       return baseline.passed && cases.every(item => exactCase(target, item, 'pass')) ? cases : null;
     }
     const {file, test, marker} = cases[0], introduced = state.introducedTests;
-    if (cases.length !== 1 || introduced.length !== 1 || introduced[0].commit !== full.commit ||
+    if (cases.length !== 1 || introduced.length !== 1 || introduced[0].commit !== source.commit ||
         introduced[0].test !== test || introduced[0].file !== file || !equal(baseline.absentTests, [test]) ||
         target.some(row => row.test.includes(marker)) ||
         !target.some(row => row.file === file && row.outcome === 'pass')) return null;
     const entry = ref => helpers.git(state.checkout, '--literal-pathspecs', 'ls-tree', ref, '--', file);
-    const base = entry(state.base), changed = entry(full.commit);
+    const base = entry(state.base), changed = entry(source.commit);
     const isolatedEntry = isolated.workerProof ? isolated.workerProof.entry : entry(isolated.commit);
     if (!base || !changed || base === changed || isolatedEntry !== changed ||
-        helpers.git(state.checkout, 'cat-file', 'blob', full.commit + ':' + file).split(marker).length !== 2 ||
+        helpers.git(state.checkout, 'cat-file', 'blob', source.commit + ':' + file).split(marker).length !== 2 ||
         !unit.some(item => entry(item.head) === changed) || !remaining.every(item => entry(item.head) === base)) return null;
     return [{file, test, marker, introduced: true}];
   } catch { return null; }

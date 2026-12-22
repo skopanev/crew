@@ -211,7 +211,7 @@ export function resolveBatchFailure(state, repo, heads, failed, root, failures, 
 export function probeInterrupted(state, repo, heads, root, commit, tree, helpers) {
   if (repo.interruptedGateGuard === undefined || !heads.length) return;
   let failures;
-  try { failures = pendingCases(repo, heads.map(item => item.head)); }
+  try { failures = pendingCases(repo, heads.map(item => item.head), state.base); }
   catch { return {infrastructure: 'GATE_GUARD_UNAVAILABLE'}; }
   if (!failures.size) return;
   if (repo.failureReviewFolder || !(repo.failureSampleCommand || repo.notReproduced?.command))

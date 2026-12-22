@@ -78,13 +78,15 @@ function diagnoseFiles(heads, failed, full, failures, introduced) {
   const result = resolveBatchFailure(state, repo, heads, failed, root, failures, {...helpers, interaction, sample,
     isolate: combined => isolateFiles(heads, failed, failures, sampling, interaction, combined)});
   if (repo.interruptedGateGuard && interaction.verified && result.pending === 'GATE_INTERRUPTED' &&
-      !state.fullCheckHistory.some(row => row.attempt === result.checked?.attempt))
-    rememberDiagnosis(state, repo, tips.map(item => item.head), failures, git);
+      !state.fullCheckHistory.some(row => row.attempt === result.checked?.attempt)) {
+    try { rememberDiagnosis(state, repo, tips.map(item => item.head), failures, git); }
+    catch { result.checked.guardError = 'GATE_GUARD_UNAVAILABLE'; }
+  }
   return result;
 }
 // Continue with reduced groups only if the target and isolated branches cannot explain the failure.
 function isolateFiles(heads, failed, failures, sampling, interaction, combined) {
-  const {full} = interaction;
+  const source = interaction.full ?? interaction.probe;
   const interrupted = result => ({accepted: [], failed, pending: result.infrastructure, checked: result});
   const target = merge(state, [], repo);
   if (target.infrastructure) return interrupted(target);
@@ -120,7 +122,7 @@ function isolateFiles(heads, failed, failures, sampling, interaction, combined) 
     remaining = heads.filter(item => !failed[item.address]);
     if (!remaining.length) return {accepted: [], failed, pending: 'TASK_REJECTED'};
     if (!excluded) {
-      const proofs = red.map(({result, unit}) => confirmationCases(sampling, full, baseline, result, unit, remaining, repo, helpers));
+      const proofs = red.map(({result, unit}) => confirmationCases(sampling, source, baseline, result, unit, remaining, repo, helpers));
       if (proofs.every(Boolean)) cases = proofs[0];
     }
     const confirm = !excluded && cases && index < units.length;
@@ -138,6 +140,14 @@ function isolateFiles(heads, failed, failures, sampling, interaction, combined) 
   const result = checkedCandidate(state, repo, remaining, root, {afterSamples: true, requiredCases: cases});
   return {...result, failed: {...failed, ...result.failed}};
 }
+function isolateProbe(heads, failed, checked) {
+  const failures = new Map(checked.probe.map(([file, names]) => [file, new Set(names)]));
+  let introduced;
+  try { introduced = introducedTests(state, checked.commit, failures, git); }
+  catch { return {accepted: [], failed, pending: 'GATE_INTERRUPTED', checked: {...checked, infrastructure: 'GATE_INTERRUPTED'}}; }
+  return isolateFiles(heads, failed, failures, {...state, introducedTests: introduced}, {probe: checked}, checked)
+    ?? {accepted: [], failed, checked, pending: checked.interactionRefusal};
+}
 function checkedCandidate(state, repo, heads, root, options = {}) {
   const {branchGates, confirmation, requiredCases, afterSamples} = options, accepted = [], failed = {};
   const customSample = Boolean(repo.failureSampleCommand);
@@ -147,12 +157,8 @@ function checkedCandidate(state, repo, heads, root, options = {}) {
   if (repo.failureReviewFolder) return evidenceGate(state, repo, accepted, failed, root, helpers,
     confirmation ? null : remaining => checkedCandidate(state, repo, remaining, root, {confirmation: true}));
   const checked = check(state, repo, accepted, root, true);
-  if (checked.probe && !repo.stopAfterReproduction && !confirmation && !afterSamples) {
-    const failures = new Map(checked.probe.map(([file, names]) => [file, new Set(names)]));
-    const introduced = introducedTests(state, checked.commit, failures, git);
-    const isolated = isolateFiles(accepted, failed, failures, {...state, introducedTests: introduced}, {}, checked);
-    if (isolated) return isolated;
-  }
+  if (checked.probe && !repo.stopAfterReproduction && !confirmation && !afterSamples)
+    return isolateProbe(accepted, failed, checked);
   if (checked.interactionRefusal) return {accepted: [], failed, checked, pending: checked.interactionRefusal};
   if (checked.prepushFailure) return {accepted: [], failed, checked, pending: 'PREPUSH_FAILED'};
   if (checked.compilerFailure) {
@@ -239,6 +245,6 @@ function checkedCandidate(state, repo, heads, root, options = {}) {
   }
   return {accepted:[], failed, pending:'CANDIDATE_NOT_GREEN', checked};
 }
-  const result = checkedCandidate(state, repo, heads, root);
+  const result = helpers.restoredProbe ? isolateProbe(heads, {}, helpers.restoredProbe) : checkedCandidate(state, repo, heads, root);
   return {...result, deferred: [...deferred.values(), ...(result.deferred ?? [])]};
 }

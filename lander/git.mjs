@@ -191,16 +191,18 @@ export function candidate(state, repo, heads, root) {
     repo.branchGateCommands.every(command => typeof command === 'string' && command.trim()),
   'branchGateCommands must contain nonempty shell commands');
   return candidatePolicy(state, repo, heads, selected => {
+    const helpers = {git, merge, read, write, prepare, runGate, check, branchUnits, tolerates, tooling};
     if (!repo.failureReviewFolder && restoreCandidate(state, repo, selected, root)) {
       const checked = check(state, repo, selected, root, true);
       delete state.resumeReceipt;
       if (checked.prepushFailure) return {accepted: [], failed: {}, checked, deferred: [], pending: 'PREPUSH_FAILED'};
-      if (checked.incomplete || checked.compilerFailure) return {deferred: [], ...evaluateCandidate(state, repo, selected, root,
-        {git, merge, read, write, prepare, runGate, check, branchUnits, tolerates, tooling})};
+      if (checked.probe && !repo.stopAfterReproduction) helpers.restoredProbe = checked;
+      if (helpers.restoredProbe || checked.incomplete || checked.compilerFailure)
+        return evaluateCandidate(state, repo, selected, root, helpers);
       return {accepted: checked.passed ? selected : [], failed: {}, checked, deferred: [],
         ...(checked.passed ? {} : {pending: checked.interactionRefusal || checked.infrastructure || 'GATE_FAILED'})};
     }
-    return {deferred: [], ...evaluateCandidate(state, repo, selected, root, {git, merge, read, write, prepare, runGate, check, branchUnits, tolerates, tooling})};
+    return evaluateCandidate(state, repo, selected, root, helpers);
   }, git);
 }
 

@@ -112,17 +112,18 @@ function probeFile(repo, head) {
   return holdFile(repo, [head]) + '.probe';
 }
 
-export function pendingCases(repo, heads) {
+export function pendingCases(repo, heads, base) {
   const cases = [];
   if (repo.interruptedGateGuard !== undefined) for (const head of new Set(heads)) {
     const file = probeFile(repo, head);
     const stat = fs.lstatSync(file, {throwIfNoEntry: false});
     if (!stat) continue;
     require(stat.isFile(), 'Invalid probe file');
-    const rows = read(file);
+    const {base: target, rows} = read(file);
+    require(typeof target === 'string' && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(target), 'Invalid probe base');
     require(Array.isArray(rows) && rows.length && rows.every(row => row?.outcome === 'fail' &&
       failedTestsByFile([row]).has(row.file)), 'Invalid probe cases');
-    cases.push(...rows);
+    if (!base || target === base) cases.push(...rows);
   }
   return failedTestsByFile(cases);
 }
@@ -132,7 +133,7 @@ export function rememberDiagnosis(state, repo, heads, failures, git) {
   const existing = new Set([...failures.keys()].filter(file => entry(state.base, file)));
   for (const head of new Set(heads)) {
     // A branch without a new test file cannot reproduce those cases on the original target.
-    const cases = pendingCases(repo, [head]);
+    const cases = pendingCases(repo, [head], state.base);
     for (const [file, names] of failures) {
       if (!existing.has(file) && !entry(head, file)) continue;
       cases.set(file, new Set([...(cases.get(file) ?? []), ...names]));
@@ -140,7 +141,9 @@ export function rememberDiagnosis(state, repo, heads, failures, git) {
     if (!cases.size) continue;
     const rows = [...cases].flatMap(([file, names]) => [...names].map(test => ({file, test, outcome: 'fail'})));
     const file = probeFile(repo, head), temp = file + '.' + randomUUID();
-    fs.writeFileSync(temp, JSON.stringify(rows) + '\n', {flag: 'wx', mode: 0o600, flush: true});
-    fs.renameSync(temp, file);
+    try {
+      fs.writeFileSync(temp, JSON.stringify({base: state.base, rows}) + '\n', {flag: 'wx', mode: 0o600, flush: true});
+      fs.renameSync(temp, file);
+    } finally { fs.rmSync(temp, {force: true}); }
   }
 }

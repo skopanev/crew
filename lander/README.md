@@ -20,7 +20,7 @@ An invalid record or an inaccessible folder gives `GATE_GUARD_UNAVAILABLE` for t
 If a verified full report shows failed tests and local diagnosis returns `GATE_INTERRUPTED`, Lander saves the cases for the merged tips.
 For a new test file, it records only tips that contain the file. The record does not assign fault.
 Before a claim, Lander prefers independent units if the batch still meets the minimum, anchor and urgency rules.
-A candidate with a recorded tip must pass a local sample of the saved cases before another full gate.
+On the same target commit, a candidate with a recorded tip must pass a local sample of the saved cases before another full gate.
 This includes changed batches, reduced groups and resumed gates. A sample alone cannot authorize a push.
 The records use the same guard version. They apply to new interruptions only.
 

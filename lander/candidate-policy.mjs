@@ -25,14 +25,27 @@ export function cachedPrepush(repo, base, heads) {
   return prepushRefusal(saved, repo, heads, base) ? saved.prepushFailure : null;
 }
 
+export function targetLookup(repo, signal) {
+  let target;
+  return async () => {
+    const ref = 'refs/heads/' + repo.targetBranch;
+    target ??= promisify(execFile)('git', ['-C', repo.path, 'ls-remote', 'origin', ref],
+      {signal, timeout:10000, env:{...process.env, GIT_TERMINAL_PROMPT:'0'}})
+      .then(({stdout}) => stdout.trim().split('\t')).catch(() => []);
+    const [base, name] = await target;
+    signal?.throwIfAborted();
+    return name === ref ? base : undefined;
+  };
+}
+
 // Check the target only for a known unresolved set. A changed head bypasses the refusal immediately.
-export function priorBuildRefusal(repo, signal) {
-  const cached = cachedRefusal(repo, signal);
+export function priorBuildRefusal(repo, signal, lookup = targetLookup(repo, signal)) {
+  const cached = cachedRefusal(repo, lookup);
   if (repo?.interruptedGateGuard === undefined) return cached;
   return async heads => gateHold(repo, heads) || cached?.(heads);
 }
 
-function cachedRefusal(repo, signal) {
+function cachedRefusal(repo, lookup) {
   const folder = reviewRoot(repo);
   if (folder && !fs.existsSync(path.join(folder, 'inputs'))) return;
   if (!folder && !repo?.redCandidateCache) return;
@@ -42,17 +55,11 @@ function cachedRefusal(repo, signal) {
   const refused = new Set(Object.values(cache ?? {}).filter(row => ['BUILD_FAILED', 'PREPUSH_FAILED', 'BATCH_INTERACTION', 'GATE_INCOMPLETE'].includes(row?.code) && row.buildKey)
     .map(row => row.buildKey));
   if (!folder && !refused.size) return;
-  let target;
   return async heads => {
     const key = buildKey(repo, heads);
     if (!folder && !refused.has(key)) return false;
-    const ref = 'refs/heads/' + repo.targetBranch;
-    target ??= promisify(execFile)('git', ['-C', repo.path, 'ls-remote', 'origin', ref],
-      {signal, timeout:10000, env:{...process.env, GIT_TERMINAL_PROMPT:'0'}})
-      .then(({stdout}) => stdout.trim().split('\t')).catch(() => []);
-    const [base, name] = await target;
-    signal?.throwIfAborted();
-    if (!base || name !== ref) return false;
+    const base = await lookup();
+    if (!base) return false;
     if (folder) {
       try {
         const tree = fs.readFileSync(inputFile(folder, base, heads), 'utf8');
