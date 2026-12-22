@@ -1,8 +1,8 @@
 // A checked branch waits for target integration. It does not complete its Tasks.
 import {isDeepStrictEqual} from 'node:util';
 import {api, batchRequest} from './joppa-common.mjs';
-import {writeOutcome} from './outcome-write.mjs';
-import {rebuildPublication} from './rebuild-publication.mjs';
+import {writeOutcome, confirmedOutcome} from './outcome-write.mjs';
+import {rebuildPublication, guardRebuild} from './rebuild-publication.mjs';
 import {saveNode} from './joppa-nodes.mjs';
 import {requireCurrentRepair, clearRepairMarkers} from './repair-delivery.mjs';
 import {branchSuccessStatus} from './branch-outcome.mjs';
@@ -38,6 +38,13 @@ export async function recordPendingDelivery({run, objects, sha, branch, runId, p
     ...(saved ? saved.pushed_at ? {pushed_at: saved.pushed_at} : {} : {pushed_at: new Date().toISOString()})};
   const changes = {...run.config.pendingDeliveryData, assignee: undefined, commit: sha,
     repository: run.repository.id, delivery};
+  if (saved && run.claim?.ticket?.rebuild) {
+    const read = (tool, args) => api(run.config, run.joppaWorker, tool, {...args, workspace: run.workspace});
+    if (await confirmedOutcome(run, read, result, sha, branch, runId, true)) {
+      persist();
+      return;
+    }
+  }
   const replacement = await rebuildPublication(run, objects, sha, branch);
   const markers = node => {
     const previous = node.document?.data?.delivery ?? node.data?.delivery ?? {};
@@ -60,13 +67,13 @@ export async function recordPendingDelivery({run, objects, sha, branch, runId, p
   const commandsFor = nodes => nodes.map(node => saveNode(node,
     {...overtimeTerminalFields(run, node), ...changes, ...markers(node)},
     `Checked branch ${branch} at ${sha} waits for target ${run.repository.targetBranch}. Run: ${runId}`));
-  const commands = [...commandsFor(objects), ...resets];
+  const commands = [...commandsFor(objects), ...guardRebuild(replacement, resets)];
   if (run.pendingDeliveryRequest) {
     require(isDeepStrictEqual(run.pendingDeliveryRequest.operations.map(row => row.command), commands),
       'Saved branch handoff differs from the checked publication; inspect its receipt');
   } else run.pendingDeliveryRequest = batchRequest(run, commands);
   persist();
-  await writeOutcome(run, 'pendingDeliveryRequest', persist, refresh, nodes => commandsFor(nodes).map(command => ({command})));
+  await writeOutcome(run, 'pendingDeliveryRequest', persist, replacement ? undefined : refresh, nodes => commandsFor(nodes).map(command => ({command})));
   const tasks = [];
   for (const node of objects) {
     const current = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address: node.address,

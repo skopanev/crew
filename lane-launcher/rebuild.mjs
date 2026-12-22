@@ -52,7 +52,7 @@ function rules(config, evidence) {
 const fingerprints = profiles => profiles.map(({scopeHash, moduleHash}) => ({scopeHash, moduleHash}));
 
 // Check both profiles even if they reference the same executable module.
-async function replay(config, evidence, read, candidate) {
+async function replay(config, evidence, read, candidate, live) {
   const profiles = rules(config, evidence);
   for (const {profile} of profiles) {
     const {original, recorded} = evidence, detail = {};
@@ -62,12 +62,18 @@ async function replay(config, evidence, read, candidate) {
     need(!await admissionAllowed(row, profile, read, detail) && detail.reasonCode === recorded.code && !detail.threshold,
       'Admission no longer reproduces the original refusal');
     if (!candidate) continue;
-    const control = structuredClone(row), data = control.document.data;
+    const control = structuredClone(live), data = control.document.data;
+    control.revision = live.current_revision;
+    control.parent = live.document.parent;
+    control.title = data.title || live.address;
+    data.stage = original.document.data.stage;
+    delete data.assignee;
     data.delivery = {state: 'pending', head: candidate.commit, branch: candidate.branch, target: evidence.plan.target};
     data.commit = candidate.commit;
     delete data.tester;
     control.data = data;
-    need(await admissionAllowed(control, profile, read), 'Admission refused the new candidate');
+    need(!excludedNodeTag(control, profile.exclude_tags) && await selectedMatches({call: read}, profile, control) &&
+      await admissionAllowed(control, profile, read), 'Admission refused the new candidate');
   }
   const stamps = fingerprints(profiles);
   need(equal(stamps, fingerprints(rules(config, evidence))), 'Admission rules changed during replay');
@@ -137,7 +143,7 @@ export async function rebuildOperations(config, address, read) {
     {command: {op: 'note', target: address, id, text: JSON.stringify({source_revision: node.current_revision,
       refusal: plan.admission.code, rejection: review.rejection, reservation: review.manifest, rules: stamps, base})}},
   ];
-  return {request_id: id, operations};
+  return {request_id: hash(JSON.stringify([config.workspace, operations])), operations};
 }
 
 // Load the prior revision. Never trust a copied review or a Task-supplied path.
@@ -158,18 +164,19 @@ export async function rebuildContext(config, node, read) {
     repairContract(node, policy, true) === repairContract(source, policy, true), 'Rebuild source, rules or contract changed');
   const ticket = {proof: delivery.rebuild, refusal: plan.admission.code, rejection: review.rejection,
     source: plan.delivery.head, findings: review.findings, tests: versions(tests)};
-  return {ticket, source, evidence, stamps};
+  return {ticket, source, evidence, stamps, tests};
 }
 
 export async function checkRebuildCandidate(config, node, candidate, exchange, read) {
-  const {ticket, source, evidence, stamps} = await rebuildContext(config, node, read);
+  const {ticket, source, evidence, stamps, tests: added} = await rebuildContext(config, node, read);
   const {plan, review, prior, repo} = evidence, {commit, branch, tree, base} = candidate;
-  await parentFor(config, node, read);
+  const parent = await parentFor(config, node, read);
   need(candidate.repository === repo.id && [base, commit, tree].every(oid) && text(branch) &&
     ![plan.delivery.branch, plan.target].includes(branch) &&
     ![base, plan.delivery.head, review.candidate, review.repair].includes(commit) &&
     [plan.admission, ...prior].every(old => old.fix !== commit && old.tree !== tree),
   'Expected a fresh candidate and branch');
+  await repositoryGit(config, repo, ['check-ref-format', 'refs/heads/' + branch]);
   need(exchange.candidate?.head === commit && exchange.candidate.tree === tree &&
     exchange.rebuild?.proof === ticket.proof && exchange.rebuild.base === base &&
     exchange.rebuild.branch === branch && review.seats.every(seat => Object.hasOwn(exchange.reviews, seat)) &&
@@ -182,9 +189,9 @@ export async function checkRebuildCandidate(config, node, candidate, exchange, r
   need(Array.isArray(closed) && closed.length === review.findings.length &&
     review.findings.every(({seat, finding}) => closed.some(row => row.seat === seat &&
       row.id === finding.id && text(row.evidence))), 'Every rejection finding needs closure evidence');
-  need(equal(await replay(config, evidence, read, candidate), stamps), 'Admission rules drifted');
+  need(equal(await replay(config, evidence, read, candidate, node), stamps), 'Admission rules drifted');
   await verifyPins(config, repo, {...plan, base});
-  return {source, ticket};
+  return {source, ticket, guards: [parent, ...added]};
 }
 
 export async function checkRebuildClaim(run, node, count, read) {

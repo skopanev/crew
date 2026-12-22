@@ -511,3 +511,24 @@ Keep transport, storage and unexpected errors separate. Never convert a failed w
 
 Use tags, stages, counters and verified receipts to decide eligibility and recovery.
 Keep reports available as evidence. Never interpret report names or instructions as state changes.
+
+### Rebuild after a rejected review
+
+Use `rebuild.mjs` only from a trusted workflow. Keep the archived branch, reviews and reservations read-only.
+Set `repairDelivery.rebuild.rejections` to the absolute review directory.
+Set `repairDelivery.rebuild.lander` to the active Lander file.
+Set `repairDelivery.rebuild.originalLanderHash` to the SHA-256 of the archived settings file in `admission-returns`.
+The admission scope and executable must match the saved decision.
+
+1. Inspect the source with `readRejection(config, node)`. This does not authorize a return.
+2. Call `await rebuildOperations(config, address, read)` with a workspace reader.
+   Persist the batch before submission. Retry an uncertain result with the identical request.
+   A held parent blocks the transition. The batch keeps the attempt count and removes the old Tester pointer.
+3. Build one Task on a fresh branch from the current target. Use `claim.ticket.rebuild` for the refusal and review findings.
+4. Bind independent reviews to the new commit and tree in `exchange.json`.
+   Set `exchange.rebuild` to `{proof, base, branch, closed, tests}` using the proof from the claim.
+   Include one `{seat, id, evidence}` per finding in `closed`.
+   Include one `{address, revision, evidence}` per added Test in `tests`. Use an empty array when there are none.
+5. Call `await checkRebuildCandidate(config, node, candidate, exchange, read)` before Tester admission and again before push.
+   Use the verified checkout values `{repository, commit, tree, branch, base}` and the frozen review.
+   Only a fresh Tester pass can publish the replacement. The publication checks the target and both branches again.
