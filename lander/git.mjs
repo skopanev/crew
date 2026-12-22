@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {candidatePolicy, reducedRefusal} from './candidate-policy.mjs';
+import {probeInterrupted} from './batch-interaction.mjs';
+import {branchUnits, candidatePolicy, reducedRefusal} from './candidate-policy.mjs';
 import {evaluateCandidate} from './candidate-checks.mjs';
 import {checkBranch} from './branch-check.mjs';
 import {parallelBranchSettings} from './parallel-branches.mjs';
@@ -97,6 +98,9 @@ export function check(state, repo, heads, root, premerged = false) {
     return {passed:false, commit, tree, infrastructure:'GATE_BUDGET_LOW'};
   };
   if (!enoughTime()) return noBudget();
+  const blocked = probeInterrupted(state, repo, heads, root, commit, tree, {git, prepare, runGate, read, write});
+  if (blocked) return {passed: false, commit, tree, ...blocked};
+  if (!enoughTime()) return noBudget();
   saveCandidate(state, repo, heads, root);
   const checks = path.join(root, 'checks');
   fs.mkdirSync(checks, {recursive:true});
@@ -118,15 +122,6 @@ export function check(state, repo, heads, root, premerged = false) {
   (state.fullCheckHistory ??= []).push(checked);
   if (!checked.passed && !checked.infrastructure && !checked.prepushFailure) (state.redFullChecks ??= {})[tree] = checked;
   return checked;
-}
-function branchUnits(heads) {
-  const units = new Map();
-  for (const item of heads) {
-    const key = item.branch || item.address;
-    if (!units.has(key)) units.set(key, []);
-    units.get(key).push(item);
-  }
-  return [...units.values()];
 }
 function branchTips(state, heads) {
   return branchUnits(heads).flatMap(unit => unit.filter((item, index) => !unit.some((other, otherIndex) =>

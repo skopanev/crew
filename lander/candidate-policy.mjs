@@ -83,6 +83,16 @@ export function reducedRefusal(state, repo, heads, tree) {
   } catch { return; }
 }
 
+export function branchUnits(heads) {
+  const units = new Map();
+  for (const item of heads) {
+    const key = item.branch || item.address;
+    if (!units.has(key)) units.set(key, []);
+    units.get(key).push(item);
+  }
+  return [...units.values()];
+}
+
 export function candidatePolicy(state, repo, heads, check, git) {
   if (reviewRoot(repo)) {
     delete state.testOwner;
@@ -95,11 +105,7 @@ export function candidatePolicy(state, repo, heads, check, git) {
     throw new Error('redCandidateCache must name an absolute file');
   }
   // A changed target, candidate or check configuration invalidates the remembered refusal.
-  const units = new Map();
-  for (const item of heads) {
-    const unit = item.branch || item.address;
-    units.set(unit, [...(units.get(unit) ?? []), item]);
-  }
+  const entries = branchUnits(heads);
   const branchKey = unit => digest(['incomplete-branch-v1', state.base,
     unit.map(({address, branch, head}) => [address, branch, head]).sort(), gateSettings(repo), process.env.CREW_WORKFLOW_HASH || '']);
   let red = {};
@@ -108,7 +114,7 @@ export function candidatePolicy(state, repo, heads, check, git) {
     catch (error) { if (error.code !== 'ENOENT') console.error('Lander red candidate cache unreadable'); }
     if (!red || typeof red !== 'object' || Array.isArray(red)) red = {};
   }
-  const excluded = {}, entries = [...units.values()];
+  const excluded = {};
   for (const unit of entries) {
     const saved = red[branchKey(unit)];
     if (saved?.type === 'incomplete-branch-v1' && Array.isArray(saved.proof?.tasks) &&

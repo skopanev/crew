@@ -17,6 +17,13 @@ Lander checks again before the claim and before it builds a candidate.
 Other sets remain eligible. The guard does not change the batch limits or mark a branch as failed.
 An invalid record or an inaccessible folder gives `GATE_GUARD_UNAVAILABLE` for the affected selection.
 
+If a verified full report shows failed tests and local diagnosis returns `GATE_INTERRUPTED`, Lander saves the cases for the merged tips.
+For a new test file, it records only tips that contain the file. The record does not assign fault.
+Before a claim, Lander prefers independent units if the batch still meets the minimum, anchor and urgency rules.
+A candidate with a recorded tip must pass a local sample of the saved cases before another full gate.
+This includes changed batches, reduced groups and resumed gates. A sample alone cannot authorize a push.
+The records use the same guard version. They apply to new interruptions only.
+
 Use `importInterruption(config, repo, runId)` from `lander/interrupted-gate.mjs` to seed a private folder before activation.
 Pass the dispatcher config, the repository with its guard and the full run directory name.
 Import the oldest matching runs first. The function keeps the first record.

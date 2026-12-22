@@ -1,7 +1,8 @@
 // A full gate can stop after the merge omitted some inputs. Keep the original delivery set.
 import fs from 'node:fs';
 import path from 'node:path';
-import {createHash} from 'node:crypto';
+import {failedTestsByFile} from './failure-attribution.mjs';
+import {createHash, randomUUID} from 'node:crypto';
 import {read, require} from '../planning-joppa/common.mjs';
 import {readLanderInput} from '../planning-joppa/lander-input.mjs';
 
@@ -104,4 +105,42 @@ export function importInterruption(config, repo, id) {
   require(assignment?.workspace === config.workspace && items.length === summary.batch_size &&
     JSON.stringify(items.map(item => item.address)) === JSON.stringify(summary.tasks), 'Incomplete assignment');
   return rememberInterruption(repo, deliveryHeads(repo, items), id);
+}
+
+// The failed cases require a local probe. They never identify a defective branch.
+function probeFile(repo, head) {
+  return holdFile(repo, [head]) + '.probe';
+}
+
+export function pendingCases(repo, heads) {
+  const cases = [];
+  if (repo.interruptedGateGuard !== undefined) for (const head of new Set(heads)) {
+    const file = probeFile(repo, head);
+    const stat = fs.lstatSync(file, {throwIfNoEntry: false});
+    if (!stat) continue;
+    require(stat.isFile(), 'Invalid probe file');
+    const rows = read(file);
+    require(Array.isArray(rows) && rows.length && rows.every(row => row?.outcome === 'fail' &&
+      failedTestsByFile([row]).has(row.file)), 'Invalid probe cases');
+    cases.push(...rows);
+  }
+  return failedTestsByFile(cases);
+}
+
+export function rememberDiagnosis(state, repo, heads, failures, git) {
+  const entry = (ref, file) => git(state.checkout, '--literal-pathspecs', 'ls-tree', ref, '--', file);
+  const existing = new Set([...failures.keys()].filter(file => entry(state.base, file)));
+  for (const head of new Set(heads)) {
+    // A branch without a new test file cannot reproduce those cases on the original target.
+    const cases = pendingCases(repo, [head]);
+    for (const [file, names] of failures) {
+      if (!existing.has(file) && !entry(head, file)) continue;
+      cases.set(file, new Set([...(cases.get(file) ?? []), ...names]));
+    }
+    if (!cases.size) continue;
+    const rows = [...cases].flatMap(([file, names]) => [...names].map(test => ({file, test, outcome: 'fail'})));
+    const file = probeFile(repo, head), temp = file + '.' + randomUUID();
+    fs.writeFileSync(temp, JSON.stringify(rows) + '\n', {flag: 'wx', mode: 0o600, flush: true});
+    fs.renameSync(temp, file);
+  }
 }

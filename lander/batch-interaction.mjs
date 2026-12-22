@@ -1,7 +1,8 @@
 // A red combination is not proof that each of its independently green branches is defective.
 import path from 'node:path';
 import {gateBudget} from './gate-runner.mjs';
-import {sampleCommand, verifiedRows} from './branch-check.mjs';
+import {pendingCases} from './interrupted-gate.mjs';
+import {checkBranch, sampleCommand, verifiedRows} from './branch-check.mjs';
 
 // Removing the only branch that added a test file leaves no focused command to run.
 // Verify the original failure, its reproduction and the isolated pass before spending the full gate.
@@ -81,9 +82,13 @@ export function resolveBatchFailure(state, repo, heads, failed, root, failures, 
   const run = (group, deadline) => {
     if (state.checkDeadline && state.checkDeadline - Date.now() < 60000)
       return {passed: false, infrastructure: 'GATE_BUDGET_LOW'};
-    const merged = merge(state, group, repo);
-    if (merged.infrastructure) return {...merged, passed: false};
     const original = group === heads;
+    // Keep ignored setup files only on the exact clean checkout from the verified full gate.
+    const reuse = original && git(state.checkout, 'rev-parse', 'HEAD') === full.commit &&
+      git(state.checkout, 'rev-parse', 'HEAD^{tree}') === tree &&
+      !git(state.checkout, 'status', '--porcelain', '--untracked-files=all');
+    const merged = reuse ? {} : merge(state, group, repo);
+    if (merged.infrastructure) return {...merged, passed: false};
     if (original && (merged.conflict || git(state.checkout, 'rev-parse', 'HEAD^{tree}') !== tree))
       return {passed: false, infrastructure: 'GATE_INTERRUPTED'};
     let result = merged.conflict ? {passed: false, conflict: merged.conflict} : sample(group, deadline);
@@ -118,6 +123,7 @@ export function resolveBatchFailure(state, repo, heads, failed, root, failures, 
   const full = helpers.interaction.full;
   const fullError = verifyBatchReport(state, repo, full, failures, helpers, true);
   if (fullError) return reject(fullError, full);
+  helpers.interaction.verified = true;
   const combined = run(heads);
   if (combined.infrastructure === 'GATE_INCOMPLETE') return stop(combined.infrastructure, combined);
   if (combined.infrastructure) return {accepted: [], failed, pending: combined.infrastructure, checked: combined};
@@ -199,4 +205,24 @@ export function resolveBatchFailure(state, repo, heads, failed, root, failures, 
   persist();
   return {accepted: remaining, failed, checked,
     deferred: unit.map(({address}) => ({address, reason: 'BATCH_INTERACTION'}))};
+}
+
+// Recheck the current merged tree before spending another full gate, including on resume.
+export function probeInterrupted(state, repo, heads, root, commit, tree, helpers) {
+  if (repo.interruptedGateGuard === undefined || !heads.length) return;
+  let failures;
+  try { failures = pendingCases(repo, heads.map(item => item.head)); }
+  catch { return {infrastructure: 'GATE_GUARD_UNAVAILABLE'}; }
+  if (!failures.size) return;
+  if (repo.failureReviewFolder || !(repo.failureSampleCommand || repo.notReproduced?.command))
+    return {infrastructure: 'GATE_GUARD_UNAVAILABLE'};
+  state.branchChecks ??= [];
+  const sample = checkBranch({...state, combinedSample: true}, repo, root, state.base,
+    heads.map(item => item.address), failures, helpers);
+  if (sample.infrastructure) return sample;
+  const error = sample.commit !== commit || helpers.git(state.checkout, 'rev-parse', 'HEAD') !== commit
+    ? 'GATE_INTERRUPTED' : verifyBatchReport(state, repo, sample, failures, {...helpers, interaction: {full: {tree}}}, false);
+  if (error) return {...sample, passed: false, infrastructure: error};
+  if (!sample.passed) return {...sample, interactionRefusal: 'BATCH_INTERACTION',
+    probe: [...failures].map(([file, names]) => [file, [...names]])};
 }

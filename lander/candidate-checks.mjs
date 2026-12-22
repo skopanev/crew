@@ -1,3 +1,4 @@
+import {rememberDiagnosis} from './interrupted-gate.mjs';
 import {mergeUnits} from './merge-units.mjs';
 import {evidenceGate} from './failure-review.mjs';
 import fs from 'node:fs';
@@ -73,8 +74,13 @@ function diagnoseFiles(heads, failed, full, failures, introduced) {
   const sample = (group, sampleDeadline) => checkBranch(group === heads
     ? {...sampling, combinedSample: true} : {...state, sampleDeadline},
     repo, root, state.base, group.map(item => item.address), failures);
-  return resolveBatchFailure(state, repo, heads, failed, root, failures, {...helpers, interaction, sample,
+  const tips = state.mergeOrder;
+  const result = resolveBatchFailure(state, repo, heads, failed, root, failures, {...helpers, interaction, sample,
     isolate: combined => isolateFiles(heads, failed, failures, sampling, interaction, combined)});
+  if (repo.interruptedGateGuard && interaction.verified && result.pending === 'GATE_INTERRUPTED' &&
+      !state.fullCheckHistory.some(row => row.attempt === result.checked?.attempt))
+    rememberDiagnosis(state, repo, tips.map(item => item.head), failures, git);
+  return result;
 }
 // Continue with reduced groups only if the target and isolated branches cannot explain the failure.
 function isolateFiles(heads, failed, failures, sampling, interaction, combined) {
@@ -141,6 +147,12 @@ function checkedCandidate(state, repo, heads, root, options = {}) {
   if (repo.failureReviewFolder) return evidenceGate(state, repo, accepted, failed, root, helpers,
     confirmation ? null : remaining => checkedCandidate(state, repo, remaining, root, {confirmation: true}));
   const checked = check(state, repo, accepted, root, true);
+  if (checked.probe && !repo.stopAfterReproduction && !confirmation && !afterSamples) {
+    const failures = new Map(checked.probe.map(([file, names]) => [file, new Set(names)]));
+    const introduced = introducedTests(state, checked.commit, failures, git);
+    const isolated = isolateFiles(accepted, failed, failures, {...state, introducedTests: introduced}, {}, checked);
+    if (isolated) return isolated;
+  }
   if (checked.interactionRefusal) return {accepted: [], failed, checked, pending: checked.interactionRefusal};
   if (checked.prepushFailure) return {accepted: [], failed, checked, pending: 'PREPUSH_FAILED'};
   if (checked.compilerFailure) {
