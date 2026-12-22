@@ -110,7 +110,7 @@ try {
       'Audit runs must stay outside source repositories');
   }
   require(!config.roots || Array.isArray(config.roots) && config.roots.every(text), 'Audit roots must be object addresses');
-  const models = {AUDIT_MODEL: config.audit_model || 'gpt-6.1-sol', REVIEW_MODEL: config.review_model || 'claude-sonnet-5-5'};
+  const models = {AUDIT_MODEL: config.audit_model || 'gpt-6.1-sol', REVIEW_MODEL: config.review_model || 'claude-sonnet-5-6'};
   if (args.includes('--dry-run')) {
     console.log(JSON.stringify({workflow: 'audit', workspace: config.workspace, roots: config.roots || 'workspace',
       models, publication: !args.includes('--no-publish'),

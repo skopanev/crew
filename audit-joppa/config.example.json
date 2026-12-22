@@ -21,7 +21,7 @@
     "owner": "user-id"
   },
   "audit_model": "gpt-6.1-sol",
-  "review_model": "claude-sonnet-5-5",
+  "review_model": "claude-sonnet-5-6",
   "context": {
     "url": "https://joppa.example.com/api/data",
     "workspace": "context-workspace",

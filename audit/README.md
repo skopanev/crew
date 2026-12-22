@@ -8,7 +8,7 @@ It skips missing implementation, missing tests and unsupported preferences.
 Helper code and implementation choices need no separate specification entry.
 
 Graph: `prepare → audit → review → finish`. No findings skip the review stage.
-The auditor uses `gpt-6.1-sol` with high effort. An independent `claude-sonnet-5-5` reviewer checks each proposed finding.
+The auditor uses `gpt-6.1-sol` with high effort. An independent `claude-sonnet-5-6` reviewer checks each proposed finding.
 The launch configuration can change both models. Rules come from the configured Joppa context process.
 The rules enter each model stage. They do not depend on a hook before each tool call.
 Both agents use the existing shared CBM index through the same native server as planning and development.

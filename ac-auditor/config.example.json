@@ -68,7 +68,7 @@
     "FINDER_ONE_MODEL": "gpt-6.2-sol",
     "FINDER_TWO_MODEL": "gpt-6.1-sol",
     "FINDER_THREE_MODEL": "gemini-4-carbon-high",
-    "JUDGE_MODEL": "claude-opus-5-5",
+    "JUDGE_MODEL": "claude-opus-5-6",
     "RETURNS_LIMIT": "3",
     "STUCK_TAG": "stuck",
     "PASS_STAGE": "to_prepare",

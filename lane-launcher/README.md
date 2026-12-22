@@ -87,7 +87,7 @@ A custom workflow must read these options itself.
   "scout": false,
   "reviewers": [
     {"harness": "codex", "model": "gpt-6.1-sol", "flag": "--dangerously-bypass-hook-trust"},
-    {"harness": "claude-code", "model": "claude-sonnet-5-5", "slug": "correctness", "flag": "--settings", "settings": "/tmp/lane-settings.json"}
+    {"harness": "claude-code", "model": "claude-sonnet-5-6", "slug": "correctness", "flag": "--settings", "settings": "/tmp/lane-settings.json"}
   ]
 }
 ```
