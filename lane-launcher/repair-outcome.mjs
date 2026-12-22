@@ -72,13 +72,14 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
     const stage = defect || terminal ? policy.defectTaskStage : task.document.data.stage;
     need(infrastructure || defect || terminal || typeof stage === 'string' && stage.length &&
       [run.config.joppa.filter.data.stage].flat().includes(stage), 'repair needs the configured implementation stage');
+    const {infrastructureHoldTag: tag, infrastructureFailureLimit: limit} = run.config;
     const commands = [infrastructure
-      ? infrastructureSave(task, origin.signal, finding, run.config.infrastructureHoldTag)
+      ? infrastructureSave(task, origin.signal, finding, tag, limit)
       : saveNode(task, {...overtimeTerminalFields(run, task), assignee: undefined, ...(terminal ? {} : failedRepairChanges(run.config, task, source)),
         stage}, 'Release this repair claim and preserve the original pending branch.')];
     const update = commands[0].data;
     const stop = infrastructure
-      ? infrastructureStop(task, origin.signal || 'LANE_STARTUP_FAILED', update.infra_failures, run.config.infrastructureHoldTag)
+      ? infrastructureStop(task, origin.signal || 'LANE_STARTUP_FAILED', update.infra_failures, tag, limit)
       : repairStop(task, policy, update[policy.attemptField]?.count);
     const parentStage = scope && !terminal ? policy.planStage : policy.returnStage;
     if (defect || terminal) {

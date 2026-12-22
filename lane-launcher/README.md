@@ -341,6 +341,11 @@ The batch records the proof on the Task and AC, sends the AC to `planStage` and 
 It counts one attempt. Without `planStage`, a scope finding follows the existing repair path.
 The attempt budget covers this Task across branch heads. A successful pending handoff preserves the count.
 An exhausted repair stays pending. A failed final attempt adds the configured excluded tag to the owning AC.
+Set `infrastructureFailureLimit` to a positive safe integer to control the Task counter `infra_failures`.
+The launcher defaults to 3 when the setting is absent. Use the same explicit value in any adapter that updates this counter.
+Ordinary lanes and delivery repairs use the limit from the run configuration. A preexisting checkout still stops selection immediately.
+The setting does not change the repair budget or a Tester's internal retries.
+
 Infrastructure stops also use the owning AC. The same batch records one AC note per affected group.
 The note identifies the Tasks, stop condition, run and recovery check. Preserve all Task counters and branch evidence.
 Exclude the parent tag during selection and recheck the AC before starting work and publishing results.

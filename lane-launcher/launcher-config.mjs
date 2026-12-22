@@ -16,6 +16,7 @@ import {validateSelectionNotify} from './selection-notify.mjs';
 import {validatePreLaunch} from './pre-launch.mjs';
 import {validateDispatchGate} from './dispatch-gate.mjs';
 import {validateHostMaintenance} from './host-maintenance.mjs';
+import {infrastructureLimit} from './failure-exit.mjs';
 import {validateEngine} from './engine-version.mjs';
 import {validateReadyBranches} from './ready-branches.mjs';
 
@@ -31,6 +32,7 @@ export function configFrom(file, env = process.env, {dryRun = false, bytes = nul
     stateDir: path.join(os.homedir(), '.medulla/lane-launcher'),
     herdr: env.HERDR_BIN_PATH || 'herdr', herdrWorkspace: env.HERDR_WORKSPACE_ID,
     ...(bytes ? JSON.parse(bytes.toString('utf8')) : read(file))};
+  infrastructureLimit(config.infrastructureFailureLimit);
   requireLaneRuntimeReady(config);
   // Saved run state records the source; operator recovery checks it.
   config.source = 'joppa';
