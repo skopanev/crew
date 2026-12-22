@@ -19,13 +19,16 @@ export function validateDispatchGate(config) {
       args.some(arg => typeof arg !== 'string' || arg.includes('\0')) || !args[0].trim())) {
     throw new Error('dispatchGate must be a command argument array');
   }
+  if (config.dispatchGateCandidates !== undefined && typeof config.dispatchGateCandidates !== 'boolean')
+    throw new Error('dispatchGateCandidates must be true or false');
+  if (config.dispatchGateCandidates && !args) throw new Error('dispatchGateCandidates requires dispatchGate');
   const seconds = config.dispatchGateTimeoutSeconds ?? 60;
   if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 2147483) {
     throw new Error('dispatchGateTimeoutSeconds must be 1 to 2147483');
   }
 }
 
-export async function runDispatchGate(config, {dir = config.stateDir, ...options} = {}) {
+export async function runDispatchGate(config, {dir = config.stateDir, candidate, ...options} = {}) {
   if (config.dispatchGate == null) return;
   const log = path.join(dir, 'dispatch-gate.log');
   const start = fs.statSync(log, {throwIfNoEntry: false})?.size || 0;
@@ -34,8 +37,9 @@ export async function runDispatchGate(config, {dir = config.stateDir, ...options
     fs.mkdirSync(dir, {recursive: true, mode: 0o700});
     await runHostHook(config, dir, {...options, args: config.dispatchGate,
       seconds: config.dispatchGateTimeoutSeconds ?? 60, name: 'dispatch-gate', prefix: 'DISPATCH_GATE',
+      hookEnv: {DISPATCH_GATE_PARENT_EXCLUSIONS: '1', DISPATCH_GATE_CANDIDATE: JSON.stringify(candidate)},
       validate: () => validateDispatchGate(config)});
-    return parseExclusions(outputLines(log, start));
+    return parseExclusions(outputLines(log, start), {candidate: Boolean(candidate)});
   } catch (error) {
     let fd;
     try {

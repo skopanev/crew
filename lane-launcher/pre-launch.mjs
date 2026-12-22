@@ -22,7 +22,7 @@ export function validatePreLaunch(config) {
 const refusal = (code, message) => Object.assign(new Error(`${code}: ${message}`), {code});
 
 export async function runHostHook(config, dir, {args, seconds, name, prefix, validate,
-  signal, announce = () => {}, logDir = dir}) {
+  signal, announce = () => {}, logDir = dir, hookEnv = {}}) {
   const logFile = path.join(logDir, name + '.log');
   let fd, timer, child, failure;
   const stop = (code, message) => {
@@ -42,7 +42,7 @@ export async function runHostHook(config, dir, {args, seconds, name, prefix, val
     const started = performance.now();
     const [command, ...argv] = args;
     child = spawn(command, argv, {cwd: dir, detached: true, stdio: ['ignore', fd, fd],
-      env: {...process.env, CREW_DISPATCHER_ID: config.id, CREW_RUN_DIR: dir}});
+      env: {...process.env, ...hookEnv, CREW_DISPATCHER_ID: config.id, CREW_RUN_DIR: dir}});
     signal?.addEventListener('abort', abort, {once: true});
     timer = setTimeout(() => stop(prefix + '_TIMEOUT', `host command exceeded ${seconds}s`), seconds * 1000);
     if (signal?.aborted) abort();

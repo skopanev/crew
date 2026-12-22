@@ -66,7 +66,7 @@ export async function tick(config, display = null, {signal, select = nextTask} =
     availability: countsState.nativeAvailability, idle: countsState.idle, paint, labels: config.idle_reason_labels}).join('\n'));
   if (active >= config.limit) { if (display) display.message = ''; return; }
   const preparationIssues = [];
-  const selected = await select(config, {freeSlots: 1, exclusions, accept: async (candidate, {worker, read}) => {
+  const selected = await select(config, {freeSlots: 1, exclusions, signal, accept: async (candidate, {worker, read}) => {
     if (!config.launchLanes) return true;
     const prepared = {config, workspace: config.workspace, task: candidate.id, tasks: candidate.tasks,
       executionId: executionId(candidate.id), joppaWorker: worker};

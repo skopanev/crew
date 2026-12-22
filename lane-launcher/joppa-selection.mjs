@@ -1,7 +1,8 @@
 import {api, executionId} from './joppa-common.mjs';
 import {alive} from './runtime.mjs';
 import {repairCandidate, checkRepairAttempt} from './repair-delivery.mjs';
-import {excludeQuery} from './dispatch-exclusions.mjs';
+import {runDispatchGate} from './dispatch-gate.mjs';
+import {excludeQuery, gateCandidate, nodeExclusions} from './dispatch-exclusions.mjs';
 import {taskQuery} from './task-filter.mjs';
 import {selectionPages} from '../planning-joppa/urgent.mjs';
 import {taskRepositoryChoice} from './task-contract.mjs';
@@ -36,7 +37,7 @@ function refusedDelivery(address, delivery) {
     return {'delivery.branch': [branch]};
 }
 
-export async function nextTask(config, {freeSlots = config.limit ?? 1, accept = async () => true, exclusions} = {}) {
+export async function nextTask(config, {freeSlots = config.limit ?? 1, accept = async () => true, exclusions, signal} = {}) {
   const worker = config.joppa.workers[0];
   const read = (tool, args) => api(config, worker, tool, {workspace: config.workspace, ...args});
   const selectionIssues = [], candidates = [];
@@ -45,11 +46,13 @@ export async function nextTask(config, {freeSlots = config.limit ?? 1, accept = 
     dependencyIssues: [], selectionIssues});
   if (freeSlots <= 0) return result();
   let query = taskQuery(config, {limit: 1, exclusions});
+  const excluded = nodeExclusions(exclusions);
   const pages = () => selectionPages(read, query, {selectionIssues, paginate: true, config});
   const refused = new Set();
   let iterator = pages(), restarts = 0, cursor = false;
   for (;;) {
     let next;
+    signal?.throwIfAborted();
     try { next = await iterator.next(); }
     catch (error) {
       // A slow refusal can expire the next cursor. Keep both the exclusions and the refused addresses.
@@ -70,6 +73,7 @@ export async function nextTask(config, {freeSlots = config.limit ?? 1, accept = 
       require(text(row.address) && Number.isSafeInteger(row.revision) && row.revision > 0,
         'Task selection needs a full address and revision');
       if (refused.has(row.address)) continue;
+      if (excluded.matches(row.address, row.parent)) { refused.add(row.address); continue; }
       const parentIssue = parentStateIssue(row);
       if (parentIssue) { selectionIssues.push({task: row.address, revision: row.revision, ...parentIssue}); continue; }
       const data = {...(batchField(row, 'data') ?? {})};
@@ -88,6 +92,15 @@ export async function nextTask(config, {freeSlots = config.limit ?? 1, accept = 
       catch (error) { selectionIssues.push({task: row.address, revision: row.revision, code: error.code || 'REPOSITORY_INVALID', message: error.message}); continue; }
       const candidate = {id: row.address, title: row.title, revision: row.revision, repository: repository.id,
         tasks: [{address: row.address, revision: row.revision, title: row.title}]};
+      if (config.dispatchGateCandidates) {
+        const identity = gateCandidate(row.address, row.parent);
+        excluded.add(await runDispatchGate(config, {candidate: identity, signal}));
+        signal?.throwIfAborted();
+        if (excluded.matches(row.address, row.parent)) {
+          refused.add(row.address);
+          continue;
+        }
+      }
       const accepted = await accept(candidate, {worker, read});
       if (!accepted) {
         // A slow preflight can outlive the cursor. Restart only for a specific refused delivery.

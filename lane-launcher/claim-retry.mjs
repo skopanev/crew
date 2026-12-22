@@ -5,15 +5,19 @@ import {nodeAssignee} from './joppa-nodes.mjs';
 import {JoppaTransportError} from './mcp-client.mjs';
 import path from 'node:path';
 import {runDispatchGate} from './dispatch-gate.mjs';
-import {excludedData} from './dispatch-exclusions.mjs';
+import {excludedData, gateCandidate, nodeExclusions} from './dispatch-exclusions.mjs';
 
-async function checkExclusions(run, request, exclusions, signal) {
-  if (!Object.values(exclusions ?? {}).some(values => values.length)) return;
+async function checkExclusions(run, request, exclusions, options) {
+  const {signal} = options;
+  const checkCandidate = run.config.dispatchGateCandidates;
+  if (!checkCandidate && !Object.values(exclusions ?? {}).some(values => values.length)) return;
+  const excluded = nodeExclusions(exclusions);
+  const fields = ['revision', 'present', 'data'];
+  if (checkCandidate || exclusions.$parent?.length) fields.push('parent');
   for (const {command} of request.operations) {
     const address = `${command.kind}:${command.id}`;
     let node;
-    try { node = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address,
-      fields: ['revision', 'present', 'data']}, {signal}); }
+    try { node = await api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address, fields}, {signal}); }
     catch (cause) {
       signal?.throwIfAborted();
       throw Object.assign(new Error('DISPATCH_GATE_EXCLUSIONS_UNAVAILABLE: current Task read failed', {cause}),
@@ -24,7 +28,14 @@ async function checkExclusions(run, request, exclusions, signal) {
       throw Object.assign(new Error('DISPATCH_GATE_EXCLUSIONS_UNAVAILABLE: current Task data is required'),
         {code: 'DISPATCH_GATE_EXCLUSIONS_UNAVAILABLE'});
     }
-    if (excludedData(node.document.data, exclusions)) {
+    const {parent, data} = node.document;
+    let blocked = excluded.matches(address, parent) || excludedData(data, exclusions);
+    if (checkCandidate && !blocked) {
+      const candidate = gateCandidate(address, parent);
+      excluded.add(await runDispatchGate(run.config, {...options, candidate}));
+      blocked = excluded.matches(address, parent);
+    }
+    if (blocked) {
       throw Object.assign(new Error('DISPATCH_GATE_EXCLUDED: selected Task matches current gate exclusions'),
         {code: 'DISPATCH_GATE_EXCLUDED'});
     }
@@ -61,8 +72,9 @@ export async function sendClaim(run, persist, {signal, announce = () => {}, requ
   let ambiguous = false;
   for (let attempt = 0; ; attempt++) {
     signal?.throwIfAborted();
-    const exclusions = await runDispatchGate(run.config, {dir: path.dirname(run.runFolder), signal, announce});
-    await checkExclusions(run, request, exclusions, signal);
+    const options = {dir: path.dirname(run.runFolder), signal, announce};
+    const exclusions = await runDispatchGate(run.config, options);
+    await checkExclusions(run, request, exclusions, options);
     signal?.throwIfAborted();
     if (!run.claimRequest) { run.claimRequest = request; persist(); }
     try { await mutateTasks(run, run.claimRequest, {signal}); return; }

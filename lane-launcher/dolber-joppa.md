@@ -75,19 +75,39 @@ Set `dispatchGate` to check admission before Task selection and each Task claim 
 {"dispatchGate":["/absolute/bin/check-admission","/absolute/project/config.json"],"dispatchGateTimeoutSeconds":60}
 ```
 
-A successful gate can print one JSON line with native data exclusions:
+A successful general check can print one JSON line with exclusions.
 
 ```json
-{"selection_exclusions":{"repository":["sample-repository"]}}
+{"selection_exclusions":{"repository":["sample-repository"],"$address":["task:example1"],"$parent":["ac:example2"]}}
 ```
 
-Keys are data field names without the `data.` prefix. Values are arrays of unique nonempty strings.
-The engine adds these constraints to `data_none` in the original Task query and each tier.
+Use arrays of unique nonempty strings. The engine sets `DISPATCH_GATE_PARENT_EXCLUSIONS=1` for all gate calls.
+The reserved keys `$address` and `$parent` match the full Task address and the full direct parent address.
+Either match skips the Task. The engine continues in queue order.
+Other keys name data fields without the `data.` prefix. This includes `address` and `parent`.
+The engine adds only data constraints to `data_none` in the original Task query and each tier.
 It preserves configured filters, repository definitions, order and the single lane limit.
 Before each claim attempt, the gate runs again. The engine checks fresh selected Task data against its exclusions.
 An excluded retry preserves any existing ambiguous claim request for inspection. It does not mark that claim as rejected.
-An absent record or an empty object preserves existing behavior. Duplicate or malformed exclusion records stop admission.
+The general check permits an absent record or empty object. Duplicate or malformed exclusion records stop admission.
 Nonzero gate exits retain the existing global refusal and diagnostic behavior.
+
+Set `dispatchGateCandidates: true` to check each eligible Task before preflight, including preview.
+The default is false. This option requires `dispatchGate`.
+The general check runs first without `DISPATCH_GATE_CANDIDATE`.
+For a candidate, the engine calls the same command with this extra environment variable.
+
+```sh
+DISPATCH_GATE_CANDIDATE='{"$address":"task:example1","$parent":"ac:example2"}'
+```
+
+Return one JSON record with only node exclusions, for example `{"selection_exclusions":{"$parent":["ac:example2"]}}`.
+Return `{"selection_exclusions":{}}` to allow the candidate. Exit with code zero in both cases.
+A missing record, a data key or a command failure stops the current selection or claim.
+The engine remembers exclusions during one search. It skips other Tasks under an excluded parent without another command.
+Each claim attempt repeats the general check and reads the current Task.
+If the general check permits the Task, the command checks its current address and parent again.
+An exclusion at this point stops that claim. The next cycle starts a new search.
 
 Crew executes the argument array directly. Omit it or set it to `null` to keep the existing behavior.
 The selection check runs before `nextTask`, including preview and dry-run.
@@ -99,7 +119,7 @@ Both output streams append to `dispatch-gate.log` in that directory, with mode `
 `dispatchGateTimeoutSeconds` defaults to 60 and accepts integers from 1 to 2147483.
 A timeout or interruption kills the command's process group.
 A nonzero exit, execution error, timeout or interruption prevents the selection or claim attempt.
-Selection refusal reads no Task queue and reserves no lane. The next dispatcher cycle can check again.
+A failed general check stops selection before the queue search. Candidate checks reserve no lane. The next dispatcher cycle can check again.
 First claim refusal saves no claim request and leaves no uncertain Task reservation.
 A refused retry preserves the saved claim request and its uncertain reservation after a lost response.
 The error names are `DISPATCH_GATE_FAILED`, `DISPATCH_GATE_TIMEOUT` and `DISPATCH_GATE_ABORTED`.
