@@ -634,5 +634,6 @@ A unique path in a failed report or a test fixture can select the first sample.
 Only a verified failure can exclude a branch. An incomplete sibling sample does not cancel that proof.
 Lander saves the remaining addresses, branches, heads and required cases in the runs folder before the next full gate.
 The queue and the worker must agree on every saved member. A missing or changed member blocks the continuation.
+The record keeps the original run and all its pinned inputs. The original branch count must meet the configured minimum.
 Only the exact continuation can start below the minimum size. New batches keep their configured minimum.
 A successful full gate must also confirm the saved cases before landing.

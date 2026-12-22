@@ -1,4 +1,4 @@
-import {finishRemaining} from './batch-continuation.mjs';
+import {confirmRemaining, finishRemaining} from './batch-continuation.mjs';
 import {checkClock, checkEnd} from './check-clock.mjs';
 import {guardedCandidate} from './interrupted-gate.mjs';
 import {branchReturn} from './branch-return.mjs';
@@ -76,13 +76,13 @@ function output(state, landed = []) {
     reason: (reason + compilerNote).slice(0, 2000)}});
 }
 function select(state, repo) {
-  const check = () => candidate(state, repo, state.pins.filter(item => !state.proven?.includes(item.address)), root);
+  const check = () => candidate(state, repo, state.continuation?.items ?? state.pins.filter(item => !state.proven?.includes(item.address)), root);
   const selected = repo.interruptedGateGuard === undefined ? check() :
     guardedCandidate(state, repo, settings().items, path.basename(process.env.MEDULLA_RUN_DIR), check);
   const deferred = new Map([...(state.deferred || []), ...selected.deferred].map(item => [item.address, item]));
-  // Refused inputs never enter pins. Rebuilds replace only failures of pinned candidates.
+  confirmRemaining(state, selected);
   const pinned = new Set(state.pins.map(item => item.address));
-  const refused = Object.entries(state.failed || {}).filter(([address]) => !pinned.has(address) || state.proven?.includes(address));
+  const refused = Object.entries(state.failed || {}).filter(([address]) => !pinned.has(address) || state.continuation?.excluded.includes(address) || state.proven?.includes(address));
   Object.assign(state, selected, {failed: {...Object.fromEntries(refused), ...selected.failed}, deferred:[...deferred.values()]});
   state.pins = state.pins.filter(item => !deferred.has(item.address));
 }
@@ -90,7 +90,7 @@ function build() {
   const started = Date.now(), {repo, items, assignment} = settings(), clock = checkClock(repo, started, Number(process.env.MEDULLA_TIMEOUT_S));
   const state = {...create(repo, process.env.WORKTREE_ROOT, process.env.MEDULLA_RUN_ID),
     repository: repo.id, pins: [], failed: {}, rebuilds: 0,
-    ...clock, requiredCases:assignment.continuation?.required};
+    ...clock, continuation:assignment.continuation, requiredCases:assignment.continuation?.required};
   write(stateFile, state); saveHistory();
   state.base = targetHead(state);
   for (const [index, item] of items.entries()) {

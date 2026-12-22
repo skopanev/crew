@@ -15,6 +15,25 @@ export function continuationFile(config, repository) {
   return path.join(config.runs_folder, '.batch-continuation-' + digest([config.workspace, repository]) + '.json');
 }
 
+function exactRemainder(config, data) {
+  const {original, items, excluded} = data;
+  if (!Array.isArray(original) || !original.every(p => address(p?.address) && text(p.branch) && oid(p.head)) ||
+      new Set(original.map(p => p.address)).size !== original.length) return false;
+  const count = new Set(original.map(p => p.branch)).size;
+  if (count < (config.batch.min_size ?? 1) || count > config.batch.size) return false;
+  const keep = original.filter(p => !excluded.includes(p.address));
+  return keep.length === items.length && keep.length + excluded.length === original.length &&
+    keep.every(p => items.some(i => i.address === p.address && i.branch === p.branch && i.head === p.head));
+}
+
+export function confirmRemaining(state, selected) {
+  if (!state.continuation || !selected.accepted?.length) return;
+  const pins = state.continuation.items;
+  if (selected.checked?.passed !== true || pins.length !== selected.accepted.length ||
+      pins.some(p => !selected.accepted.some(i => i.address === p.address && i.branch === p.branch && i.head === p.head)))
+    Object.assign(selected, {accepted:[], pending:'CONTINUATION_CHANGED'});
+}
+
 function valid(config, repository, data) {
   const repo = config.repositories?.find(item => item.id === repository);
   return data?.schema === 1 && data.workspace === config.workspace && data.repository === repository &&
@@ -23,7 +42,8 @@ function valid(config, repository, data) {
     Array.isArray(data.items) && data.items.length && data.items.every(p => address(p?.address) && text(p.branch) && oid(p.head)) &&
     new Set(data.items.map(p => p.branch)).size <= config.batch.size &&
     Array.isArray(data.excluded) && data.excluded.length && data.excluded.every(address) &&
-    new Set([...data.excluded, ...data.items.map(p => p.address)]).size === data.excluded.length + data.items.length;
+    new Set([...data.excluded, ...data.items.map(p => p.address)]).size === data.excluded.length + data.items.length &&
+    exactRemainder(config, data);
 }
 
 export function readContinuation(config, repository) {
@@ -53,15 +73,20 @@ export function rememberRemaining(state, items, cases) {
   const {repository, target, base} = state;
   if (!continuationFile(config, repository)) return;
   const prior = readContinuation(config, repository);
-  const excluded = [...new Set([...(prior?.excluded ?? []), ...Object.keys(state.failed)])].sort();
-  const required = state.requiredCases;
-  saveContinuation(config, {schema:1, workspace:config.workspace, repository, target, base,
-    source_run:path.basename(process.env.MEDULLA_RUN_DIR), excluded, items, required});
+  if (digest(prior) !== digest(state.continuation ?? null)) throw new Error('Continuation changed during checks');
+  const original = prior?.original ?? state.pins;
+  if (new Set(original.map(p => p.branch)).size < (config.batch.min_size ?? 1)) return;
+  const excluded = original.filter(p => !items.some(i => i.address === p.address)).map(p => p.address).sort();
+  const record = {schema:1, workspace:config.workspace, repository, target, base:prior?.base ?? base,
+    source_run:prior?.source_run ?? path.basename(process.env.MEDULLA_RUN_DIR), original, excluded, items,
+    required:state.requiredCases};
+  saveContinuation(config, record);
+  state.continuation = record;
 }
 
 export function finishRemaining(config, state, done) {
   const record = readContinuation(config, state.repository);
-  if (!record) return;
+  if (!record || digest(record) !== digest(state.continuation ?? null)) return;
   if (record.items.every(p => done.has(p.address) || state.failed[p.address] === 'BRANCH_GATE_FAIL'))
     fs.rmSync(continuationFile(config, state.repository));
 }
