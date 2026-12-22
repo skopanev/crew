@@ -89,11 +89,28 @@ async function parentFor(config, node, read) {
   return parent;
 }
 
-function marker(config, source, evidence, stamps) {
+async function addedTests(read, node, {added}) {
+  if (!added.length) return [];
+  need(added.length <= 97, 'Too many changes for a guarded rebuild');
+  const {types} = (await read('joppa_tree', {})).schema;
+  const tests = [];
+  for (const address of added) {
+    const test = await read('joppa_objects', {address, fields: PARENT_DETAIL_FIELDS});
+    need(test.address === address && test.historical === false && test.document.present === true &&
+      types[test.kind]?.role === 'test' && !nodeAssignee(test) && test.document.parent === node.document.parent,
+    'Unknown, held or unrelated test');
+    requireCurrentParent(test);
+    tests.push(test);
+  }
+  return tests;
+}
+const versions = tests => tests.map(({address, current_revision: revision}) => ({address, revision}));
+
+function marker(config, source, evidence, stamps, tests) {
   const {plan, review} = evidence, {data} = source.document;
   const proof = hash(JSON.stringify([config.workspace, source.address, source.current_revision, source.document.parent,
     data.delivery.admission_return.digest, plan.repairContract, data[config.repairDelivery.attemptField].count,
-    review.manifest, review.rejection, stamps]));
+    review.manifest, review.rejection, stamps, versions(tests)]));
   return {state: 'rebuild', rebuild: proof, source_revision: source.current_revision,
     source_branch: plan.delivery.branch, source_head: plan.delivery.head, target: plan.target};
 }
@@ -102,13 +119,13 @@ export async function rebuildOperations(config, address, read) {
   const node = await read('joppa_objects', {address, fields: PARENT_DETAIL_FIELDS});
   need(node.address === address && !nodeAssignee(node), 'Task changed or assigned');
   const evidence = readRejection(config, node), {plan, review, repo} = evidence;
-  const parent = await parentFor(config, node, read);
+  const parent = await parentFor(config, node, read), tests = await addedTests(read, node, evidence);
   const stamps = await replay(config, evidence, read);
   const target = await repositoryGit(config, repo, ['ls-remote', '--refs', 'origin', 'refs/heads/' + plan.target]);
   const base = target.split('\t')[0];
   need(oid(base), 'Missing current target');
   await verifyPins(config, repo, {...plan, base});
-  const delivery = marker(config, node, evidence, stamps), policy = config.repairDelivery;
+  const delivery = marker(config, node, evidence, stamps, tests), policy = config.repairDelivery;
   const patch = Object.fromEntries(Object.keys(policy.redData).map(key => [key, null]));
   const reason = 'Rebuild rejected delivery on a fresh branch. Retain the source branch and repair budget.';
   const id = 'rebuild-' + delivery.rebuild;
@@ -116,6 +133,7 @@ export async function rebuildOperations(config, address, read) {
     {command: saveNode(node, {...patch, delivery, tester: null, commit: null,
       tags: node.document.data.tags.filter(tag => tag !== policy.redTag)}, reason)},
     {command: saveNode(parent, {}, 'Guard the parent revision for the rebuild.')},
+    ...tests.map(test => ({command: saveNode(test, {}, 'Guard the added test revision.')})),
     {command: {op: 'note', target: address, id, text: JSON.stringify({source_revision: node.current_revision,
       refusal: plan.admission.code, rejection: review.rejection, reservation: review.manifest, rules: stamps, base})}},
   ];
@@ -132,13 +150,14 @@ export async function rebuildContext(config, node, read) {
   const source = {...saved, current_revision: revision}, policy = config.repairDelivery;
   const evidence = readRejection(config, source), {plan, review} = evidence;
   const stamps = fingerprints(rules(config, evidence));
-  need(equal(delivery, marker(config, source, evidence, stamps)) && !data.commit &&
+  const tests = await addedTests(read, node, evidence);
+  need(equal(delivery, marker(config, source, evidence, stamps, tests)) && !data.commit &&
     equal(data[policy.attemptField], saved.document.data[policy.attemptField]) &&
     data.priority === saved.document.data.priority && !data.tags?.includes(policy.redTag) &&
     Object.keys(policy.redData).every(key => !Object.hasOwn(data, key)) &&
     repairContract(node, policy, true) === repairContract(source, policy, true), 'Rebuild source, rules or contract changed');
   const ticket = {proof: delivery.rebuild, refusal: plan.admission.code, rejection: review.rejection,
-    source: plan.delivery.head, findings: review.findings};
+    source: plan.delivery.head, findings: review.findings, tests: versions(tests)};
   return {ticket, source, evidence, stamps};
 }
 
@@ -156,7 +175,10 @@ export async function checkRebuildCandidate(config, node, candidate, exchange, r
     exchange.rebuild.branch === branch && review.seats.every(seat => Object.hasOwn(exchange.reviews, seat)) &&
     Object.values(exchange.reviews).every(row => row.verdict === 'CLEAR' && row.tree === tree &&
       Array.isArray(row.findings) && !row.findings.length), 'Missing independent review of the new tree');
-  const closed = exchange.rebuild.closed;
+  const {closed, tests} = exchange.rebuild;
+  need(Array.isArray(tests) && tests.length === ticket.tests.length &&
+    ticket.tests.every(test => tests.some(row => row.address === test.address &&
+      row.revision === test.revision && text(row.evidence))), 'Missing review of an added test');
   need(Array.isArray(closed) && closed.length === review.findings.length &&
     review.findings.every(({seat, finding}) => closed.some(row => row.seat === seat &&
       row.id === finding.id && text(row.evidence))), 'Every rejection finding needs closure evidence');

@@ -93,9 +93,18 @@ export function readRejection(config, node) {
   const root = archiveRoot(policy), ref = delivery.admission_return;
   const {plan, original, receipt, recorded} = decision(root, ref, config, address);
   const {admission, revision} = plan, attempt = data[policy.attemptField];
+  const before = original.document.data.implements, after = data.implements;
+  const added = [];
+  if (!equal(before, after)) {
+    need(Array.isArray(before) && Array.isArray(after) && after.length > before.length &&
+      new Set(after).size === after.length && after.every(text) &&
+      equal(after.filter(id => before.includes(id)), before), 'Test links must be a strict extension');
+    added.push(...after.filter(id => !before.includes(id)));
+  }
+  const comparable = added.length ? {...node, document: {...node.document, data: {...data, implements: before}}} : node;
   need(equal(delivery, {...plan.delivery, admission_return: ref}) && original.document.parent === parent &&
     equal(tester, original.document.data.tester) && data.priority === original.document.data.priority &&
-    repairContract(original, policy) === plan.repairContract && repairContract(node, policy) === plan.repairContract &&
+    repairContract(original, policy) === plan.repairContract && repairContract(comparable, policy) === plan.repairContract &&
     digest(admission.scopeHash) && admission.config === opts.lander && plan.target === delivery.target &&
     Number.isSafeInteger(revision) && node.current_revision > revision && admission.limit === policy.maxAttempts &&
     Number.isSafeInteger(admission.used) && admission.used >= 0 && attempt?.count === admission.used + 1 &&
@@ -115,5 +124,5 @@ export function readRejection(config, node) {
   }
   need(entry.plan.revision === original.current_revision, 'Missing initial decision');
   const review = rejection(opts.rejections, address, plan, repo, node.current_revision);
-  return {plan, original, recorded, prior, review, repo};
+  return {plan, original, recorded, prior, review, repo, added};
 }
