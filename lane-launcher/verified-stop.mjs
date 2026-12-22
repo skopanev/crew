@@ -9,6 +9,8 @@ import {checkAttempt} from './pressure-outcome.mjs';
 export function verifiedStop(run, dir, proof, rows, nativeId, exchange) {
   const {native, artifacts, journal, outcome} = proof;
   const control = run.hostStartup.control;
+  need(typeof nativeId === 'string' && /^[a-zA-Z0-9_-]+$/.test(nativeId) &&
+    run.pressureHold.snapshot.sha256 === sha(''), 'expected a native run with an empty patch');
   directory(path.join(control, 'hold'));
   const route = [
     ['prepare', 'READY', 0], ['create_worktree', 'READY', 0],
@@ -31,7 +33,8 @@ export function verifiedStop(run, dir, proof, rows, nativeId, exchange) {
   let previous = 0;
   for (const [index, {row, guard}] of calls.entries()) {
     const a = row.binding, step = rows[index + 1], time = Date.parse(guard.observed_at);
-    need(a.folder === native && a.run === nativeId && a.seat === null && a.step === step.step &&
+    need(typeof a.uuid === 'string' && typeof a.attempt === 'string' && typeof guard.observed_at === 'string' &&
+      a.folder === native && a.run === nativeId && a.seat === null && a.step === step.step &&
       a.node === step.node && a.name === (index ? 'codex' : 'crew-host-exec') &&
       row.code === step.rc && row.signal === null, 'guard invocation differs');
     checkAttempt(a, step);
