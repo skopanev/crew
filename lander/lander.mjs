@@ -1,3 +1,4 @@
+import {guardedCandidate} from './interrupted-gate.mjs';
 import {branchReturn} from './branch-return.mjs';
 import {confirmConflicts} from './merge-units.mjs';
 import {reviewNote} from './failure-review.mjs';
@@ -73,7 +74,9 @@ function output(state, landed = []) {
 }
 // Deferred units stay outside this run's push fence and every target rebuild.
 function select(state, repo) {
-  const selected = candidate(state, repo, state.pins, root);
+  const check = () => candidate(state, repo, state.pins, root);
+  const selected = repo.interruptedGateGuard === undefined ? check() :
+    guardedCandidate(state, repo, settings().items, path.basename(process.env.MEDULLA_RUN_DIR), check);
   const deferred = new Map([...(state.deferred || []), ...selected.deferred].map(item => [item.address, item]));
   // Refused inputs never enter pins. Rebuilds replace only failures of pinned candidates.
   const pinned = new Set(state.pins.map(item => item.address));

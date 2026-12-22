@@ -21,9 +21,10 @@ export async function beforeClaim(config, items, anchor, parents, remaining = []
   const {batch, repositories} = config;
   if (batch.by !== 'data.repository' || batch.unit_field !== 'data.delivery.branch' || !Array.isArray(repositories)) return items;
   const repo = repositories.find(item => item.id === batchField(anchor, batch.by));
-  if (!repo?.prepushFailure && !repo?.stopAfterReproduction) return items;
+  if (!repo?.prepushFailure && !repo?.stopAfterReproduction && repo?.interruptedGateGuard === undefined) return items;
   const blocked = priorBuildRefusal(repo);
   const reason = blocked && await blocked(batchHeads(items));
+  if (reason === 'GATE_GUARD_UNAVAILABLE' || typeof reason === 'string' && reason.startsWith('GATE_INTERRUPTED ')) return {pending: reason};
   if (reason === 'GATE_INCOMPLETE') {
     // Continue the same admission scan. Keep the selected branch and the full branch count.
     const unit = item => batchField(item, batch.unit_field);

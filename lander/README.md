@@ -1,5 +1,30 @@
 # Lander
 
+## Prevent a repeat after a full gate interruption
+
+Set `interruptedGateGuard` on each repository that needs protection. Create a private, writable folder outside checkouts and run folders first.
+Use a batch grouped by `data.repository` with `data.delivery.branch` as its unit.
+
+```json
+{"interruptedGateGuard":{"version":"1","folder":"/absolute/private/interruptions"}}
+```
+
+A full gate that returns `GATE_INTERRUPTED` saves the run ID for the original set of unique delivery heads.
+The key includes the repository ID, target branch and guard version. It ignores order, merge results and target commit changes.
+Preflight failures, timeouts and failed tests do not create this record.
+The dispatcher skips a matching batch and shows `GATE_INTERRUPTED` with the original run ID.
+Lander checks again before the claim and before it builds a candidate.
+Other sets remain eligible. The guard does not change the batch limits or mark a branch as failed.
+An invalid record or an inaccessible folder gives `GATE_GUARD_UNAVAILABLE` for the affected selection.
+
+Use `importInterruption(config, repo, runId)` from `lander/interrupted-gate.mjs` to seed a private folder before activation.
+Pass the dispatcher config, the repository with its guard and the full run directory name.
+Import the oldest matching runs first. The function keeps the first record.
+It needs a closed history entry, a confirmed release and the original assignment with full gate evidence.
+It can use retained evidence if the owner file identifies the original run.
+Do not infer missing heads from merge order. After a verified fix, change the guard version explicitly to allow a new attempt.
+Keep the folder and version stable during normal operation. Existing workers use their saved config.
+
 ## Return one held branch
 
 Use this command only for a closed `GATE_INCOMPLETE` run with a confirmed release.

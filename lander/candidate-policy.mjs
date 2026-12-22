@@ -1,3 +1,4 @@
+import {gateHold} from './interrupted-gate.mjs';
 import {reviewRoot, inputFile} from './failure-review.mjs';
 import fs from 'node:fs';
 import {execFile} from 'node:child_process';
@@ -6,8 +7,10 @@ import path from 'node:path';
 import {createHash, randomUUID} from 'node:crypto';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const buildKey = (repo, heads) => digest(['compiler-isolation-v1', repo, heads.toSorted()]);
-const candidateKey = (base, repo, heads) => digest([base, heads.toSorted(), repo]);
+// Changing the interruption guard must not invalidate unrelated failure evidence.
+const gateSettings = ({interruptedGateGuard, ...settings}) => settings;
+const buildKey = (repo, heads) => digest(['compiler-isolation-v1', gateSettings(repo), heads.toSorted()]);
+const candidateKey = (base, repo, heads) => digest([base, heads.toSorted(), gateSettings(repo)]);
 const prepushRefusal = (saved, repo, heads, base) => {
   const proof = saved?.prepushFailure, policy = repo.prepushFailure;
   return saved?.code === 'PREPUSH_FAILED' && policy && proof && proof.version === policy.version &&
@@ -24,6 +27,12 @@ export function cachedPrepush(repo, base, heads) {
 
 // Check the target only for a known unresolved set. A changed head bypasses the refusal immediately.
 export function priorBuildRefusal(repo, signal) {
+  const cached = cachedRefusal(repo, signal);
+  if (repo?.interruptedGateGuard === undefined) return cached;
+  return async heads => gateHold(repo, heads) || cached?.(heads);
+}
+
+function cachedRefusal(repo, signal) {
   const folder = reviewRoot(repo);
   if (folder && !fs.existsSync(path.join(folder, 'inputs'))) return;
   if (!folder && !repo?.redCandidateCache) return;
@@ -92,7 +101,7 @@ export function candidatePolicy(state, repo, heads, check, git) {
     units.set(unit, [...(units.get(unit) ?? []), item]);
   }
   const branchKey = unit => digest(['incomplete-branch-v1', state.base,
-    unit.map(({address, branch, head}) => [address, branch, head]).sort(), repo, process.env.CREW_WORKFLOW_HASH || '']);
+    unit.map(({address, branch, head}) => [address, branch, head]).sort(), gateSettings(repo), process.env.CREW_WORKFLOW_HASH || '']);
   let red = {};
   if (file) {
     try { red = JSON.parse(fs.readFileSync(file, 'utf8')); }

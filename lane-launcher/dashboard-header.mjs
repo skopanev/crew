@@ -15,6 +15,7 @@ export function reasonCounts(rows, key = 'reason') {
 }
 
 function reasonText(code, value, labels) {
+  if (code.startsWith('GATE_INTERRUPTED ') || code === 'GATE_GUARD_UNAVAILABLE') return code;
   const match = /^(\d+)[>/](\d+)$/.exec(String(value));
   const fields = {count: value, current: match?.[1] || value, limit: match?.[2] || ''};
   const label = labels[code];
@@ -58,7 +59,9 @@ export function dashboardHeader({step, running, limit, pace, availability, idle 
   const blockers = reasons.filter(([code]) => !['COUNT_ERROR', 'SUMMARY_READ_ERROR', 'CHECKING', 'NO_WORK', 'SELECTING'].includes(code));
   blockers.sort((a, b) => weight(b[1]) - weight(a[1]));
   let text;
-  if (caps.length) text = reasonText(...caps[0], labels);
+  const hold = reasons.find(([code]) => code.startsWith('GATE_INTERRUPTED ') || code === 'GATE_GUARD_UNAVAILABLE');
+  if (hold) text = reasonText(...hold, labels);
+  else if (caps.length) text = reasonText(...caps[0], labels);
   else if (Number(total) > 0) text = `starting next run${limit - running > 1 ? 's' : ''}`;
   else if (blockers.length) text = reasonText(...blockers[0], labels);
   else if (total === 0 || total === '0') text = 'no work in queue';
