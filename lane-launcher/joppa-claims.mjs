@@ -14,6 +14,7 @@ import {sourceGapTags, sourceGapInstructions} from './source-gap.mjs';
 import {filteredTasks, validateTaskFilter} from './task-filter.mjs';
 import {claimRefused} from './joppa-errors.mjs';
 import {sendClaim} from './claim-retry.mjs';
+import {checkRebuildClaim, rebuilding} from './rebuild.mjs';
 import {validateRepairTask, attachDeliveryRepair, repairCandidate} from './repair-delivery.mjs';
 import {verifyReadyBranch} from './ready-branches.mjs';
 import {PARENT_DETAIL_FIELDS, requireCurrentParent} from './parent-state.mjs';
@@ -23,8 +24,7 @@ import {nativeLaneVariables} from './native-variables.mjs';
 export {contextLive, heldBy, released, releaseTasks, releaseTaskClaims, guardTaskClaims} from './claim-guard.mjs';
 const require = (condition, message) => { if (!condition) throw Object.assign(new Error(message), {claimValidation:true}); };
 const kindOf = object => object.address.slice(0, object.address.indexOf(':'));
-const read = (run, address, fields = PARENT_DETAIL_FIELDS) =>
-  api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address, fields});
+const read = (run, address, fields = PARENT_DETAIL_FIELDS) => api(run.config, run.joppaWorker, 'joppa_objects', {workspace: run.workspace, address, fields});
 export async function claimTask(run, persist, runId, options = {}) {
   if (run.dependencyFailureRequest) {
     if (!options.preflight) await mutateTasks(run, run.dependencyFailureRequest);
@@ -35,6 +35,7 @@ export async function claimTask(run, persist, runId, options = {}) {
   require(tasks.length > 0 && tasks.length * FAILURE_OPERATIONS <= 100,
     'Repository package exceeds the Joppa 100-operation atomic batch limit; no Tasks claimed');
   require(new Set(tasks.map(task => task.address)).size === tasks.length, 'Repository package contains duplicate Tasks');
+  const reader = (tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args});
   let request = run.claimRequest, preparedRepository;
   try {
     validateTaskFilter(run.config);
@@ -47,7 +48,6 @@ export async function claimTask(run, persist, runId, options = {}) {
         if (!checked.has(address)) checked.set(address, read(run, address));
         return checked.get(address);
       };
-      const reader = (tool, args) => api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args});
       for (const task of tasks) {
         const object = await preflight(task.address);
         require(object?.address === task.address && current(object) &&
@@ -60,6 +60,7 @@ export async function claimTask(run, persist, runId, options = {}) {
         require([run.config.joppa.filter.data.stage].flat().includes(nodeStage(object)),
           `TASK_STAGE_CHANGED: ${task.address} no longer waits for implementation; no Tasks claimed`);
         await validateRepairTask(run.config, object, repairReader(reader, preflight));
+        await checkRebuildClaim(run, object, tasks.length, reader);
         selected.push(object);
       }
       const check = dependencyCheck((tool, args) => {
@@ -89,7 +90,7 @@ export async function claimTask(run, persist, runId, options = {}) {
         try {
           const input = taskInput(run.config, object, undefined, taskCovers(coversSpec(run.config, types, kindOf(object)), object));
           if (run.config.laneRuntime === 'host') nativeLaneVariables({...run, claim: {ticket: input.ticket}}, input.repo);
-          require(!input.ticket.readyBranch || !repairCandidate(run.config, object),
+          require(!input.ticket.readyBranch || !repairCandidate(run.config, object) && !rebuilding(object),
             'READY_BRANCH_INVALID: ready branch cannot replace a pending delivery repair');
           await verifyReadyBranch(run.config, input, tasks.length, run.deliveryBranch || 'ticket-' + run.executionId);
           preparedRepository ||= input.repo;
@@ -235,12 +236,11 @@ export async function claimTask(run, persist, runId, options = {}) {
   }
   run.claim.ticket = packageInput(run, inputs);
   run.repository = inputs[0].repo;
-  // Keep the original receipt fields for readers of single-Task runs.
   if (objects.length === 1) Object.assign(run.claim, run.claim.tasks[0]);
   if (objects.length === 1) attachDeliveryRepair(run, objects[0]);
+  if (objects.some(rebuilding)) run.claim.ticket.rebuild = await checkRebuildClaim(run, objects[0], objects.length, reader);
   if (gapTags) run.claim.ticket.sourceGap = sourceGapInstructions;
   if (sources.size) run.claim.ticket.sources = [...sources.values()].map(item => item.input);
-  // The lane refuses more distinct (AC, test) node saves than the completion batch can hold.
   run.claim.ticket = {...run.claim.ticket, bindingNodeLimit: packageBudget(objects.length, 0)};
   persist();
   await guardTaskClaims(run, persist);

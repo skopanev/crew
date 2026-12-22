@@ -2,6 +2,7 @@
 import {isDeepStrictEqual} from 'node:util';
 import {api, batchRequest} from './joppa-common.mjs';
 import {writeOutcome} from './outcome-write.mjs';
+import {rebuildPublication} from './rebuild-publication.mjs';
 import {saveNode} from './joppa-nodes.mjs';
 import {requireCurrentRepair, clearRepairMarkers} from './repair-delivery.mjs';
 import {branchSuccessStatus} from './branch-outcome.mjs';
@@ -37,10 +38,16 @@ export async function recordPendingDelivery({run, objects, sha, branch, runId, p
     ...(saved ? saved.pushed_at ? {pushed_at: saved.pushed_at} : {} : {pushed_at: new Date().toISOString()})};
   const changes = {...run.config.pendingDeliveryData, assignee: undefined, commit: sha,
     repository: run.repository.id, delivery};
+  const replacement = await rebuildPublication(run, objects, sha, branch);
   const markers = node => {
     const previous = node.document?.data?.delivery ?? node.data?.delivery ?? {};
     require(!Object.hasOwn(previous, 'group_return') && !Object.hasOwn(previous, 'admission_return'),
       'Archived returns cannot authorize publication');
+    if (replacement) {
+      require(node.address === replacement.node.address && node.current_revision === replacement.node.current_revision &&
+        isDeepStrictEqual(node.document.data, replacement.node.document.data), 'Recheck the rebuilt candidate after a change');
+      return replacement.patch;
+    }
     if (run.repairDelivery) {
       const patch = clearRepairMarkers(run.config, node, run.repairDelivery), policy = run.config.repairDelivery;
       require(!policy || patch[policy.attemptField].count <= policy.maxAttempts, 'Repair budget exceeded');
@@ -69,7 +76,7 @@ export async function recordPendingDelivery({run, objects, sha, branch, runId, p
       value === null ? !Object.hasOwn(data, key) : isDeepStrictEqual(data[key], value));
     require(current.address === node.address && current.historical === false && current.document.present === true &&
       !data.assignee && data.commit === sha && data.repository === run.repository.id &&
-      isDeepStrictEqual(data.delivery, delivery) && (!run.repairDelivery || matches(markers(node))) &&
+      isDeepStrictEqual(data.delivery, delivery) && (replacement ? matches(replacement.patch) : !run.repairDelivery || matches(markers(node))) &&
       matches(run.config.pendingDeliveryData),
     'Joppa did not confirm the pending branch handoff for every Task');
     tasks.push({address: node.address, status: 'pending', revision: current.current_revision});
