@@ -74,6 +74,10 @@ export async function inspectInterruptedLane(filename) {
   return {file, run, task, dir, checkout, sourcePath, native, source, stop, digest};
 }
 export async function recoverInterruptedLane(filename, apply = null) {
+  if (readRun(filename).result?.reasonCode === 'LANE_STARTUP_FAILED') {
+    const {recoverStartup} = await import('./startup-recovery.mjs');
+    return recoverStartup(path.resolve(filename), apply);
+  }
   let state = await inspectInterruptedLane(filename);
   const preview = {run: path.basename(state.dir), task: state.task.address, next: state.native.next,
     sourceHead: state.source.head, digest: state.digest, action: 'preserve source and release the original claim; keep stage and counters'};

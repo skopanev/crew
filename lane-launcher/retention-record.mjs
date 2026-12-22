@@ -159,3 +159,11 @@ export function terminalRecord(folder, config, locked = retentionLocks(), {befor
     tasks,
     reason_code: (dolber ? reasonCode(completionEvent(launch, launch.result, artifacts)) : result?.reason_code) || (success ? 'READY' : 'FAILED')};
 }
+
+export function workerStopped(run) {
+  const pid = run.worker?.pid, end = Date.parse(run.result.finishedAt);
+  if (!Number.isSafeInteger(pid) || pid <= 1 || pid > 0x7fffffff) return false;
+  if (!alive(pid)) return true;
+  const start = processStarts().get(pid);
+  return new Date(end).toISOString() === run.result.finishedAt && start > end && start <= Date.now();
+}

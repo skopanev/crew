@@ -277,6 +277,15 @@ A child workspace status is a display summary. It does not prove the parent AC p
 The dispatcher selects one executable Task per lane.
 Inspect a held terminal failure in its original launch and journal. Keep the claim and source intact.
 
+If a broker wrapper fails before a repair starts, select the released launch that created the empty clone.
+Run `bun run lane:recover /path/to/launch.json --dry-run`.
+Check the repair branch, Task revision and archive path.
+Stop the dispatcher before you use `bun run lane:recover /path/to/launch.json --apply DIGEST`.
+The command checks the preview again under the dispatcher lock.
+It moves the full clone to a private directory and writes `preserved.json` there.
+It keeps the Task, delivery, counters and launch record unchanged.
+If the archive exists without a receipt, inspect its plan and directory identity before further action.
+
 For a host restart before publication, use `bun run lane:recover /path/to/launch.json --dry-run`.
 The preview checks the original Task holder, source inode, Git state, journal and stopped writers.
 Apply the exact preview with `bun run lane:recover /path/to/launch.json --apply DIGEST`.

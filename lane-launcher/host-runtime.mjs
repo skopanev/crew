@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import {checkBroker} from './host-broker.mjs';
 import path from 'node:path';
 import {secretFileMapping} from './native-secret-files.mjs';
 import {failedScratchCleanupNames} from './terminal-scratch.mjs';
@@ -46,6 +48,14 @@ export function requireLaneRuntimeReady(config) {
   const agents = Object.keys(host.agents ?? {});
   need(agents.length > 0 && agents.every(name => ['codex', 'claude', 'opencode', 'agy'].includes(name)),
     'configure the required agent executables');
+  if (host.brokers !== undefined) {
+    need(host.brokers && typeof host.brokers === 'object' && !Array.isArray(host.brokers) &&
+      Object.keys(host.brokers).every(name => agents.includes(name)), 'brokers must name configured agents');
+    const checkout = path.resolve(config.worktreeRoot);
+    const scratch = fs.realpathSync(host.checkRoot ?? os.tmpdir()), brokerHome = fs.realpathSync(os.homedir());
+    for (const [name, settings] of Object.entries(host.brokers))
+      checkBroker(settings, {name, checkout, scratch, brokerHome});
+  }
   const overrides = host.agentPrefixes ?? {};
   need(overrides && typeof overrides === 'object' && !Array.isArray(overrides) &&
     Object.entries(overrides).every(([name, value]) => agents.includes(name) && command(value) && value.includes('{receipt}')),

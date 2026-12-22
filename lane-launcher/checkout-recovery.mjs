@@ -11,8 +11,7 @@ import {checkoutPath, laneGit} from './retained-checkout.mjs';
 import {readInitialSource} from './checkout-git.mjs';
 import {verifyHostCheckout} from './host-checkout.mjs';
 import {hostWriterGone} from './host-cleanup.mjs';
-import {processStarts} from './retention-record.mjs';
-import {alive} from './runtime.mjs';
+import {workerStopped} from './retention-record.mjs';
 
 const need = (ok, message) => { if (!ok) throw new Error('CHECKOUT_RECOVERY: ' + message); };
 const hash = data => createHash('sha256').update(data).digest('hex');
@@ -42,16 +41,7 @@ function gitEnvironment() {
 function gitFor(dir, options = {}) {
   return laneGit(dir, {env: gitEnvironment(), ...options});
 }
-
-function workerStopped(run) {
-  const pid = run.worker?.pid, end = Date.parse(run.result.finishedAt);
-  if (!Number.isSafeInteger(pid) || pid <= 1 || pid > 0x7fffffff) return false;
-  if (!alive(pid)) return true;
-  const start = processStarts().get(pid);
-  return new Date(end).toISOString() === run.result.finishedAt && start > end && start <= Date.now();
-}
-
-export function inspectStoppedCheckout(run, dir, lock) {
+function inspectClone(run, dir, folder, lock) {
   const checkout = checkoutPath(run), source = run.repository.path, owner = run.discardCheckout;
   const control = run.hostStartup?.control, saved = run.hostCheckout;
   const state = run.config.stateDir;
@@ -60,7 +50,7 @@ export function inspectStoppedCheckout(run, dir, lock) {
   'recovery storage must stay in the trusted state directory');
   need(run.config.laneRuntime === 'host' && run.config.discardFailedWorktree === true &&
     path.dirname(dir) === path.join(run.config.stateDir, 'runs') && path.dirname(control) === dir &&
-    run.runFolder === path.join(control, 'runs') && run.claim?.runId === path.basename(dir) &&
+    run.runFolder === folder && run.claim?.runId === path.basename(dir) &&
     run.claim.claimed === true && run.claim.id === run.executionId && run.claim.address === run.task &&
     run.claim.workspace === run.workspace && executionId(run.task) === run.executionId &&
     run.repositoryId === run.repository.id, 'run or claim identity differs');
@@ -78,13 +68,24 @@ export function inspectStoppedCheckout(run, dir, lock) {
   owned(source, true);
   const workerLock = path.join(dir, 'worker.lock');
   if (lock) identity(workerLock, lock);
-  need((lock || !stat(workerLock)) && workerStopped(run) && hostWriterGone(run),
-    'worker or writer state prevents recovery');
+  need((lock || !stat(workerLock)) && workerStopped(run), 'worker state prevents recovery');
   const git = gitFor(checkout);
   need(hash(git('remote', 'get-url', 'origin')) === proof.origin, 'checkout origin differs');
   return {checkout, git, source, proof};
 }
 
+export function inspectStoppedCheckout(run, dir, lock) {
+  need(hostWriterGone(run), 'writer state prevents recovery');
+  return inspectClone(run, dir, path.join(run.hostStartup.control, 'runs'), lock);
+}
+// Ownership and empty clone only. The caller must separately prove that startup stopped before spawn.
+export function inspectStartupClone(run, dir) {
+  const state = inspectClone(run, dir, path.join(dir, 'lane'));
+  checkInitialClone(run, state.checkout, state.git);
+  const {origin, sourceBase, fingerprint} = readInitialSource(state.source, state.proof.head, gitEnvironment(), true);
+  need(hash(origin) === state.proof.origin && sourceBase === state.proof.head, 'source changed');
+  return {...state, fingerprint};
+}
 function verifyOwner(run, dir, lock, timeout = false) {
   need(!stat(path.join(dir, 'deferred-cleanup.json')), 'cleanup receipt prevents recovery');
   const {checkout, git, source, proof} = inspectStoppedCheckout(run, dir, lock);
@@ -113,7 +114,6 @@ function checkInitialClone(run, checkout, git) {
   'expected one confirmed infrastructure release');
   verifyEmptyClone(run, checkout, git);
 }
-
 function verifyEmptyClone(run, checkout, git) {
   const proof = run.hostCheckout, dot = path.join(checkout, '.git');
   need(isDeepStrictEqual(fs.readdirSync(checkout), ['.git']) && !stat(path.join(dot, 'index')) &&
@@ -143,7 +143,6 @@ export function inspectInitialCheckout(run, dir, lock) {
   verifyEmptyClone(run, checkout, git);
   return {checkout, sourceConfig};
 }
-
 async function inspect(file) {
   const dir = path.dirname(file);
   need(path.basename(file) === 'launch.json' && !(owned(dir, true).mode & 0o077), 'select a private launch');
@@ -209,7 +208,6 @@ async function inspect(file) {
     'run or checkout changed during inspection');
   return {plan, digest: hash(JSON.stringify(plan)), state: run.config.stateDir, source: run.repository.path};
 }
-
 function syncDirectory(dir) {
   const fd = fs.openSync(dir, 'r');
   try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
