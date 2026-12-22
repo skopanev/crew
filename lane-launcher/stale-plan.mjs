@@ -41,7 +41,7 @@ export async function stalePlan(rt, adapter, address, revision) {
   const node = (address, revision) => readApi('joppa_objects', {address, ...(revision ? {revision} : {})});
   const task = await node(address), {data, parent: ac} = task.document, {tester, delivery} = data;
   need(task.address === address && task.kind === 'task' && task.current_revision === revision &&
-    !nodes.nodeAssignee(task) && nodes.nodeStage(task) === 'to_test' && nodes.nodePendingDelivery(task) &&
+    !nodes.nodeAssignee(task) && nodes.nodeStage(task) === 'to_test' && (nodes.nodePendingDelivery(task) || delivery?.state === 'repair') &&
     repairCandidate(dolber, task) && tester.state === 'stuck' && tester.lease === null && key64(tester.key) &&
     tester.reason === 'INFRA_RETRIES_EXHAUSTED' && tester.cause === 'CONNECTOR_EXIT', 'Different stopped Task');
   const {key} = tester, job = directory(path.join(config.state_dir, 'jobs', key));

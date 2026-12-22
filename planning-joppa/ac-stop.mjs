@@ -3,6 +3,7 @@ import {isDeepStrictEqual as equal} from 'node:util';
 import {require} from './common.mjs';
 import {saveNode} from '../lane-launcher/joppa-nodes.mjs';
 import {objectRead} from './context-reads.mjs';
+import {repairPatch} from '../lander/branch-return.mjs';
 import {repairBudget} from '../lander/repair-budget.mjs';
 import {addAcStops, repairStop, stopFields} from '../lane-launcher/ac-stop.mjs';
 
@@ -48,8 +49,8 @@ export async function landerStops(api, config, items, releases, run) {
   const budget = repairBudget(config);
   if (!budget) return [];
   const failed = config.vars?.FAILED_DATA;
-  require(config.retain_failed_delivery && Array.isArray(failed?.tags) && failed.tags.length &&
-    !failed.tags.includes(budget.exhausted_tag) && !Object.hasOwn(failed, budget.field) &&
+  require(config.retain_failed_delivery && failed && (!failed.tags || Array.isArray(failed.tags) &&
+    failed.tags.length && !failed.tags.includes(budget.exhausted_tag)) && !Object.hasOwn(failed, budget.field) &&
     parentTags(config).includes(budget.exhausted_tag), 'Missing guarded repair policy');
   const stops = [];
   for (const [index, item] of items.entries()) {
@@ -57,11 +58,14 @@ export async function landerStops(api, config, items, releases, run) {
     const count = data[budget.field]?.count;
     require(!update.tags?.includes(budget.exhausted_tag) || data.tags?.includes(budget.exhausted_tag),
       'A Task cannot receive the AC stop tag');
-    if (count == null || count < budget.max_attempts || !update.tags?.some(tag => failed.tags.includes(tag))) continue;
-    const tags = [...new Set([...(data.tags ?? []), ...failed.tags])];
-    require(Number.isSafeInteger(count) && item.kind === 'task' && command.kind + ':' + command.id === item.address &&
-      equal(update, {...failed, tags, assignee: null}), 'Unexpected exhausted repair release');
-    stops.push(repairStop(item, {maxAttempts: budget.max_attempts, exhaustedTag: budget.exhausted_tag}, count));
+    if (failed.tags ? !update.tags?.some(tag => failed.tags.includes(tag)) :
+      update.stage !== failed.stage && !['delivery', 'tags', 'hold', budget.field].some(key => Object.hasOwn(update, key))) continue;
+    require(item.kind === 'task' && command.kind + ':' + command.id === item.address &&
+      equal(update, {...repairPatch(data, failed), assignee: null}), 'Unexpected repair release');
+    if (count == null) continue;
+    require(Number.isSafeInteger(count) && count >= 0, 'Invalid repair counter');
+    if (count >= budget.max_attempts)
+      stops.push(repairStop(item, {maxAttempts: budget.max_attempts, exhaustedTag: budget.exhausted_tag}, count, command.reason));
   }
   if (!stops.length) return [];
   require(config.publication.update_kinds.includes('ac') &&

@@ -188,7 +188,7 @@ export function testerRepairReturn(config, node, original, evidence, reason, rep
     Number.isSafeInteger(tester.attempt) && tester.attempt === tester.infra_failures && tester.attempt > 0 &&
     data.infra_failures === old.infra_failures && (migrated ? policy.maxAttempts === 2 && tester.attempt === 3 : unused ?
       policy.maxAttempts === 2 && data.infra_failures === undefined && tester.attempt === 3 &&
-      equal(data.tags, [policy.redTag]) && equal(old.tags, data.tags) && equal(budget, old[policy.attemptField]) &&
+      (equal(data.tags, [policy.redTag]) || equal(data.tags ?? [], [])) && equal(old.tags ?? [], data.tags ?? []) && equal(budget, old[policy.attemptField]) &&
       equal(budget, {branch: delivery.branch, head: delivery.head, count: 0}) :
       budget?.count === old[policy.attemptField]?.count + 1) &&
     budget.count < policy.maxAttempts && budget.head === delivery.head && budget.branch === delivery.branch,
@@ -211,7 +211,7 @@ export function testerRepairReturn(config, node, original, evidence, reason, rep
   const direct = unused && {parent: snapshot.parent, tags: claim.ticket.parentContext.data.tags ?? [],
     token: tester.stopped_token, tag: policy.exhaustedTag, requests: [jobs[0].entry.arguments.request_id]};
   if (direct) need(jobs.length === 1 && snapshot.revision === failure.revision + 2 &&
-    equal(failure.data[policy.attemptField], budget) && equal(failure.data.tags, data.tags) &&
+    equal(failure.data[policy.attemptField], budget) && equal(failure.data.tags ?? [], data.tags ?? []) &&
     first.commands.length === 1 && first.commands[0].endsWith(' task-check') &&
     claim.ticket.parentContext.address === parent && claim.ticket.parentContext.revision === snapshot.parent.revision,
   'different direct repair source');

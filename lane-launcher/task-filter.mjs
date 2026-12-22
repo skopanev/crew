@@ -53,7 +53,9 @@ export function taskQuery(config, {limit = 1, exclusions} = {}) {
   const repositoryProjection = repositoryField?.startsWith('data:') ? ['data.' + repositoryField.slice(5).split('.')[0]] : ['data.body', 'data.contract'];
   const query = selectionQuery(config, {...config.joppa.filter, kind: 'task'}, {
     fields: ['title', 'revision', 'parent', 'present', 'data.assignee', 'data.commit', 'data.priority',
-      'data.stage', 'data.delivery', ...(config.repairDelivery ? ['data.' + config.repairDelivery.attemptField] : []), 'data.tags', 'kind', 'parent_changed', ...repositoryProjection, ...coversFields(config)],
+      'data.stage', 'data.delivery', ...(config.repairDelivery ?
+        [config.repairDelivery.attemptField, ...Object.keys(config.repairDelivery.redData)].map(key => 'data.' + key) : []),
+      'data.tags', 'kind', 'parent_changed', ...repositoryProjection, ...coversFields(config)],
     excludeTags: tags,
     order: config.joppa.order ?? ['dependents desc', 'data.priority asc', 'age asc'], limit, candidate: true});
   const stages = acceptanceStages(config);
@@ -68,17 +70,21 @@ export function taskQuery(config, {limit = 1, exclusions} = {}) {
     const parent = config.joppa.filter?.parent;
     const urgent = (query.tiers || []).filter(tier => tier.data_any?.tags?.includes(urgentTag(config)));
     const ordinary = (query.tiers || [{}]).filter(tier => !urgent.includes(tier));
-    const repair = {...(parent === undefined ? {} : {parent}),
-      ...(config.joppa.filter?.depth === undefined ? {} : {depth: config.joppa.filter.depth}),
-      data: {...config.joppa.filter.data, ...policy.redData}, data_any: {tags: [policy.redTag]},
+    const scope = {...(parent === undefined ? {} : {parent}),
+      ...(config.joppa.filter?.depth === undefined ? {} : {depth: config.joppa.filter.depth})};
+    const retained = {...scope, data: {...config.joppa.filter.data, delivery: {state: 'repair'}}, filled: ['delivery.branch']};
+    const repair = {...scope, data: {...config.joppa.filter.data, ...policy.redData}, data_any: {tags: [policy.redTag]},
       data_none: {tags: (config.joppa.excludeTags || []).filter(tag => tag !== policy.redTag)}};
     // Count and select the same union. A missing counter means zero. Only a marked
     // branch is a repair, so an ordinary Task keeps its place even with an old counter.
     const belowLimit = tier => ({...tier, not_data: {[policy.attemptField]: {count: policy.maxAttempts}}});
-    const nonRepair = tier => [{...tier, not_data: {...policy.redData, tags: [policy.redTag]}},
-      {...tier, empty: ['delivery.branch']}];
+    const nonRepair = tier => {
+      const data_none = {...tier.data_none, 'delivery.state': ['repair']};
+      return [{...tier, data_none, not_data: {...policy.redData, tags: [policy.redTag]}},
+        {...tier, data_none, empty: ['delivery.branch']}];
+    };
     query.tiers = [...urgent.flatMap(tier => [...nonRepair(tier), belowLimit(tier)]),
-      belowLimit(repair),
+      belowLimit(retained), belowLimit({...repair, filled: ['delivery.branch']}),
       ...ordinary.flatMap(nonRepair)];
   }
   return excludeQuery(query, exclusions);

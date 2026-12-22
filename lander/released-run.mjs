@@ -82,7 +82,8 @@ export function heldReturn(config, source, live, revision, dispatcher) {
     config.retain_failed_delivery === true && policy.runsFolder === config.runs_folder &&
     policy.evidenceFolders.includes(config.retained_runs_folder) && config.exclude_tags.includes(policy.redTag) &&
     dispatcher.joppa.excludeTags.includes('hold') && config.exclude_tags.includes('hold') &&
-    policy.redTag !== 'hold' && same(failed, {...policy.redData, tags: [policy.redTag], stage: policy.parentStage}) &&
+    policy.redTag !== 'hold' && (same(failed, {stage: policy.parentStage}) ||
+      same(failed, {...policy.redData, tags: [policy.redTag], stage: policy.parentStage})) &&
     Object.keys(policy.redData).every(key => key === 'hold') && failed.stage !== old.stage,
   'The shared failure patch or budget is not safe for a held repair');
   need(live.address === pin.address && live.kind === 'task' && live.historical === false &&

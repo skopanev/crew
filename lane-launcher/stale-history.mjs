@@ -33,7 +33,7 @@ export function originalRepair(rt, read, task, claimed, manifest) {
     cmd.revision + 1 === snapshot.revision && same(cmd.data, {assignee: claim.assignee}), 'Wrong repair claim');
   const {assignee, ...prior} = claimed.document.data;
   need(same({...prior, stage: 'to_test', tester}, data) && prior.stage === config.joppa.filter.data.stage &&
-    prior.tester?.state === 'passed' && prior.tester.key !== key && delivery.state === 'pending' &&
+    prior.tester?.state === 'passed' && prior.tester.key !== key && ['pending', 'repair'].includes(delivery.state) &&
     delivery.head === data.commit && delivery.target === repair.target && delivery.branch === repair.branch &&
     delivery.head === repair.head && repair.reason === 'MERGE_CONFLICT' && /^[a-zA-Z0-9_-]+$/.test(repair.run) &&
     repair.evidence === path.join(policy.runsFolder, repair.run, 'artifacts'), 'Different pending repair');
@@ -48,7 +48,8 @@ export function originalRepair(rt, read, task, claimed, manifest) {
     state.failed[address] === repair.reason && receipt.server === config.joppa.url && receipt.tool === 'joppa_batch' &&
     result.status === 'blocked' && result.claim_released === true && result.item_revisions[address] === cmd.revision &&
     save.revision === original.current_revision && save.revision + 1 === cmd.revision &&
-    same(save.data, {...policy.redData, tags: [...(original.document.data.tags ?? []), policy.redTag],
+    same(save.data, delivery.state === 'repair' ? {delivery, stage: prior.stage, assignee: null} :
+      {...policy.redData, tags: [...(original.document.data.tags ?? []), policy.redTag],
       stage: prior.stage, assignee: null}) &&
     same({...original.document.data, ...save.data, assignee}, claimed.document.data) &&
     same(repairEvidence(config, claimed), repair), 'Different Lander refusal');

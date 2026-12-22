@@ -52,7 +52,8 @@ function output(state, landed = []) {
           ' is in target ancestry. Tested candidate: ' + state.checked.commit}});
       continue;
     }
-    if (state.failed[address] && !['BRANCH_MOVED', 'BRANCH_UNAVAILABLE'].includes(state.failed[address]))
+    if (state.failed[address] && !['BRANCH_MOVED', 'BRANCH_UNAVAILABLE'].includes(state.failed[address]) &&
+        (!budget || failedData.tags || state.pins.some(pin => pin.address === address)))
       operations.push(branchReturn(item, assignment.claim_revisions[address], reason, value, failedData));
     operations.push({command: {op: 'note', target: address,
       id: 'lander-' + process.env.MEDULLA_RUN_ID + '-' + hash(address).slice(0, 12),

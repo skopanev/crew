@@ -80,7 +80,7 @@ export async function finishRepairFailure(run, stateFile, result, objects, artif
     const update = commands[0].data;
     const stop = infrastructure
       ? infrastructureStop(task, origin.signal || 'LANE_STARTUP_FAILED', update.infra_failures, tag, limit)
-      : repairStop(task, policy, update[policy.attemptField]?.count);
+      : repairStop(task, policy, update[policy.attemptField]?.count, origin.signal || source.reason);
     const parentStage = scope && !terminal ? policy.planStage : policy.returnStage;
     if (defect || terminal) {
       const parent = await read('joppa_objects', {address: task.document.parent, fields: [...CONTRACT_FIELDS, 'computed']});

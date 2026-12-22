@@ -494,10 +494,12 @@ After a cached candidate is restored, its configured setup restores ignored depe
 A failed branch receives `vars.FAILED_DATA`, a cleared delivery field, and an evidence note.
 The patch must use the project's native fields. It cannot override the assignee, commit, repository, or delivery metadata.
 Original remote branches remain available for repair.
-Set `retain_failed_delivery: true` to keep a failed branch pending for a separate repair claim.
-In this mode, `vars.FAILED_DATA` must preserve the stage and supply nonempty `tags` included in `exclude_tags`.
-Lander adds these tags to the existing tags. It preserves the delivery branch, checked head, commit and failure evidence.
-The ordinary Dolber still skips pending delivery. Repair must produce a new reviewed and checked head before resubmission.
+Set `retain_failed_delivery: true` to keep the branch for a separate repair claim.
+For returns without Task tags, set only `stage` in `vars.FAILED_DATA`. Use the Dolber working stage.
+Use a different Lander selection stage. Configure `repair_budget` and `retained_runs_folder`.
+Lander changes the pending delivery state to `repair` and preserves the branch, head, commit and evidence.
+Existing policies with failure tags still merge those tags into the Task. Include each configured tag in `exclude_tags`.
+Require new checks and review before resubmission.
 Medulla removes old run folders, and the Dolber repair needs the evidence of the failed run.
 Set `retained_runs_folder` to an absolute folder. A run that leaves a Task red copies `input.json`, `lander.json` and the gate logs under `checks/` to `<retained_runs_folder>/<run id>/artifacts/`. The `setup-*` folders stay out.
 The evidence of a Task stays while the Task is red. It goes when the Task lands.

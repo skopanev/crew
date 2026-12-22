@@ -1,5 +1,5 @@
 import {testerRepairReturn} from './tester-repair-return.mjs';
-// A configured red pending branch keeps its Task and its reviewed scope during integration repair.
+// Retain the delivery identity and the reviewed scope during repair.
 import {PARENT_DETAIL_FIELDS} from './parent-state.mjs';
 import {deferConflictingRepair} from './repair-conflict.mjs';
 import {readLanderInput} from '../planning-joppa/lander-input.mjs';
@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {contractDigest} from './joppa-common.mjs';
-import {nodeStage, nodeAssignee} from './joppa-nodes.mjs';
+import {excludedNodeTag, nodeStage, nodeAssignee} from './joppa-nodes.mjs';
 import {taskRepositoryChoice} from './task-contract.mjs';
 const need = (ok, message) => { if (!ok) throw Object.assign(new Error('DELIVERY_REPAIR: ' + message), {code: 'CANDIDATE_INVALID'}); };
 const text = value => typeof value === 'string' && value.trim() === value && value.length > 0;
@@ -68,8 +68,9 @@ export function repairSettings(config) {
 
 export function repairCandidate(config, node) {
   const policy = repairSettings(config), tags = value(node, 'tags'), delivery = value(node, 'delivery');
-  return Boolean(policy && Array.isArray(tags) && tags.includes(policy.redTag) &&
-    text(delivery?.branch) && Object.entries(policy.redData).every(([key, expected]) => value(node, key) === expected));
+  return Boolean(policy && text(delivery?.branch) && (delivery.state === 'repair' ||
+    Array.isArray(tags) && tags.includes(policy.redTag) &&
+      Object.entries(policy.redData).every(([key, expected]) => value(node, key) === expected)));
 }
 
 export function repairParentReady(config, node) {
@@ -79,7 +80,7 @@ export function repairParentReady(config, node) {
 
 export function repairEvidence(config, node, liveParent) {
   const policy = repairSettings(config);
-  need(repairCandidate(config, node), 'the Task no longer has its configured red pending marker');
+  need(repairCandidate(config, node), 'the Task has no retained repair branch');
   const delivery = data(node).delivery, repo = taskRepositoryChoice(config, data(node), {required: true});
   const tester = data(node).tester;
   if (tester != null) need(stoppedTester(tester) || terminalTester(tester),
@@ -110,6 +111,15 @@ export function repairEvidence(config, node, liveParent) {
       if (!original || original.document?.data?.delivery?.branch !== delivery.branch ||
           original.document.data.delivery.head !== delivery.head || state.repository !== repo.id || state.target !== delivery.target ||
           !state.failed?.[node.address] || !state.pins?.some(pin => pin.address === node.address && pin.head === delivery.head && pin.branch === delivery.branch)) return null;
+      if (delivery.state === 'repair') {
+        const saved = original.document.data;
+        if (saved.commit !== delivery.head) return null;
+        if (delivery.source === 'tester') {
+          if (input.source !== 'tester' || state.source !== 'tester' || name !== delivery.run ||
+              !isDeepStrictEqual(saved.delivery, delivery)) return null;
+        } else if (input.source === 'tester' || state.source === 'tester' || saved.delivery.state !== 'pending' ||
+          !isDeepStrictEqual({...saved.delivery, state: 'repair'}, delivery)) return null;
+      }
       if (!sameRepairContract(original, node, policy, expected, {input, state, name, config, actualArtifacts, liveParent})) {
         contractChanged = true;
         return null;
@@ -148,7 +158,11 @@ export async function validateRepairTask(config, object, read, expected, importe
   need(imported === undefined && !Object.hasOwn(expected ?? {}, 'group'), 'Archived returns cannot authorize a repair');
   if (expected) need(repairCandidate(config, object) && object.document.data.delivery.branch === expected.branch &&
     object.document.data.delivery.head === expected.head, 'the frozen repair marker or branch changed');
-  if (!repairCandidate(config, object)) return;
+  if (!repairCandidate(config, object)) {
+    need(data(object).delivery?.state !== 'repair', 'missing repair policy or branch');
+    return;
+  }
+  need(!excludedNodeTag(object, config.joppa.excludeTags), 'the repair Task is held');
   const held = stoppedTester(data(object).tester) && data(object).tester.cause === 'GATE_INFRA exit 1';
   const liveParent = held && await read('joppa_objects', {address: object.document.parent, fields: PARENT_DETAIL_FIELDS});
   const repair = repairEvidence(config, object, liveParent);
@@ -156,9 +170,9 @@ export async function validateRepairTask(config, object, read, expected, importe
   if (!expected && repair.reason === 'MERGE_CONFLICT')
     await deferConflictingRepair(config, taskRepositoryChoice(config, data(object), {required: true}), repair);
   const parent = held ? liveParent : await read('joppa_objects', {address: object.document.parent,
-    fields: ['revision', 'present', 'computed', 'data.assignee', 'data.stage']});
+    fields: ['revision', 'present', 'computed', 'data.assignee', 'data.stage', 'data.tags']});
   need(parent?.address === object.document.parent && parent.historical === false &&
-    parent.document?.present === true && !nodeAssignee(parent) && repairParentReady(config, parent),
+    parent.document?.present === true && !nodeAssignee(parent) && !excludedNodeTag(parent, config.joppa.excludeTags) && repairParentReady(config, parent),
   'the acceptance parent is not in its configured implementation stage or is held');
 }
 
@@ -166,7 +180,7 @@ export function clearRepairMarkers(config, node, repair) {
   const policy = repairSettings(config);
   if (!policy) return {};
   const changes = failedRepairChanges(config, node, repair);
-  if (Array.isArray(data(node).tags)) changes.tags = data(node).tags.filter(tag => tag !== policy.redTag);
+  if (data(node).tags?.includes(policy.redTag)) changes.tags = data(node).tags.filter(tag => tag !== policy.redTag);
   for (const [key, expected] of Object.entries(policy.redData)) if (data(node)[key] === expected) changes[key] = null;
   return changes;
 }

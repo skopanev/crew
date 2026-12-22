@@ -9,9 +9,9 @@ const need = (ok, message) => { if (!ok) throw new Error('AC_STOP: ' + message);
 const addressOf = command => command.kind + ':' + command.id;
 export const stopFields = CONTRACT_FIELDS;
 
-export function repairStop(task, policy, count) {
+export function repairStop(task, policy, count, reason) {
   if (!(count >= policy.maxAttempts)) return null;
-  return {task, tag: policy.exhaustedTag, condition: 'Repair limit reached (' + count + '/' + policy.maxAttempts + ').',
+  return {task, tag: policy.exhaustedTag, condition: 'Repair limit reached (' + count + '/' + policy.maxAttempts + ').' + (reason ? ' ' + reason : ''),
     recovery: 'Verify the retained branch. Resume after an approved repair passes the failed checks.'};
 }
 
