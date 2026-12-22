@@ -41,7 +41,7 @@ function preserve(run, artifacts) {
     !owner.removed && directory(path.join(checkout, '.git')), 'unconfirmed checkout owner');
   return saveRecovery(run, checkout, artifacts, {details: true});
 }
-function checkAttempt(binding, row) {
+export function checkAttempt(binding, row) {
   const match = /^([0-9]{3,})(?:\.i([1-9][0-9]*))?\.([pf])([1-9][0-9]*)$/.exec(binding.attempt);
   need(match && Number(match[1]) === binding.step && (match[2] || null) ===
     (binding.seat ? String(binding.seat.index) : null), 'attempt step or input changed');

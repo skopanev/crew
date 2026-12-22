@@ -35,6 +35,10 @@ function replay(source, checkout, target, snapshot, head, patch, roots) {
     git(['init', '-q', '--bare', '--template=', '.']);
     const {base, tree} = snapshot;
     need(git(['merge-base', head, target]) === base, 'target or saved ancestry changed');
+    if (!patch.length) {
+      need(head === base && git(['rev-parse', base + '^{tree}']) === tree, 'empty patch differs from base');
+      return {changed: [], proposed: git(['rev-parse', target + '^{tree}'])};
+    }
     const changed = git(['diff', '--no-renames', '--name-only', '-z', base, head]).split('\0').filter(Boolean);
     need(changed.length && changed.every(name => withinTaskPaths(name, roots)), 'changes outside the Task');
     const apply = ref => {
@@ -50,21 +54,33 @@ function replay(source, checkout, target, snapshot, head, patch, roots) {
   } finally { fs.rmSync(scratch, {recursive: true}); }
 }
 
+function emptyCheckout(checkout, git, executionId) {
+  const branch = git('symbolic-ref', '-q', 'HEAD'), head = git('rev-parse', '--verify', 'HEAD^{commit}');
+  const tree = git('rev-parse', '--verify', 'HEAD^{tree}');
+  need(branch === 'refs/heads/ticket-' + executionId &&
+    bytes(path.join(checkout, '.git/lane-base')).toString() === head + '\n' &&
+    !git('ls-files', '-v', '-z').split('\0').some(row => row && !row.startsWith('H ')),
+  'expected an unchanged lane branch and index');
+  return {checkout, branch, head, tree, base: head};
+}
+
 export function pressureSource(run, dir, artifacts, target) {
   const {checkout, git, proof, source} = inspectStoppedCheckout(run, dir);
   const original = readInitialSource(source, proof.head, {PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1', GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1'}, true);
   need(sha(original.origin) === proof.origin, 'source origin changed');
-  const snapshot = run.pressureHold.snapshot, state = checkoutState(checkout, run.executionId);
+  const snapshot = run.pressureHold.snapshot, empty = run.result.reasonCode === 'HOLD_UNCONFIRMED';
+  const state = empty ? emptyCheckout(checkout, git, run.executionId) : checkoutState(checkout, run.executionId);
   need(snapshot.patch === path.join(artifacts, 'recovery.patch') && snapshot.base === state.base &&
     state.base === proof.head && state.tree === snapshot.tree, 'source differs from receipt');
   const patch = bytes(snapshot.patch);
-  need(patch.length && sha(patch) === snapshot.sha256, 'patch changed');
+  need((empty ? patch.length === 0 : patch.length > 0) && sha(patch) === snapshot.sha256, 'patch changed');
   const dot = directory(path.join(checkout, '.git'));
   need(!fs.readdirSync(dot, {recursive: true}).some(name => name.endsWith('.lock')) &&
     !git('status', '--porcelain', '--untracked-files=all'), 'checkout has local changes or locks');
   const ignored = git('ls-files', '-z', '--others', '--ignored', '--exclude-standard').split('\0').filter(Boolean)
     .map(name => [name, sha(bytes(path.join(checkout, name)))]);
+  need(!empty || !ignored.length, 'unexpected ignored files');
   const verified = replay(source, checkout, target, snapshot, state.head, patch, run.claim.ticket.paths);
   const open = spawnSync('lsof', ['-nP', '-F0fa', '+D', checkout], {encoding: 'utf8', timeout: 30000});
   // A read-only mount can keep read descriptors. Reject unknown access, writers and partial output.

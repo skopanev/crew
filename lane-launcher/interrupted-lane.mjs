@@ -74,12 +74,12 @@ export async function inspectInterruptedLane(filename) {
   return {file, run, task, dir, checkout, sourcePath, native, source, stop, digest};
 }
 export async function recoverInterruptedLane(filename, apply = null, summary) {
-  if (readRun(filename).result?.reasonCode === 'HOST_PRESSURE') {
+  if (['HOST_PRESSURE', 'HOLD_UNCONFIRMED'].includes(readRun(filename).result?.reasonCode)) {
     need(summary, 'supply --note FILE with the change summary and review findings');
     const {recoverPressure} = await import('./pressure-recovery.mjs');
     return recoverPressure(path.resolve(filename), path.resolve(summary), apply);
   }
-  need(!summary, '--note only applies to a confirmed pressure hold');
+  need(!summary, '--note requires a verified stop');
   if (readRun(filename).result?.reasonCode === 'LANE_STARTUP_FAILED') {
     const {recoverStartup} = await import('./startup-recovery.mjs');
     return recoverStartup(path.resolve(filename), apply);

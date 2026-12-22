@@ -5,6 +5,7 @@ import {alive, runDirectories} from './runtime.mjs';
 import {bytes, directory, exists, json, marker, need, policy, policyFor, sha, stopped} from './host-pressure.mjs';
 import {laneAssignee} from './claim-files.mjs';
 import {evidenceFolder, pressureRecord} from './pressure-outcome.mjs';
+import {verifiedStop} from './verified-stop.mjs';
 import {pressureEvidence} from './pressure-invocation.mjs';
 import {checkContainers} from './interrupted-proof.mjs';
 import {inputFile} from './interrupted-work.mjs';
@@ -12,11 +13,14 @@ import {inputFile} from './interrupted-work.mjs';
 function checkRun(run, dir) {
   const {claim, result, executionId, config} = run;
   const command = run.claimRequest.operations[0]?.command;
-  need(result.status === 'held' && result.reasonCode === 'HOST_PRESSURE' && result.held === true &&
+  const eligible = result.reasonCode === 'HOST_PRESSURE' ? !run.pressureHold.error :
+    result.reasonCode === 'HOLD_UNCONFIRMED' && !Object.hasOwn(run.pressureHold, 'receipt') &&
+    run.pressureHold.error === 'HOST_HOLD: receipt has no matching pressure episode';
+  need(result.status === 'held' && eligible && result.held === true &&
     result.released === false && !result.blocked && !result.completed && result.code === 2 &&
     Number.isFinite(Date.parse(result.finishedAt)) && !result.signal && !result.cleanupError &&
     !result.publicationUncertain && !result.handoffPending && !result.pendingDelivery && !result.handedOff &&
-    !run.pressureHold.error && run.hostStartup.holdProtocol === 1, 'expected a confirmed terminal pressure stop');
+    run.hostStartup.holdProtocol === 1, 'expected an eligible terminal stop');
   for (const key of ['releaseConfirmed', 'releaseRequest', 'terminalReleaseRequest', 'completionRequest',
     'pendingDeliveryRequest', 'pendingDeliveryConfirmed', 'deferredOutcome', 'deferredCheckout', 'blockRequest',
     'repairDelivery', 'repairFailureRequest', 'overtimeRequest', 'recoveryConflictRequest', 'offerReturn', 'retained',
@@ -31,7 +35,8 @@ function checkRun(run, dir) {
     run.tasks.length === 1 && run.tasks[0].address === run.task, 'different or nonstandard claim');
   need(!alive(run.worker.pid) && !exists(path.join(dir, 'worker.lock')) && !exists(inputFile(config, run.task)) &&
     !exists(path.join(config.stateDir, 'pressure-import', executionId)) && !exists(path.join(dir, 'pressure-continuation')) &&
-    !exists(path.join(dir, 'deferred-cleanup.json')) && !exists(path.join(dir, 'pressure-release.json')),
+    !exists(path.join(dir, 'deferred-cleanup.json')) && !exists(path.join(dir, 'pressure-release.json')) &&
+    !exists(path.join(dir, 'pressure-released.json')) && !exists(path.join(dir, 'verified-stop.json')),
   'active worker, reservation or existing recovery');
   for (const folder of runDirectories(config.stateDir)) {
     if (folder === dir) continue;
@@ -52,7 +57,7 @@ export function pressureProof(run, dir) {
   need(same(policy(control), binding) && stopped(control) && !marker(binding.lock) &&
     !exists(path.join(control, 'manual-continuation.json')), 'active pressure or changed control');
   const native = evidenceFolder(run), artifacts = directory(path.join(native, 'artifacts'));
-  const outcome = json(path.join(native, 'outcome.json'));
+  const raw = bytes(path.join(native, 'outcome.json')), outcome = JSON.parse(raw);
   need(outcome.outcome === 'failed' && outcome.exit_code === run.result.code && outcome.run_id &&
     path.basename(native).endsWith('-' + outcome.run_id) && json(path.join(artifacts, 'origin.json')).signal === 'HOLD',
   'unexpected native outcome');
@@ -64,12 +69,18 @@ export function pressureProof(run, dir) {
   for (const name of ['landing.txt', 'tester-offer.json', 'tester-offers', 'publication.json', 'verification.txt',
     'release.json', 'result.json', 'landing-log.txt', run.config.deferredOutcome?.artifact].filter(Boolean))
     need(!exists(path.join(artifacts, name)), 'publication evidence: ' + name);
+  checkContainers([run.discardCheckout.path, dir, run.runFolder]);
+  const exchange = bytes(path.join(artifacts, 'exchange.json'));
+  const proof = {native, artifacts, journal: sha(journal), exchange: sha(exchange), outcome: sha(raw)};
+  if (run.result.reasonCode === 'HOLD_UNCONFIRMED') {
+    const stop = verifiedStop(run, dir, proof, rows, outcome.run_id, JSON.parse(exchange));
+    return {...proof, stop, receipt: sha(JSON.stringify(stop) + '\n')};
+  }
   const stops = pressureEvidence(control);
   need(stops.length, 'missing pressure evidence');
   const record = pressureRecord(run, native, stops, run.pressureHold.snapshot);
   const receipt = path.join(directory(run.config.stateDir), 'pressure-holds', run.executionId, record.episode + '.json');
   need(run.pressureHold.receipt === receipt && same(json(receipt), record), 'different pressure receipt');
-  checkContainers([run.discardCheckout.path, dir, run.runFolder]);
-  return {native, artifacts, journal: sha(journal), receipt: sha(bytes(receipt)),
-    exchange: sha(bytes(path.join(artifacts, 'exchange.json'))), outcome: sha(bytes(path.join(native, 'outcome.json')))};
+  return {native, artifacts, journal: proof.journal, receipt: sha(bytes(receipt)),
+    exchange: proof.exchange, outcome: proof.outcome};
 }
