@@ -637,5 +637,5 @@ The queue and the worker must agree on every saved member. A missing or changed 
 The record keeps the original run and all its pinned inputs. The original branch count must meet the configured minimum.
 Only the exact continuation can start below the minimum size. New batches keep their configured minimum.
 A successful full gate must also confirm the saved cases before landing.
-An interruption keeps the record. A return to repair ends that continuation.
+An interruption keeps the record. Only a confirmed return to repair ends that continuation before landing.
 The next independent batch must meet the configured minimum.

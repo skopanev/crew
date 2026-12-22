@@ -88,8 +88,8 @@ export function rememberRemaining(state, items, cases) {
 export function finishRemaining(config, state, done, operations = []) {
   const record = readContinuation(config, state.repository);
   if (!record || digest(record) !== digest(state.continuation ?? null)) return;
-  // A member returned for repair cannot rejoin this exact batch. End the continuation.
-  // A missing branch or an interrupted gate only adds a note and keeps the record.
+  // Only the publisher supplies explicit changes after the native batch confirms them.
+  // A note or an implicit claim release cannot end the continuation.
   const returned = new Set(operations.filter(({command}) => command.op === 'save_object')
     .map(({command}) => command.kind + ':' + command.id).filter(address => !done.has(address)));
   if (record.items.some(p => returned.has(p.address)) || record.items.every(p => done.has(p.address)))

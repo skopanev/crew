@@ -1,5 +1,7 @@
 import {guardParents, landerStops, changedStop} from './ac-stop.mjs';
 import path from 'node:path';
+import fs from 'node:fs';
+import {finishRemaining} from '../lander/batch-continuation.mjs';
 import {isDeepStrictEqual} from 'node:util';
 import {read, require, write} from './common.mjs';
 import {objectRead} from './context-reads.mjs';
@@ -171,6 +173,17 @@ async function publishBatch(api, config, target, rejected) {
   const revisions = Object.fromEntries(indices.map(index =>
     [claims.addressOf(batch[index].command), savedRevision(result, batch[index].command, index)]));
   const held = items.some(item => !Object.hasOwn(revisions, item.address));
+  const stateFile = path.join(target, 'lander.json');
+  if (!excluded && config.repositories && config.vars?.WORKTREE_ROOT && fs.existsSync(stateFile)) {
+    const state = read(stateFile);
+    if (state.continuation) {
+      const confirmed = output.operations.filter(({command}) => {
+        const address = claims.addressOf(command);
+        return state.failed?.[address] && Object.hasOwn(revisions, address);
+      });
+      finishRemaining(config, state, new Set(), confirmed);
+    }
+  }
   write(path.join(target, 'result.json'), {...outcome, selected_revision: revisions[assignment.selected.address],
     item_revisions: revisions, claim_released: !held, acceptance_verified: false,
     ...(held ? {status: 'blocked', needs_recovery: true} : {})});
