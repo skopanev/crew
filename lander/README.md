@@ -22,6 +22,9 @@ For a new test file, it records only tips that contain the file. The record does
 Before a claim, Lander prefers independent units if the batch still meets the minimum, anchor and urgency rules.
 On the same target commit, a candidate with a recorded tip must pass a local sample of the saved cases before another full gate.
 This includes changed batches, reduced groups and resumed gates. A sample alone cannot authorize a push.
+Before returning a branch, Lander verifies the isolated report and matches the failed file and case to the combined report.
+It checks the target for that case or confirms that the file or case was absent.
+A different failure or incomplete evidence cannot identify the branch.
 The records use the same guard version. They apply to new interruptions only.
 
 Use `importInterruption(config, repo, runId)` from `lander/interrupted-gate.mjs` to seed a private folder before activation.

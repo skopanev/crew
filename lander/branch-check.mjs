@@ -39,6 +39,31 @@ export function verifiedRows(state, result, repo, {git, read}, passed, full) {
   return equal(rows, report.results) ? rows : null;
 }
 
+// A red sample on a different case cannot identify the branch that failed the combined check.
+export function confirmedSampleFailure(state, repo, unit, failures, combined, baseline, isolated, helpers) {
+  try {
+    if (!equal(isolated.tasks, unit.map(item => item.address)) || isolated.base !== state.base) return false;
+    const red = verifiedRows(state, isolated, repo, helpers, false, false);
+    const original = verifiedRows(state, combined, repo, helpers, false, false);
+    if (!red || !original) return false;
+    const command = helpers.read(isolated.receipt).commands;
+    const files = [...failures.keys()].filter(file => red.some(row => row.file === file));
+    if (red.some(row => !failures.has(row.file)) || !equal(command, [sampleCommand(repo, files)])) return false;
+    return red.some(({file, test, outcome}) => {
+      if (outcome !== 'fail' || !failures.get(file)?.has(test) || !isolated.failedTests?.includes(test) ||
+          !original.some(row => row.file === file && row.test === test && row.outcome === 'fail')) return false;
+      if (!helpers.git(state.checkout, '--literal-pathspecs', 'ls-tree', state.base, '--', file)) return true;
+      if (baseline.commit !== state.base) return false;
+      return (baseline.receipts ?? [baseline.receipt]).some(receipt => {
+        const rows = verifiedRows(state, {...baseline, receipt}, repo, helpers, true, false);
+        return rows?.some(row => row.file === file && row.test === test && row.outcome === 'pass') ||
+          baseline.absentTests?.includes(test) && rows?.some(row => row.file === file && row.outcome === 'pass') &&
+          !rows.some(row => row.test === test);
+      });
+    });
+  } catch { return false; }
+}
+
 function exactCase(rows, {test, file, marker}, outcome) {
   const matches = rows.filter(row => row.test.includes(marker));
   return matches.length === 1 && matches[0].test === test && matches[0].file === file && matches[0].outcome === outcome;
@@ -112,7 +137,7 @@ function runFailedFiles(state, repo, attempt, log, commit, failures, {runGate, r
     if (state.combinedSample && result.passed && !result.receipt)
       return {...result, passed: false, infrastructure: 'GATE_INCOMPLETE'};
     if (!result.receipt || result.infrastructure) return result;
-    if (state.combinedSample && groups.length > 1) {
+    if (groups.length > 1) {
       receipts.push(result.receipt);
       result = {...result, receipts};
     }
