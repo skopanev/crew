@@ -10,6 +10,7 @@ import {excludedNodeTag, nodeAssignee, nodeStage, saveNode} from './joppa-nodes.
 import {PARENT_DETAIL_FIELDS, requireCurrentParent} from './parent-state.mjs';
 import {repairContract} from './repair-delivery.mjs';
 import {archiveRoot, digest, need, oid, readRejection, text} from './rebuild-archive.mjs';
+import {checkHandoff, handoffBatch} from './rebuild-handoff.mjs';
 export {readRejection};
 
 export const rebuilding = node => {
@@ -80,7 +81,7 @@ async function replay(config, evidence, read, candidate, live) {
   return stamps;
 }
 
-async function parentFor(config, node, read) {
+async function currentParent(config, node, read) {
   const address = node.document.parent;
   need(text(address) && node.historical === false && node.document.present === true, 'Expected a current Task with a parent');
   const parent = await read('joppa_objects', {address, fields: PARENT_DETAIL_FIELDS});
@@ -90,8 +91,13 @@ async function parentFor(config, node, read) {
   requireCurrentParent(fresh);
   requireCurrentParent(parent);
   need(parent.address === address && parent.historical === false && parent.document.present === true &&
-    !nodeAssignee(parent) && nodeStage(parent) === config.repairDelivery.parentStage &&
-    ![node, parent].some(item => excludedNodeTag(item, config.joppa.excludeTags)), 'Task or parent is held');
+    !nodeAssignee(parent) && nodeStage(parent) === config.repairDelivery.parentStage, 'Task or parent is held');
+  return parent;
+}
+
+async function parentFor(config, node, read) {
+  const parent = await currentParent(config, node, read);
+  need(![node, parent].some(item => excludedNodeTag(item, config.joppa.excludeTags)), 'Task or parent is held');
   return parent;
 }
 
@@ -119,6 +125,30 @@ function marker(config, source, evidence, stamps, tests) {
     review.manifest, review.rejection, stamps, versions(tests)]));
   return {state: 'rebuild', rebuild: proof, source_revision: source.current_revision,
     source_branch: plan.delivery.branch, source_head: plan.delivery.head, target: plan.target};
+}
+
+function checkClosure(decision, expected, review) {
+  const {closed, tests} = decision;
+  need(Array.isArray(tests) && tests.length === expected.length &&
+    expected.every(test => tests.some(row => row.address === test.address &&
+      row.revision === test.revision && text(row.evidence))), 'Missing review of an added test');
+  need(Array.isArray(closed) && closed.length === review.findings.length &&
+    review.findings.every(({seat, finding}) => closed.some(row => row.seat === seat &&
+      row.id === finding.id && text(row.evidence))), 'Every rejection finding needs closure evidence');
+}
+
+// Only guard the current revisions and attach a note. Never open the held Task for selection.
+export async function prepareRebuildHandoff(config, address, read, approval) {
+  const input = structuredClone(approval);
+  const source = await read('joppa_objects', {address, fields: PARENT_DETAIL_FIELDS});
+  need(source.address === address && !nodeAssignee(source), 'Task changed or assigned');
+  const evidence = readRejection(config, source);
+  const parent = await currentParent(config, source, read), tests = await addedTests(read, source, evidence);
+  checkClosure(input.review, versions(tests), evidence.review);
+  await checkHandoff(config, source, parent, tests, evidence, input, read);
+  // Selection and admission require an active parent. Only bind the rule versions here.
+  const stamps = fingerprints(rules(config, evidence));
+  return handoffBatch(config, source, parent, tests, input, stamps);
 }
 
 export async function rebuildOperations(config, address, read) {
@@ -182,13 +212,7 @@ export async function checkRebuildCandidate(config, node, candidate, exchange, r
     exchange.rebuild.branch === branch && review.seats.every(seat => Object.hasOwn(exchange.reviews, seat)) &&
     Object.values(exchange.reviews).every(row => row.verdict === 'CLEAR' && row.tree === tree &&
       Array.isArray(row.findings) && !row.findings.length), 'Missing independent review of the new tree');
-  const {closed, tests} = exchange.rebuild;
-  need(Array.isArray(tests) && tests.length === ticket.tests.length &&
-    ticket.tests.every(test => tests.some(row => row.address === test.address &&
-      row.revision === test.revision && text(row.evidence))), 'Missing review of an added test');
-  need(Array.isArray(closed) && closed.length === review.findings.length &&
-    review.findings.every(({seat, finding}) => closed.some(row => row.seat === seat &&
-      row.id === finding.id && text(row.evidence))), 'Every rejection finding needs closure evidence');
+  checkClosure(exchange.rebuild, ticket.tests, review);
   need(equal(await replay(config, evidence, read, candidate, node), stamps), 'Admission rules drifted');
   await verifyPins(config, repo, {...plan, base});
   return {source, ticket, guards: [parent, ...added]};

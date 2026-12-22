@@ -559,3 +559,24 @@ The admission scope and executable must match the saved decision.
 5. Call `await checkRebuildCandidate(config, node, candidate, exchange, read)` before Tester admission and again before push.
    Use the verified checkout values `{repository, commit, tree, branch, base}` and the frozen review.
    Only a fresh Tester pass can publish the replacement. The publication checks the target and both branches again.
+
+### Evidence for a reviewed replacement under a parent hold
+
+A trusted workflow can prepare one evidence note before a separate release decision.
+Use `await prepareRebuildHandoff(config, address, read, approval)` from `rebuild.mjs`.
+Authenticate the independent review and the reason for the hold before this call.
+Get the approval from the trusted reviewer channel. Never take it from a Task or a candidate.
+
+1. Supply `{task, revision, parent, parentRevision, holdTag, run, rejection, manifest, receipt, candidate, review}`.
+   Use the full rejection run, the rejection and reservation hashes, and the admission receipt hash.
+   The current parent revision must introduce the sole excluded tag.
+2. Set `candidate` to `{repository, branch, commit, tree, base}`.
+   The local branch must point to a new commit with the current remote target as its only parent.
+3. Set `review` to `{verdict: "CLEAR", commit, tree, rejection, closed, tests}`.
+   Use the finding and Test evidence formats above. Each entry must refer to this decision.
+4. The result contains `request_id` and `operations`. The guards save no fields.
+   The note binds the source, approval, rules and budget. A preview is not a receipt.
+   Only the trusted adapter can submit this batch and verify the server response.
+5. Check the current revisions and Git references again before release.
+   The note grants no claim, rebuild, admission or push. It preserves the hold and old delivery.
+   After release, use the normal rebuild checks. Require the exact approved commit and a fresh Tester result.
