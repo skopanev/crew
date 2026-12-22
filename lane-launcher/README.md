@@ -406,6 +406,21 @@ The host checks the AC identity and revision. It uses the configured tag for the
 One batch adds the tag and question and releases the claims. It preserves stages, counters and existing tags.
 Dolber checks parent tags before the claim and again before startup. A new gap tag stops startup and releases the claims.
 
+### Source recovery after an incomplete panel
+
+With `discardFailedWorktree: true`, a host lane can preserve a clean implementation after a confirmed infrastructure requeue.
+The host checks the final implementation, review snapshot, panel manifest and failed seats.
+A seat timeout or a verified host executable mismatch can explain `REVIEW_INCOMPLETE`.
+A partial verdict alone cannot authorize recovery.
+
+The host saves the patch under `stateDir/review-recovery` before it removes the checkout.
+Only the next claim of that Task can use the receipt, once.
+The Task contract, acceptance contexts, repository, writable paths, base and workflow digests must match.
+The restore step checks the actual checkout base and reconstructed tree before it applies changes.
+The workflow must support the source restore protocol below.
+Run all current hooks, gates, bindings and the complete reviewer panel.
+The new claim receives no earlier review verdicts or check results.
+
 ### Optional workflow deadline requeue
 
 Configure the working stage and consecutive deadline limit in the dispatcher:

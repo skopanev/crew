@@ -56,6 +56,7 @@ export function overtimeRecoveryInput(config, object, contexts, repository) {
   return savedRecoveryInput(config, object, contexts, repository, state.recovery);
 }
 export function savedRecoveryInput(config, object, contexts, repository, proof) {
+  need(!Object.hasOwn(proof, 'review'), 'Review recovery needs a fresh host claim');
   need(!Object.hasOwn(proof, 'pressure'), 'Archived pressure imports cannot restore work');
   need(supportsOvertimeRecovery(config.workflow), 'the configured workflow cannot restore saved work');
   const root = path.join(fs.realpathSync(config.stateDir), 'overtime-recovery');

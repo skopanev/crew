@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {randomUUID, createHash} from 'node:crypto';
+import {preserveReviewWork} from './review-recovery.mjs';
 import {save, command} from './runtime.mjs';
 import {checkoutPath, laneGit, writerGone, consolidateAlternates, alternateSources} from './retained-checkout.mjs';
 
@@ -165,12 +166,13 @@ export function discardFailedCheckout(run, stateFile, announce, artifacts = null
       'Discard checkout path changed');
     require(matches(record, record.path), 'Discard checkout identity changed');
     require(writerGone(run, record.path), 'A lane process or container can still write the checkout');
-    const patch = saveRecovery(run, record.path, artifacts);
-    announce(`[lane] Recovery patch saved: ${patch}`);
+    const snapshot = saveRecovery(run, record.path, artifacts, {details: true});
+    announce(`[lane] Recovery patch saved: ${snapshot.patch}`);
     if (result.publicationUncertain) {
       announce('[lane] Target publication is uncertain; checkout retained for manual inspection');
       return;
     }
+    preserveReviewWork(run, artifacts, snapshot, announce);
     removeOwnedCheckout(run, stateFile, record);
     announce('[lane] DISCARDED failed checkout; recovery patch preserved');
   } catch (error) {

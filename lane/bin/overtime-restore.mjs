@@ -49,6 +49,18 @@ function restoreSource({artifacts, ticket, recovery, checkout, cleanEnv, git, he
   need(bytes.length === proof.bytes && createHash('sha256').update(bytes).digest('hex') === proof.sha256,
     'patch hash differs from the host claim');
   if (!bytes.length) return false;
+  if (proof.review) {
+    const claim = JSON.parse(fs.readFileSync(path.join(artifacts, 'claim.json'), 'utf8'));
+    const used = path.join(directory, 'used.json');
+    const receipt = createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
+    need(fs.lstatSync(used).isFile() && fs.realpathSync(used) === used && sourcePatch === patch &&
+      claim.tasks?.length === 1 && claim.tasks[0].address === ticket.address &&
+      claim.tasks[0].revision === proof.review.released.revision + 1 &&
+      isDeepStrictEqual(claim.ticket.overtimeRecovery, recovery) &&
+      isDeepStrictEqual(JSON.parse(fs.readFileSync(used, 'utf8')), {run: claim.runId, revision: claim.tasks[0].revision, receipt}),
+    'review source does not belong to this claim');
+    need(head === proof.base, 'target moved since review');
+  }
   git('merge-base', '--is-ancestor', proof.base, head);
   const temp = fs.mkdtempSync(path.join(artifacts, '.overtime-restore-'));
   try {
@@ -64,6 +76,7 @@ function restoreSource({artifacts, ticket, recovery, checkout, cleanEnv, git, he
     need(roots.length > 0 && files.every(writable),
     'saved work exceeds the Task writable paths');
     const tree = index('write-tree');
+    if (proof.review) need(tree === proof.review.tree, 'source differs from the reviewed tree');
     const commit = git('-c', 'user.name=lane', '-c', 'user.email=lane@local', '-c', 'commit.gpgsign=false',
       'commit-tree', tree, '-p', proof.base, '-m', 'Preserve source changes after a workflow deadline');
     need(git('rev-parse', 'HEAD') === head && !git('status', '--porcelain', '--untracked-files=all'),
@@ -73,6 +86,7 @@ function restoreSource({artifacts, ticket, recovery, checkout, cleanEnv, git, he
     report.phase = 'merge-tree';
     const merged = git('merge-tree', '--write-tree', head, commit).split('\n')[0];
     need(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(merged), 'Git did not return a merged tree');
+    if (proof.review) need(merged === proof.review.tree, 'merged tree differs from the reviewed tree');
     const changed = git('diff', '--no-renames', '--name-only', '-z', head, merged, '--').split('\0').filter(Boolean);
     need(changed.every(writable), 'merged work exceeds the Task writable paths');
     const delta = path.join(temp, 'merged.patch'), fd = fs.openSync(delta, 'wx', 0o600);

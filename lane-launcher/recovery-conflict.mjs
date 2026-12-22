@@ -20,7 +20,7 @@ export async function requeueRecoveryConflict(run, stateFile, result, artifacts,
   const originFile = artifacts && path.join(artifacts, 'origin.json');
   const origin = originFile && fs.existsSync(originFile) ? JSON.parse(fs.readFileSync(originFile, 'utf8')) : {};
   const recovery = run.claim.ticket?.overtimeRecovery;
-  if (!recovery || origin.node !== 'create_worktree') return false;
+  if (!recovery || recovery.review || origin.node !== 'create_worktree') return false;
   const file = artifacts && path.join(artifacts, 'overtime-restored.json');
   let report = run.recoveryConflictReport;
   if (!report && file && fs.existsSync(file)) {

@@ -27,12 +27,12 @@ import {prepareDiscardCheckout, discardFailedCheckout, removeEmptyDiscardCheckou
 import {laneOptionsEnv} from './lane-options.mjs';
 import {runPreLaunch} from './pre-launch.mjs';
 import {prepareRunSecrets} from './run-secrets.mjs';
+import {adoptReviewWork} from './review-recovery.mjs';
 import {attachOvertimeMount} from './overtime-recovery.mjs';
 import {requireLaneRuntimeReady} from './host-runtime.mjs';
 import {prepareNativeLane} from './native-lane.mjs';
 import {nativeSecretFiles} from './native-secret-files.mjs';
 import {cleanupTerminalScratch} from './terminal-scratch.mjs';
-
 if (process.argv.length !== 3) throw new Error('Expected one new launch file.');
 const stateFile = path.resolve(process.argv[2]);
 const dir = path.dirname(stateFile);
@@ -137,6 +137,7 @@ try {
   }
   await clearPreviousCheckout(run, dir, () => save(stateFile, run), announce);
   await guardTaskClaims(run, () => save(stateFile, run));
+  adoptReviewWork(run, announce);
   const ownedCheckout = prepareDiscardCheckout(run, () => save(stateFile, run));
   const claimFile = writeLaunchClaim(run, dir);
   readerDir = host ? '' : prepareClaimReader(run);
@@ -216,7 +217,6 @@ try {
     ({result, artifacts} = await recordTaskOutcome({run, stateFile, result, artifacts, announce}));
   }
   if (!pressureHeld && !run.startupPressure && !run.parentReleaseUnconfirmed) await releaseHeldClaim({run, stateFile, result, announce, child});
-  // Record completion first: closing this pane can terminate this process immediately.
   run.result = {...result, finishedAt: new Date().toISOString()};
   process.exitCode = result.code || (result.status === 'exited' || branchOutcome(run, result) ? 0 : 2);
   save(stateFile, run);
