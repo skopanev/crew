@@ -92,16 +92,20 @@ export function proveIsolation(context) {
   const [full] = state.fullCheckHistory, [combined, baseline] = samples;
   const units = samples.slice(2).filter(s => s.tasks.includes(pin.address));
   const [single] = units;
+  const cleanRed = single?.passed === false && !single.infrastructure && !single.incomplete &&
+    Array.isArray(single.failedTests) && single.failedTests.length > 0 &&
+    state.checked?.infrastructure === 'GATE_INCOMPLETE';
+  const incompleteSingle = same(single, state.checked) && single.infrastructure === 'GATE_INCOMPLETE' &&
+    single.incomplete?.code === 'INCOMPLETE' && same(single.incomplete.files, []);
   need(state.fullCheckCount === 1 && state.fullCheckHistory.length === 1 && group.base === base &&
     group.files.length === 1 && group.tasks.length > 1 && group.tasks.includes(pin.address) &&
     same(combined.tasks, group.tasks) && group.groups[0].receipt === combined.receipt &&
     combined.commit === full.commit && full.commit === checkpoint.commit && full.tree === checkpoint.tree &&
     same(baseline.tasks, []) && baseline.commit === base && units.length === 1 &&
-    same(single.tasks, [pin.address]) && same(single, state.checked) && single.infrastructure === 'GATE_INCOMPLETE' &&
-    single.incomplete.code === 'INCOMPLETE' && same(single.incomplete.files, []) &&
+    same(single.tasks, [pin.address]) && (cleanRed || incompleteSingle) &&
     [single, combined, baseline].every(s => s.base === base) &&
     same(JSON.parse(bytes(path.join(single.attempt, 'artifacts/branch-check.json'))), single),
-  'No unique interrupted sample for the requested Task');
+  'No unique isolated failure sample for the requested Task');
   let previous = base;
   need(checkpoint.mergeOrder.length === group.tasks.length && new Set(group.tasks).size === group.tasks.length,
     'Incomplete candidate history');
@@ -119,13 +123,14 @@ export function proveIsolation(context) {
   const original = report(scope, full, full.tree, 1, true);
   const batch = report(scope, combined, full.tree, 1);
   const clean = report(scope, baseline, target, 0);
-  const bad = report(scope, single, isolated, 2);
+  const bad = report(scope, single, isolated, cleanRed ? 1 : 2);
   const failed = failures(bad.rows);
   need(failed.length && !failures(clean.rows).length && same(ids(clean.rows), ids(bad.rows)) &&
     same(ids(batch.rows), ids(bad.rows)) && same(failures(original.rows), failed) &&
     same(failures(batch.rows), failed) && same(combined.failedTests.slice().sort(), failed) &&
+    (!cleanRed || same(single.failedTests.slice().sort(), failed)) &&
     original.rows.every(row => row.outcome !== 'fail' || row.file === file),
   'The failed identities do not isolate this branch on a green baseline');
-  replay(scope, bad);
+  if (!cleanRed) replay(scope, bad);
   return {failed, isolated, target, file, attempt: single.attempt};
 }

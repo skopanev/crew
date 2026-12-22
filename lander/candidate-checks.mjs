@@ -1,3 +1,4 @@
+import {rememberRemaining} from './batch-continuation.mjs';
 import {checkEnd} from './check-clock.mjs';
 import {rememberDiagnosis} from './interrupted-gate.mjs';
 import {mergeUnits} from './merge-units.mjs';
@@ -86,40 +87,39 @@ function diagnoseFiles(heads, failed, full, failures, introduced) {
 }
 // Continue with reduced groups only if the target and isolated branches cannot explain the failure.
 function isolateFiles(heads, failed, failures, sampling, interaction, combined) {
-  const interrupted = result => ({accepted: [], failed, pending: result.infrastructure, checked: result});
-  const target = merge(state, [], repo);
+  const interrupted = result => ({accepted: [], failed, pending: result.infrastructure, checked: result}), target = merge(state, [], repo);
   if (target.infrastructure) return interrupted(target);
   const baseline = checkBranch(sampling, repo, root, state.base, [], failures);
   if (baseline.infrastructure) return interrupted(baseline);
   if (!baseline.passed && !baseline.absentTests)
     return {accepted: [], failed, pending: 'BASELINE_RED', checked: baseline};
-  const units = suspectsFirst(state, branchUnits(heads), failures, git, interaction);
+  const units = suspectsFirst(state, branchUnits(heads), failures, git, interaction, combined);
   const parallel = Boolean(repo.branchCheckCapacityCommand), deadline = parallel ? Date.now() + repo.branchCheckTimeoutSeconds * 1000 : null;
   let cases, excluded = false, remaining = heads;
   for (let index = 0; index < units.length;) {
     let results;
     if (units.length === 1) results = [combined];
     else if (parallel) {
-      try { results = parallelBranchChecks(sampling, repo, units.slice(index), root, failures, deadline); }
+      try { results = parallelBranchChecks(sampling, repo, !index && interaction.first ? units.slice(0, 1) : units.slice(index), root, failures, deadline); }
       catch (error) { return interrupted({infrastructure: error.infrastructure || 'GATE_INTERRUPTED', error: error.message}); }
     } else {
       const unit = units[index], isolated = merge({...state}, unit, repo);
       results = [isolated.infrastructure || isolated.conflict ? isolated :
         checkBranch(sampling, repo, root, state.base, unit.map(item => item.address), failures)];
     }
-    const blocked = results.find(result => result.infrastructure);
-    if (blocked) return interrupted(blocked);
-    const red = [];
+    const red = []; let firstInfra = null;
     for (const result of results) {
       const unit = units[index++];
       if (unit === interaction.owner) interaction.isolated = result;
+      if (result.infrastructure) { if (!firstInfra || firstInfra.infrastructure === 'GATE_INCOMPLETE') firstInfra = result; continue; }
       if (result.conflict || result.passed || result.absentTests) continue;
-      if (!confirmedSampleFailure(sampling, repo, unit, failures, combined, baseline, result, helpers))
-        return interrupted({...result, infrastructure: 'GATE_INCOMPLETE'});
+      if (!confirmedSampleFailure(sampling, repo, unit, failures, combined, baseline, result, helpers)) {
+        firstInfra ??= {...result, infrastructure: 'GATE_INCOMPLETE'}; continue;
+      }
       red.push({unit, result});
       for (const item of unit) failed[item.address] = 'BRANCH_GATE_FAIL';
     }
-    if (!red.length) continue;
+    if (!red.length) { if (firstInfra) return interrupted(firstInfra); continue; }
     remaining = heads.filter(item => !failed[item.address]);
     if (!remaining.length) return {accepted: [], failed, pending: 'TASK_REJECTED'};
     if (!excluded) {
@@ -128,13 +128,14 @@ function isolateFiles(heads, failed, failures, sampling, interaction, combined) 
     }
     const confirm = !excluded && cases && index < units.length;
     excluded = true;
-    if (!confirm) continue;
     state.failed = {...state.failed, ...failed};
+    state.proven = Object.keys(state.failed).filter(id => state.failed[id] === 'BRANCH_GATE_FAIL');
     helpers.write(path.join(root, 'lander.json'), state);
-    const reduced = checkedCandidate(state, repo, remaining, root, {confirmation: true, requiredCases: cases});
-    if (reduced.pending !== 'CANDIDATE_NOT_GREEN')
-      return {...reduced, failed: {...failed, ...reduced.failed}};
-    // Resume after the last completed unit. check() remembers the red tree.
+    rememberRemaining(state, remaining, cases);
+    if (firstInfra && (firstInfra.infrastructure !== 'GATE_INCOMPLETE' || !cases || results.some(r => r.retainCheckout))) return interrupted(firstInfra);
+    if (!confirm && !firstInfra) continue;
+    const reduced = checkedCandidate(state, repo, remaining, root, {confirmation: true, ...(cases ? {requiredCases: cases} : {})});
+    if (reduced.pending !== 'CANDIDATE_NOT_GREEN' || firstInfra) return {...reduced, failed: {...failed, ...reduced.failed}};
     merge(state, [], repo);
   }
   if (!excluded) return null;
@@ -180,7 +181,7 @@ function checkedCandidate(state, repo, heads, root, options = {}) {
     return {...reduced, failed:{...failed, ...reduced.failed}};
   }
   if (checked.infrastructure) return interrupted(checked);
-  if (checked.passed && requiredCases && !confirmsCases(state, checked, requiredCases, repo, helpers))
+  if (checked.passed && [state.requiredCases, requiredCases].some(list => list?.length && !confirmsCases(state, checked, list, repo, helpers)))
     return {accepted: [], failed, pending: 'GATE_INCOMPLETE',
       checked: {...checked, passed: false, error: 'The full report does not confirm the isolated cases.'}};
   if (checked.passed) return {accepted, failed, checked};
@@ -235,7 +236,6 @@ function checkedCandidate(state, repo, heads, root, options = {}) {
     const remaining = accepted.filter(item => !rejected.has(item.address));
     const excluded = {...failed, ...Object.fromEntries(unit.map(item => [item.address, 'BRANCH_GATE_FAIL']))};
     if (!remaining.length) return {accepted: [], failed: excluded, pending: 'TASK_REJECTED', checked: result};
-    // Reuse the bounded confirmation path. Another refusal must not start another full search.
     const confirmed = checkedCandidate(state, repo, remaining, root, {confirmation: true});
     if (red && confirmed.checked && !confirmed.checked.compilerFailure && green(confirmed.checked)) {
       confirmed.accepted = remaining.filter(item => !confirmed.failed[item.address]);

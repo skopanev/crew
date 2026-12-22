@@ -193,7 +193,7 @@ export function candidate(state, repo, heads, root) {
   'branchGateCommands must contain nonempty shell commands');
   return candidatePolicy(state, repo, heads, selected => {
     const helpers = {git, merge, read, write, prepare, runGate, check, branchUnits, tolerates, tooling};
-    if (!repo.failureReviewFolder && restoreCandidate(state, repo, selected, root)) {
+    if (!state.requiredCases && !repo.failureReviewFolder && restoreCandidate(state, repo, selected, root)) {
       const checked = check(state, repo, selected, root, true);
       delete state.resumeReceipt;
       if (checked.prepushFailure) return {accepted: [], failed: {}, checked, deferred: [], pending: 'PREPUSH_FAILED'};

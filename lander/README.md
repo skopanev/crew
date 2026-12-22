@@ -627,3 +627,12 @@ The engine accepts at most 4096 intervals per array and 256 KiB per file.
 It counts overlapping waits once and subtracts concurrent work, including work in other branch workers.
 Missing or invalid timing earns no credit. A restored gate prefix earns no new credit.
 The gate must finish within the resulting budget. The retry still reserves all commands, push time and 60 seconds.
+
+### Resume an isolated batch
+
+A unique path in a failed report or a test fixture can select the first sample.
+Only a verified failure can exclude a branch. An incomplete sibling sample does not cancel that proof.
+Lander saves the remaining addresses, branches, heads and required cases in the runs folder before the next full gate.
+The queue and the worker must agree on every saved member. A missing or changed member blocks the continuation.
+Only the exact continuation can start below the minimum size. New batches keep their configured minimum.
+A successful full gate must also confirm the saved cases before landing.

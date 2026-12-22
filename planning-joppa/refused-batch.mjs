@@ -18,10 +18,14 @@ export async function smallerBatch(config, items, anchor, parents, blocked) {
 }
 
 // Recheck the live selection before making a claim. A confirmed claim is immutable.
-export async function beforeClaim(config, items, anchor, parents, remaining = []) {
+export async function beforeClaim(config, items, anchor, parents, remaining = [], continuation = null) {
   const {batch, repositories} = config;
   if (batch.by !== 'data.repository' || batch.unit_field !== 'data.delivery.branch' || !Array.isArray(repositories)) return items;
   const repo = repositories.find(item => item.id === batchField(anchor, batch.by));
+  if (continuation) {
+    const refusal = await priorBuildRefusal(repo)?.(batchHeads(items));
+    return refusal ? {pending: refusal} : items;
+  }
   if (!repo?.prepushFailure && !repo?.stopAfterReproduction && repo?.interruptedGateGuard === undefined) return items;
   const lookup = targetLookup(repo), blocked = priorBuildRefusal(repo, undefined, lookup);
   const reason = blocked && await blocked(batchHeads(items));

@@ -57,7 +57,7 @@ export async function prepare() {
   }
   context.writeAssignment(target, config, assignment); context.writeSnapshot(target, config, assignment);
   const items = batch.members(assignment), grouping = batch.settings(config), urgentParents = new Set(assignment.urgent_parents ?? []);
-  require(!grouping || batch.ready(grouping, items, config.urgent_tag, urgentParents), 'batch waits for its configured minimum, age or idle producer');
+  require(!grouping || assignment.continuation || batch.ready(grouping, items, config.urgent_tag, urgentParents), 'batch waits for its configured minimum, age or idle producer');
   const claim = await claims.acquire(api, config, target, items);
   if (config.related) {
     assignment.context = await context.relatedContext(api, config, selected, assignment.schema);
@@ -70,7 +70,7 @@ export async function prepare() {
   for (const [role, contract] of Object.entries(contracts)) emit(role + '_contract', contract.content);
   if (context.savesContextFiles(config)) write(path.join(target, 'contracts.json'), contracts);
   if (inline === 'true') emit('assignment', assignment);
-  if (grouping?.manual_start_file) require(batch.ready(grouping, items, config.urgent_tag, urgentParents, {consume: true}),
+  if (grouping?.manual_start_file && !assignment.continuation) require(batch.ready(grouping, items, config.urgent_tag, urgentParents, {consume: true}),
     'manual batch request is no longer present');
   signal('PREPARED', 'Selected object, configured context and execution claim are ready');
 }

@@ -8,6 +8,7 @@ import * as claims from './planning-claims.mjs';
 import {busyUrgentGroups, urgentParents as readUrgentParents} from './urgent-batch.mjs';
 import {childQuery} from './child-query.mjs';
 import {beforeClaim} from './refused-batch.mjs';
+import {collectContinuation, matchContinuation} from '../lander/batch-continuation.mjs';
 import {selectionUnits as nativeUnits, selectionPages, selectionQuery, urgentScope} from './urgent.mjs';
 
 export async function* selectionRows(api, config, fields) {
@@ -185,22 +186,30 @@ export async function load(api, config, address) {
   require(!batch.by || group != null, 'selected item lacks batch.by field');
   candidates = [row, ...batchApi.ordered(candidates, config).filter(item => item.address !== address &&
     (!batch.by || batchApi.field(item, batch.by) === group))];
+  const saved = await collectContinuation(config, group, candidates, remaining);
+  const continuation = saved?.record;
+  if (saved) {
+    if (!saved.items.some(item => item.address === address) || claim && candidates.length !== saved.items.length)
+      return skipped('CONTINUATION_CHANGED: expected all saved branch heads');
+    candidates = saved.items;
+  }
   const checked = new Set([address]);
   let packed;
   for (;;) {
-    packed = batchApi.select(batch, candidates, urgentTag, urgentParents);
+    packed = continuation ? candidates : batchApi.select(batch, candidates, urgentTag, urgentParents);
     const excluded = new Set();
     if (config.exclude_children != null) for (const item of packed) {
       if (!checked.has(item.address) && (await children(api, config, item, config.exclude_children, {excluding: true})).length) excluded.add(item.address);
       checked.add(item.address);
     }
     if (!excluded.size) break;
+    if (continuation) return skipped('CONTINUATION_CHANGED: excluded member');
     const units = new Set(batch.unit_field ? candidates.filter(item => excluded.has(item.address)).map(item => batchApi.field(item, batch.unit_field)) : []);
     if (batch.unit_field && units.has(batchApi.field(selected, batch.unit_field))) return skipped('selected unit has excluded children');
     candidates = candidates.filter(item => !excluded.has(item.address) && (!batch.unit_field || !units.has(batchApi.field(item, batch.unit_field))));
   }
   if (!claim) {
-    packed = await beforeClaim(config, packed, row, urgentParents, remaining);
+    packed = await beforeClaim(config, packed, row, urgentParents, remaining, continuation);
     if (packed?.pending) return skipped(packed.pending + ': the same batch still needs a change');
     if (!packed) return skipped('PREPUSH_FAILED: the same batch already failed prepush');
   }
@@ -215,7 +224,13 @@ export async function load(api, config, address) {
     require(!batch.unit_field || batchApi.field(item, batch.unit_field) === batchApi.field(candidate, batch.unit_field), 'batch unit changed during selection');
     items.push(item);
   }
-  require(batchApi.ready(batch, items, urgentTag, urgentParents), 'batch waits for its configured minimum, age or idle producer');
+  require(continuation || batchApi.ready(batch, items, urgentTag, urgentParents), 'batch waits for its configured minimum, age or idle producer');
+  if (continuation) {
+    const current = matchContinuation(config, group, items);
+    require(current?.items.length === items.length && JSON.stringify(current.record) === JSON.stringify(continuation),
+      'Continuation changed before claim');
+    assignment.continuation = continuation;
+  }
   assignment.items = items;
   if (batch.wait_for_urgent) {
     const holder = claim ? Object.values(claims.claimed(claim))[0][0] : null;

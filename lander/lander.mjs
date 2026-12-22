@@ -1,3 +1,4 @@
+import {finishRemaining} from './batch-continuation.mjs';
 import {checkClock, checkEnd} from './check-clock.mjs';
 import {guardedCandidate} from './interrupted-gate.mjs';
 import {branchReturn} from './branch-return.mjs';
@@ -65,8 +66,8 @@ function output(state, landed = []) {
         (reason === 'BRANCH_INCOMPLETE' && incomplete ? '. Missing case evidence: ' + incomplete.files.join(', ').slice(0, 1000) : '') +
         (branchCheck ? '. Branch log: ' + path.join(branchCheck.attempt, 'output.log') : '')}});
   }
-  const complete = done.size === items.length;
-  const partial = done.size > 0 && !complete && !state.pending &&
+  finishRemaining(value, state, done);
+  const complete = done.size === items.length, partial = done.size > 0 && !complete && !state.pending &&
     items.every(item => done.has(item.address) || state.failed[item.address] || deferred.has(item.address));
   const reason = complete ? 'All claimed heads are in the checked target ancestry.' :
     String(done.size) + ' of ' + items.length + ' heads landed. ' + (state.pending || (Object.keys(state.failed).length ? 'Excluded branches require review.' : 'Deferred branches remain pending.'));
@@ -74,25 +75,23 @@ function output(state, landed = []) {
     reason_code: complete ? 'LANDED' : partial ? 'PARTIAL_LANDING' : state.pending || 'NOT_LANDED',
     reason: (reason + compilerNote).slice(0, 2000)}});
 }
-// Deferred units stay outside this run's push fence and every target rebuild.
 function select(state, repo) {
-  const check = () => candidate(state, repo, state.pins, root);
+  const check = () => candidate(state, repo, state.pins.filter(item => !state.proven?.includes(item.address)), root);
   const selected = repo.interruptedGateGuard === undefined ? check() :
     guardedCandidate(state, repo, settings().items, path.basename(process.env.MEDULLA_RUN_DIR), check);
   const deferred = new Map([...(state.deferred || []), ...selected.deferred].map(item => [item.address, item]));
   // Refused inputs never enter pins. Rebuilds replace only failures of pinned candidates.
   const pinned = new Set(state.pins.map(item => item.address));
-  const refused = Object.entries(state.failed || {}).filter(([address]) => !pinned.has(address));
+  const refused = Object.entries(state.failed || {}).filter(([address]) => !pinned.has(address) || state.proven?.includes(address));
   Object.assign(state, selected, {failed: {...Object.fromEntries(refused), ...selected.failed}, deferred:[...deferred.values()]});
   state.pins = state.pins.filter(item => !deferred.has(item.address));
 }
 function build() {
-  const started = Date.now(), {repo, items} = settings(), clock = checkClock(repo, started, Number(process.env.MEDULLA_TIMEOUT_S));
+  const started = Date.now(), {repo, items, assignment} = settings(), clock = checkClock(repo, started, Number(process.env.MEDULLA_TIMEOUT_S));
   const state = {...create(repo, process.env.WORKTREE_ROOT, process.env.MEDULLA_RUN_ID),
     repository: repo.id, pins: [], failed: {}, rebuilds: 0,
-    ...clock};
-  write(stateFile, state);
-  saveHistory();
+    ...clock, requiredCases:assignment.continuation?.required};
+  write(stateFile, state); saveHistory();
   state.base = targetHead(state);
   for (const [index, item] of items.entries()) {
     try {
@@ -109,8 +108,9 @@ function build() {
       state.failed[item.address] = code;
     }
   }
-  if (!state.pins.length) {
-    state.pending = Object.values(state.failed)[0];
+  if (assignment.continuation && state.pins.length !== items.length) state.pending = 'CONTINUATION_CHANGED';
+  if (!state.pins.length || state.pending) {
+    state.pending ??= Object.values(state.failed)[0];
     write(stateFile,state); output(state); signal('REPORT','No claimed branch can land.'); return;
   }
   select(state, repo);

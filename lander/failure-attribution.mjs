@@ -149,8 +149,8 @@ export function referenceFiles(references, files, readFile) {
 }
 
 // Rank equal directory matches by words in the changed filename. Scores never prove a failure.
-export function suspectsFirst(state, units, failures, git, interaction = {}) {
-  const exact = new Set();
+export function suspectsFirst(state, units, failures, git, interaction = {}, combined) {
+  const exact = new Set(), changed = new Map();
   let complete = true;
   if (!failures?.size) return units;
   const words = text => new Set(text.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().match(/[a-z]{4,}/g) ?? []);
@@ -167,6 +167,8 @@ export function suspectsFirst(state, units, failures, git, interaction = {}) {
       catch { complete = false; continue; }
       for (const file of files.split('\0').filter(Boolean)) {
         if (failures.has(file)) exact.add(unit);
+        if (!changed.has(file)) changed.set(file, new Set());
+        changed.get(file).add(unit);
         const dirs = path.dirname(file).split('/'), tokens = [...words(path.parse(file).name)];
         for (const target of targets) {
           let depth = 0;
@@ -183,5 +185,36 @@ export function suspectsFirst(state, units, failures, git, interaction = {}) {
   const ranked = units.map(unit => ({unit, ...score(unit)})).sort(compare);
   // Reuse these diffs. A partial scan or a directory match cannot identify a unique branch.
   if (complete && exact.size === 1) interaction.owner = [...exact][0];
-  return ranked.map(entry => entry.unit);
+  if (complete) interaction.first = interaction.owner || (!exact.size && failureOwner(state, failures, changed, git, combined));
+  return ranked.map(entry => entry.unit).sort((a, b) => Number(b === interaction.first) - Number(a === interaction.first));
+}
+
+// A failed assertion can name a fixture only in its test declaration.
+// Use it to schedule a sample. Only the verified sample can exclude a unit.
+function failureOwner(state, failures, changed, git, combined) {
+  if (!combined?.receipt) return;
+  try {
+    const report = path.join(path.dirname(combined.receipt), 'test-report');
+    const read = name => fs.existsSync(name) ? fs.readFileSync(name, 'utf8') : '';
+    const receipt = JSON.parse(read(combined.receipt));
+    if (receipt.base !== combined.commit || !receipt.unchanged || !receipt.execution_finished) return;
+    const xml = receipt.test_report?.path;
+    const names = new Set(changed.keys());
+    const files = failurePaths(read(path.join(report, 'native.log')),
+      xml && path.basename(xml) === xml ? read(path.join(report, xml)) : '', names);
+    const matches = new Set(files.flatMap(file => [...changed.get(file)]));
+    if (!matches.size) for (const [file, tests] of failures) {
+      const source = git(state.checkout, 'show', combined.commit + ':' + file);
+      for (const test of tests) {
+        const marker = test.match(/\[test_id:[\w-]+\]/)?.[0];
+        if (!marker || source.split(marker).length !== 2) continue;
+        const body = source.split(marker)[1].split('[test_id:')[0].slice(0, 2048);
+        for (const [, ref] of body.matchAll(/["']([\w./-]+\/[\w.-]+\.[\w-]+)["']/g)) {
+          for (const [name, owners] of changed)
+            if (name === ref || name.endsWith('/' + ref)) for (const unit of owners) matches.add(unit);
+        }
+      }
+    }
+    if (matches.size === 1) return [...matches][0];
+  } catch { /* Missing diagnostic context leaves the ordinary order intact. */ }
 }

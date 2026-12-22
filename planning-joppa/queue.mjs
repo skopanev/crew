@@ -6,6 +6,7 @@ import {urgentBatchSettings, urgentParents, busyUrgentGroups} from './urgent-bat
 import {validateNodeFilter} from '../lane-launcher/task-filter.mjs';
 import {batchSettings, batchField, batchReady, batchProjection, batchItems, batchQueue, batchUrgent, batchMixesUrgent} from './flow-batch.mjs';
 import {priorBuildRefusal} from '../lander/candidate-policy.mjs';
+import {matchContinuation} from '../lander/batch-continuation.mjs';
 import {batchHeads, smallerBatch} from './refused-batch.mjs';
 import {retryPolicy} from './retry.mjs';
 import {nativeChildFilter} from './child-filter.mjs';
@@ -168,7 +169,15 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
     for (const row of ordered) {
       const repository = batch.by && batchField(row, batch.by);
       const group = batch.by ? ordered.filter(item=>batchField(item,batch.by)===repository) : ordered;
-      const items = batchItems(batch,[row,...group.filter(item=>item!==row)],priorityTag,parents);
+      const saved = batch.by === 'data.repository' && batch.unit_field === 'data.delivery.branch'
+        ? matchContinuation(config, repository, group) : null;
+      const continuation = Boolean(saved);
+      if (saved && !saved.items.length) {
+        (stats.waiting ??= {}).CONTINUATION_CHANGED = saved.record.items.length;
+        continue;
+      }
+      if (continuation && !saved.items.some(item => item.address === row.address)) continue;
+      const items = continuation ? saved.items : batchItems(batch,[row,...group.filter(item=>item!==row)],priorityTag,parents);
       const size = batch.unit_field ? new Set(items.map(item=>batchField(item,batch.unit_field))).size : items.length;
       const urgent = items.some(item => batchUrgent(item, priorityTag, parents));
       if (waitUrgent) {
@@ -179,7 +188,7 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
           continue;
         }
       }
-      if ((full && size < batch.size && !(urgent && !mixUrgent)) || !batchReady(batch,items,priorityTag,parents)) continue;
+      if (!continuation && ((full && size < batch.size && !(urgent && !mixUrgent)) || !batchReady(batch,items,priorityTag,parents))) continue;
       if (batch.by === 'data.repository' && batch.unit_field === 'data.delivery.branch' && Array.isArray(config.repositories)) {
         const repo = config.repositories.find(item => item.id === repository);
         if (!refusals.has(repository)) refusals.set(repository, priorBuildRefusal(repo, signal));
@@ -187,7 +196,7 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
         const reason = blocked && await blocked(batchHeads(items));
         if (reason) {
           (stats.waiting ??= {})[reason] = items.length;
-          if (!full && !fallback && reason === 'PREPUSH_FAILED' && items.includes(row) &&
+          if (!continuation && !full && !fallback && reason === 'PREPUSH_FAILED' && items.includes(row) &&
               await smallerBatch(config, items, row, parents, blocked)) fallback = row;
           continue;
         }
