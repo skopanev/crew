@@ -67,7 +67,8 @@ export function saveContinuation(config, record) {
 }
 
 export function rememberRemaining(state, items, cases) {
-  state.requiredCases = [...(state.requiredCases ?? []), ...(cases ?? [])];
+  const required = [...(state.requiredCases ?? []), ...(cases ?? [])];
+  state.requiredCases = [...new Map(required.map(c => [digest(c), c])).values()];
   if (!process.env.PLANNING_JOPPA_CONFIG || !process.env.MEDULLA_RUN_DIR) return;
   const config = JSON.parse(fs.readFileSync(process.env.PLANNING_JOPPA_CONFIG, 'utf8'));
   const {repository, target, base} = state;
@@ -84,10 +85,14 @@ export function rememberRemaining(state, items, cases) {
   state.continuation = record;
 }
 
-export function finishRemaining(config, state, done) {
+export function finishRemaining(config, state, done, operations = []) {
   const record = readContinuation(config, state.repository);
   if (!record || digest(record) !== digest(state.continuation ?? null)) return;
-  if (record.items.every(p => done.has(p.address) || state.failed[p.address] === 'BRANCH_GATE_FAIL'))
+  // A member returned for repair cannot rejoin this exact batch. End the continuation.
+  // A missing branch or an interrupted gate only adds a note and keeps the record.
+  const returned = new Set(operations.filter(({command}) => command.op === 'save_object')
+    .map(({command}) => command.kind + ':' + command.id).filter(address => !done.has(address)));
+  if (record.items.some(p => returned.has(p.address)) || record.items.every(p => done.has(p.address)))
     fs.rmSync(continuationFile(config, state.repository));
 }
 

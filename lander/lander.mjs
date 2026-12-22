@@ -66,7 +66,7 @@ function output(state, landed = []) {
         (reason === 'BRANCH_INCOMPLETE' && incomplete ? '. Missing case evidence: ' + incomplete.files.join(', ').slice(0, 1000) : '') +
         (branchCheck ? '. Branch log: ' + path.join(branchCheck.attempt, 'output.log') : '')}});
   }
-  finishRemaining(value, state, done);
+  finishRemaining(value, state, done, operations);
   const complete = done.size === items.length, partial = done.size > 0 && !complete && !state.pending &&
     items.every(item => done.has(item.address) || state.failed[item.address] || deferred.has(item.address));
   const reason = complete ? 'All claimed heads are in the checked target ancestry.' :
