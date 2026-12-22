@@ -22,8 +22,8 @@ export function failureOrigin(result, artifacts) {
 }
 
 export function infrastructureLimit(value = 3) {
-  if (!Number.isSafeInteger(value) || value < 1)
-    throw new Error('infrastructureFailureLimit must be a positive safe integer');
+  if (![2, 3].includes(value))
+    throw new Error('infrastructureFailureLimit must be 2 or 3');
   return value;
 }
 

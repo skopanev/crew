@@ -341,7 +341,7 @@ The batch records the proof on the Task and AC, sends the AC to `planStage` and 
 It counts one attempt. Without `planStage`, a scope finding follows the existing repair path.
 The attempt budget covers this Task across branch heads. A successful pending handoff preserves the count.
 An exhausted repair stays pending. A failed final attempt adds the configured excluded tag to the owning AC.
-Set `infrastructureFailureLimit` to a positive safe integer to control the Task counter `infra_failures`.
+Set `infrastructureFailureLimit` to 2 or 3 to control the Task counter `infra_failures`.
 The launcher defaults to 3 when the setting is absent. Use the same explicit value in any adapter that updates this counter.
 Ordinary lanes and delivery repairs use the limit from the run configuration. A preexisting checkout still stops selection immediately.
 The setting does not change the repair budget or a Tester's internal retries.
@@ -441,13 +441,6 @@ This requeue preserves the Task tags, acceptance parent and deadline count. It r
 The dashboard and notification report `RECOVERY_CONFLICT_REQUEUED`. A Task note records the restore error.
 The dashboard and notification report `REQUEUED` with `OVER_TIME_REQUEUED`.
 An uncertain publication follows the existing failure path. Unconfirmed recovery or requeue retains the claim and checkout for inspection.
-
-A stopped host worker can leave a clean checkout after the Tester declines an offer and returns one Task.
-The next claim verifies the original clone, stopped writers, declined offer, return receipt and exact commit.
-Later startup failures without a checkout do not own that directory.
-The launcher moves the entire clone into a private `.preserved-*` directory under the same worktree root.
-See `prelaunchRecovery.preservedPath` in the new launch and `preserved.json` beside the saved clone.
-The new worker starts fresh. It receives no approval or test credit from the saved clone.
 Keep `stateDir/overtime-recovery` until its Task no longer needs the patch. Normal run retention does not remove these files.
 Old package claims cannot use this option. New dispatchers already select one Task per lane.
 
@@ -459,6 +452,15 @@ The next claim checks the Task and acceptance context, then restores the exact c
 The coder completes the remaining work. Normal checks, expert review, and landing still apply.
 Changed context, missing remote evidence, or an uncertain release requires inspection. The worker does not restart from an empty checkout.
 This recovery does not apply after landing starts, during expert review, or after a workflow deadline.
+
+### Preserve a returned host checkout
+
+A stopped host worker can leave a clean checkout after the Tester declines an offer and returns one Task.
+The next claim verifies the original clone, stopped writers, declined offer, return receipt and exact commit.
+Later startup failures without a checkout do not own that directory.
+The launcher moves the entire clone into a private `.preserved-*` directory under the same worktree root.
+See `prelaunchRecovery.preservedPath` in the new launch and `preserved.json` beside the saved clone.
+The new worker starts fresh. It receives no approval or test credit from the saved clone.
 
 ## Ticket tests
 
