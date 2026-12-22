@@ -314,6 +314,9 @@ An optional `readyBranches` map supplies existing work for one normally selected
 
 The Task still needs to match the configured filter, dependencies, holds and attempt limits.
 The repository configuration supplies the target branch. A ready branch runs as one Task.
+For a dedicated import, add `workflow` to that Task's `{branch, head}` entry.
+Use an absolute path to a separate `workflow.yaml`. The dispatcher checks the file before it starts that Task.
+A failed check skips that Task. Other Tasks keep their workflows and share the same lane limit.
 An older workflow must refuse this option. A supported workflow declares `READY_BRANCH_PROTOCOL: 'ready-branch-v1'`.
 It calls `lane/bin/ready-branch.mjs` and routes `READY_BRANCH` to `prepare_review`.
 

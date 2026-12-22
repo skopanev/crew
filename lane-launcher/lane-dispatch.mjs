@@ -12,6 +12,10 @@ export function pinLaneRun(config, run, stateFile) {
   try {
     run.engine = engineVersion(config.engine);
     run.workflow = snapshotWorkflow(engineFile(config.workflow, run.engine), path.dirname(stateFile), run.engine.root);
+    const pin = run.readyWorkflow, entry = config.readyBranches?.[run.task];
+    if (pin && (pin.address !== run.task || pin.digest !== run.workflow.digest ||
+        pin.branch !== entry?.branch || pin.head !== entry?.head))
+      throw new Error('The prepared Task, source or workflow changed after validation');
     run.config = {...run.config, workflow: run.workflow.file};
     save(stateFile, run);
   } catch (error) {

@@ -10,7 +10,7 @@ import {createDashboard} from './dashboard.mjs';
 import {nextTask, executionId, claimTask} from './joppa.mjs';
 import {runDispatchGate} from './dispatch-gate.mjs';
 import {formatDependencyIssue} from './dependencies.mjs';
-import {configFrom, dolberIdentity, preflight} from './launcher-config.mjs';
+import {configFrom, dolberIdentity, preflight, taskLaunch} from './launcher-config.mjs';
 import {pinnedSelection} from './dispatcher-version.mjs';
 import {configReloader} from './config-reload.mjs';
 import {closeJoppaClients} from './joppa-api.mjs';
@@ -33,8 +33,7 @@ const divider = () => console.log(paint('line', '─'.repeat(Math.min(process.st
 export const usage = 'dolber-joppa.sh [config.json | --config <file>] [--once | --dry-run | --monitor]';
 function snapshots(config) {
   if (!config.launchLanes || config.laneRuntime === 'host') return [];
-  // Read labels individually: Docker's comma-joined .Labels corrupts paths
-  // containing commas. JSON quoting also preserves spaces and escapes.
+  // Quote individual labels to preserve paths with commas and spaces.
   const format = '{"workflow":{{json (.Label "medulla.workflow")}},"runFolder":{{json (.Label "medulla.runs_under")}}}';
   return dockerLanes(command('docker', ['ps', '--format', format]), config);
 }
@@ -66,11 +65,13 @@ export async function tick(config, display = null, {signal, select = nextTask} =
     availability: countsState.nativeAvailability, idle: countsState.idle, paint, labels: config.idle_reason_labels}).join('\n'));
   if (active >= config.limit) { if (display) display.message = ''; return; }
   const preparationIssues = [];
+  let launch;
   const selected = await select(config, {freeSlots: 1, exclusions, signal, accept: async (candidate, {worker, read}) => {
-    if (!config.launchLanes) return true;
-    const prepared = {config, workspace: config.workspace, task: candidate.id, tasks: candidate.tasks,
-      executionId: executionId(candidate.id), joppaWorker: worker};
     try {
+      launch = taskLaunch(config, candidate.id);
+      if (!config.launchLanes) return true;
+      const prepared = {...launch, workspace: config.workspace, task: candidate.id, tasks: candidate.tasks,
+        executionId: executionId(candidate.id), joppaWorker: worker};
       const readiness = await claimTask(prepared, () => {
         throw new Error('Dispatch preflight must not persist a claim');
       }, randomUUID(), {preflight: true});
@@ -124,7 +125,7 @@ export async function tick(config, display = null, {signal, select = nextTask} =
   fs.mkdirSync(dir, {recursive: true, mode: 0o700});
   const runFolder = path.join(fs.realpathSync(dir), 'lane');
   fs.mkdirSync(runFolder);
-  const run = {ticket: candidate.id, workspace: config.workspace, config,
+  const run = {ticket: candidate.id, workspace: config.workspace, ...launch,
     runFolder, args: null, createdAt: new Date().toISOString(),
     task: candidate.id, taskRevision: candidate.revision, tasks: candidate.tasks,
     repositoryId: candidate.repository,
@@ -133,7 +134,7 @@ export async function tick(config, display = null, {signal, select = nextTask} =
     joppaWorker: selected.worker};
   const stateFile = path.join(dir, 'launch.json');
   save(stateFile, run);
-  const claimed = await dispatchLane(config, run, stateFile, {signal});
+  const claimed = await dispatchLane(run.config, run, stateFile, {signal});
   if (!claimed) print(`Claim not confirmed for ${candidate.id}. Logs: ${dir}`);
   else print(display ? '' : `started ${candidate.id} in ${run.pane || 'headless mode'}; logs: ${dir}`);
   await report();
@@ -143,7 +144,6 @@ export async function tick(config, display = null, {signal, select = nextTask} =
 export async function main(argv) {
   let file = path.join(here, 'dolber-joppa.json'), mode = 'loop', selectedConfig = false;
   for (let i = 0; i < argv.length; i++) {
-    // Joppa is the only ticket source; the flag remains for existing launch scripts.
     if (argv[i] === '--source' && argv[i + 1] === 'joppa') i++;
     else if (argv[i] === '--config' && argv[i + 1] && !argv[i + 1].startsWith('-') && !selectedConfig) {
       file = path.resolve(argv[++i]); selectedConfig = true;

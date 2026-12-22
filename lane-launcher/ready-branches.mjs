@@ -20,11 +20,15 @@ export function validateReadyBranches(config) {
   if (config.readyBranches === undefined) return;
   need(config.readyBranches && typeof config.readyBranches === 'object' && !Array.isArray(config.readyBranches),
     'readyBranches must map Task addresses to {branch, head}');
+  let shared = false;
   for (const [address, value] of Object.entries(config.readyBranches)) {
     need(/^[^\s:\x00-\x1f]+:[^\s:\x00-\x1f]+$/.test(address), 'use complete Task addresses');
+    // Validate a dedicated definition only when this Task reaches the queue.
+    if (Object.hasOwn(value ?? {}, 'workflow')) continue;
     branchInput(value);
+    shared = true;
   }
-  if (Object.keys(config.readyBranches).length) need(supportsReadyBranches(config.workflow ?? defaultWorkflow),
+  if (shared) need(supportsReadyBranches(config.workflow ?? defaultWorkflow),
     'the configured workflow must support ready-branch-v1');
 }
 export function readyBranchInput(config, address, repo) {
