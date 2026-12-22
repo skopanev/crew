@@ -6,6 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {command, readRun, runDirectories} from './runtime.mjs';
 import {checkoutPath, laneGit, writerGone} from './retained-checkout.mjs';
 import {runHoldsTasks} from './joppa-selection.mjs';
+import {preserveReturnedCheckout} from './returned-checkout.mjs';
 import {saveRecovery} from './failed-checkout.mjs';
 import {ownedLaneClaims} from './terminal-claims.mjs';
 
@@ -39,10 +40,28 @@ export async function clearPreviousCheckout(run, dir, persist, announce) {
   if (!fs.readdirSync(checkout).length) return;
   need((await ownedLaneClaims(run)).some(node => node.address === run.task),
     'The current run no longer holds the Task for checkout recovery');
+  const locations = new Map();
   const others = runDirectories(run.config.stateDir).filter(folder => path.resolve(folder) !== path.resolve(dir))
-    .flatMap(folder => exists(path.join(folder, 'launch.json')) ? [readRun(path.join(folder, 'launch.json'))] : [])
+    .flatMap(folder => {
+      const file = path.join(folder, 'launch.json');
+      if (!exists(file)) return [];
+      const other = readRun(file);
+      locations.set(other, folder);
+      return [other];
+    })
     .filter(other => other.executionId === run.executionId);
   need(!others.some(runHoldsTasks), 'Another run still holds the preexisting checkout');
+  const owners = others.filter(other =>
+    other.discardCheckout?.path === checkout && other.discardCheckout.dev === original.dev &&
+    other.discardCheckout.ino === original.ino);
+  if (owners.some(owner => owner.offerReturn || owner.deferredOutcome?.state === 'declined')) {
+    const [owner] = owners;
+    need(owners.length === 1 && endedOwner(owner) && owner.task === run.task && owner.workspace === run.workspace &&
+      owner.config.stateDir === run.config.stateDir && owner.config.joppa?.url === run.config.joppa?.url &&
+      owner.repository?.id === run.repository.id && owner.repository.path === run.repository.path &&
+      owner.repository.targetBranch === run.repository.targetBranch, 'Ambiguous returned checkout owner');
+    return preserveReturnedCheckout(run, owner, locations.get(owner), persist, announce);
+  }
   const prior = others.filter(other => recoverableOwner(other) && endedOwner(other) &&
     (other.discardCheckout?.path === checkout && other.discardCheckout.dev === original.dev &&
       other.discardCheckout.ino === original.ino || other.retained?.checkout === checkout))

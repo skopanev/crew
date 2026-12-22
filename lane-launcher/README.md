@@ -436,6 +436,13 @@ This requeue preserves the Task tags, acceptance parent and deadline count. It r
 The dashboard and notification report `RECOVERY_CONFLICT_REQUEUED`. A Task note records the restore error.
 The dashboard and notification report `REQUEUED` with `OVER_TIME_REQUEUED`.
 An uncertain publication follows the existing failure path. Unconfirmed recovery or requeue retains the claim and checkout for inspection.
+
+A stopped host worker can leave a clean checkout after the Tester declines an offer and returns one Task.
+The next claim verifies the original clone, stopped writers, declined offer, return receipt and exact commit.
+Later startup failures without a checkout do not own that directory.
+The launcher moves the entire clone into a private `.preserved-*` directory under the same worktree root.
+See `prelaunchRecovery.preservedPath` in the new launch and `preserved.json` beside the saved clone.
+The new worker starts fresh. It receives no approval or test credit from the saved clone.
 Keep `stateDir/overtime-recovery` until its Task no longer needs the patch. Normal run retention does not remove these files.
 Old package claims cannot use this option. New dispatchers already select one Task per lane.
 
