@@ -1,3 +1,4 @@
+import {checkEnd, creditGate} from './check-clock.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
@@ -40,10 +41,11 @@ export function runGate(state, repo, attempt, log, commands, extraEnv = {}, cand
   const now = Date.now();
   const separate = full && repo.gateWaitSeconds !== undefined;
   const total = separate ? repo.gateWaitSeconds * 1000 + gateBudget(repo) : repo.gateTimeoutSeconds * 1000;
-  const budget = controlled ? Math.min(total, (state.checkDeadline || Infinity) - now)
-    : gateBudget(repo, commands, full ? state.resumeReceipt : null);
-  if (controlled && budget <= 0) return {passed: false, infrastructure: 'GATE_BUDGET_LOW'};
-  const env = {...environment(state, repo, attempt),
+  const hard = state.clock?.cap ?? state.checkDeadline ?? Infinity;
+  const budget = controlled ? Math.min(total, hard - now)
+    : Math.min(state.clock ? hard - now : Infinity, gateBudget(repo, commands, full ? state.resumeReceipt : null));
+  if ((controlled || state.clock) && (budget <= 0 || checkEnd(state) <= now)) return {passed: false, infrastructure: 'GATE_BUDGET_LOW'};
+  const env = {...environment(state, repo, attempt), CREW_GATE_TIMING: state.clock ? '1' : '',
     ...(full ? {} : {test_report: '', NO_NEW_RED: '', NOT_REPRODUCED: '', GATE_RETRY_FILE_FIRST: '', GATE_RESOURCE_INDEX: ''}),
     ...(controlled ? {GATE_DEADLINE_MS: String(now + budget)} : {}),
     ...(separate ? {GATE_RESOURCE_WAIT_MS: String(repo.gateWaitSeconds * 1000),
@@ -63,6 +65,11 @@ export function runGate(state, repo, attempt, log, commands, extraEnv = {}, cand
     if (controlled && files.length === 2 && read(files[0]).file_sample?.result === 'green') files.reverse();
     receipt = files.length ? read(files[0]) : null;
   } catch { receipt = null; }
+  if (state.clock && !process.error && !process.signal && [0, 1].includes(process.status)) {
+    const end = Date.now();
+    creditGate(state, repo, attempt, commands, receipt, now, end);
+    if (end > checkEnd(state)) return {passed:false, receipt: files[0], infrastructure:'GATE_BUDGET_LOW'};
+  }
   const early = prepush?.early && receipt?.execution_finished === true && receipt.early_exit === prepush.exitCode;
   if (prepush && (controlled || early) && process.status === 1 && !process.error && !process.signal) {
     const proof = prepushProof(state, repo, candidate, attempt, files[0], receipt);

@@ -24,8 +24,10 @@ const capacity = () => new Promise((resolve, reject) => {
     } catch (error) { reject(error); }
   });
 });
+const workers = [];
 const check = (unit, index, wave, size) => new Promise((resolve, reject) => {
   abort.signal.throwIfAborted();
+  const start = Date.now();
   const child = spawn(process.execPath, [worker], {detached: true, stdio: ['pipe', 'pipe', 'pipe'],
     env: {...process.env, LANDER_BRANCH_CHECK_WAVE: wave, LANDER_BRANCH_CHECK_WAVE_SIZE: String(size)}});
   children.add(child); if (child.pid) groups.add(child.pid);
@@ -42,7 +44,12 @@ const check = (unit, index, wave, size) => new Promise((resolve, reject) => {
     children.delete(child);
     if (!child.pid || !kill(child.pid, 0)) groups.delete(child.pid);
     if (code !== 0) { reject(new Error('Branch worker failed: ' + errors)); return; }
-    try { resolve(JSON.parse(output)); } catch { reject(new Error('Branch worker returned invalid evidence')); }
+    try {
+      const row = JSON.parse(output);
+      if (job.clock) workers.push({start, end: Date.now(), waits: row.infrastructure ? [] : row.workerWaits ?? []});
+      delete row.workerWaits;
+      resolve(row);
+    } catch { reject(new Error('Branch worker returned invalid evidence')); }
   });
 });
 const kill = (pid, signal) => {
@@ -77,7 +84,7 @@ try {
     // Let the parent verify a failed wave before starting more workers.
     if (job.failures && results.slice(offset).some(row => row.failedTests?.length || row.infrastructure)) break;
   }
-  response = {results};
+  response = {results, workers};
 } catch (error) { response = {error: abort.signal.aborted ? 'Parallel branch checks stopped' : error.message,
   infrastructure: timedOut ? 'GATE_TIMEOUT' : 'GATE_INTERRUPTED'}; }
 finally { clearTimeout(timer); await shutdown(); }

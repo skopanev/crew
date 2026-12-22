@@ -1,3 +1,4 @@
+import {checkEnd} from './check-clock.mjs';
 // Private integration candidates and existing gate receipts. Canonical repositories remain unchanged.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -91,10 +92,10 @@ export function check(state, repo, heads, root, premerged = false) {
   if (refusal) return {passed: false, commit, tree, ...refusal};
   if (state.redFullChecks?.[tree]) return {...state.redFullChecks[tree], commit, repeatedTree: true};
   const required = gateBudget(repo, repo.gateCommands, state.resumeReceipt) + (repo.prepushTimeoutSeconds || 0) * 1000 + 60000;
-  const enoughTime = () => !state.checkDeadline || !state.fullCheckCount && !repo.prepushTimeoutSeconds ||
-    state.checkDeadline - Date.now() >= required;
+  const enoughTime = () => !checkEnd(state) || !state.fullCheckCount && !repo.prepushTimeoutSeconds ||
+    checkEnd(state) - Date.now() >= required;
   const noBudget = () => {
-    console.error(`GATE_BUDGET_LOW: full gate needs ${Math.ceil(required / 1000)}s; ${Math.max(0, Math.floor((state.checkDeadline - Date.now()) / 1000))}s remain`);
+    console.error(`GATE_BUDGET_LOW: full gate needs ${Math.ceil(required / 1000)}s; ${Math.max(0, Math.floor((checkEnd(state) - Date.now()) / 1000))}s remain`);
     return {passed:false, commit, tree, infrastructure:'GATE_BUDGET_LOW'};
   };
   if (!enoughTime()) return noBudget();
@@ -206,10 +207,11 @@ export function candidate(state, repo, heads, root) {
   }, git);
 }
 
-export function isolatedBranch({state, repo, unit, root, index, failures}) {
+export function isolatedBranch({state, clock, repo, unit, root, index, failures}) {
   const parent = fs.realpathSync(path.dirname(state.checkout));
   const isolated = create({...repo, path: state.checkout, targetBranch: state.target}, parent, `branch-${index}`);
   isolated.base = state.base;
+  if (clock) isolated.clock = clock;
   isolated.introducedTests = state.introducedTests;
   isolated.branchChecks = Array(index).fill(null);
   isolated.isolatedBranchCheck = true;
@@ -220,7 +222,7 @@ export function isolatedBranch({state, repo, unit, root, index, failures}) {
         failures ? new Map(failures.map(([file, names]) => [file, new Set(names)])) : null,
         {git, prepare, runGate, read, write});
     isolated.checked = result;
-    return result;
+    return clock ? {...result, workerWaits: clock.waits} : result;
   } finally { cleanup(isolated, parent, repo.cleanupCommand); }
 }
 

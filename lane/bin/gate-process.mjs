@@ -1,3 +1,5 @@
+import {queueIntervals} from './queue-intervals.mjs';
+import {randomUUID} from 'node:crypto';
 import fs from 'node:fs';
 import {spawn} from 'node:child_process';
 import {constants} from 'node:os';
@@ -68,6 +70,11 @@ export async function execute(argv, log, seconds, {structured = false, sample = 
       throw new Error('Invalid resource wait budget');
     env.gate_timeout_seconds = String(Math.ceil((cap - start) / 1000));
   }
+  delete env.CREW_GATE_TIMELINE_FILE;
+  const timeline = env.LANDER_GATE_METADATA && env.CREW_GATE_TIMING === '1' && !sample
+    ? log + '.' + randomUUID() + '.timeline.json' : null;
+  delete env.CREW_GATE_TIMING;
+  if (timeline) env.CREW_GATE_TIMELINE_FILE = timeline;
   const host = env.LANE_RUNTIME === 'host';
   delete env.CREW_HOST_BUILD_ID;
   if (build) env.CREW_HOST_BUILD_ID = build.id;
@@ -85,7 +92,7 @@ export async function execute(argv, log, seconds, {structured = false, sample = 
     if (structured) errorFd = fs.openSync(log + '.stderr', 'wx+', 0o600);
     // Export only to this command. GATE_DEADLINE_MS also selects the controlled gate protocol.
     if (env.LANDER_GATE_METADATA) {
-      const end = Math.min(cap, Date.now() + seconds * 1000);
+      const end = Math.min(cap, Date.now() + seconds * 1000 + (timeline && separate ? wait : 0));
       env.GATE_COMMAND_DEADLINE_MS = seconds > 0 && Number.isFinite(end) ? String(Math.floor(end)) : '';
     }
     const before = oomKills();
@@ -163,7 +170,15 @@ export async function execute(argv, log, seconds, {structured = false, sample = 
       if ('stdout' in structured) stdoutMatches = fs.readFileSync(log).equals(Buffer.from(structured.stdout));
       fs.appendFileSync(log, fs.readFileSync(log + '.stderr'));
     }
-    return {exit_code: code, timed_out: timedOut, ...(resource ? {resource} : {}),
+    let spans;
+    if (timeline && !resource?.reused && (code === 0 || code === 1)) {
+      try {
+        const stat = fs.lstatSync(timeline);
+        if (stat.isFile() && stat.nlink === 1 && stat.size <= 262144)
+          spans = queueIntervals(JSON.parse(fs.readFileSync(timeline, 'utf8')), start, Date.now());
+      } catch { /* Optional timing evidence cannot change a verdict. */ }
+    }
+    return {...(spans?.length ? {queue_wait: spans} : {}), exit_code: code, timed_out: timedOut, ...(resource ? {resource} : {}),
       ...(early && stopped ? {exit_before_resource: status} : {}),
       ...(killed && code === -9 ? {oom_kill: true} : {}),
       termination_confirmed: resourceFile && timedOut ? false : stopped && ![125, -9].includes(status),

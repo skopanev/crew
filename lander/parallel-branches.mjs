@@ -1,3 +1,4 @@
+import {creditParallel} from './check-clock.mjs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
@@ -24,7 +25,8 @@ export function parallelBranchChecks(state, repo, units, root, failures, deadlin
     settings.seconds = Math.ceil((deadline - Date.now()) / 1000);
     if (settings.seconds <= 0) throw Object.assign(new Error('Parallel branch checks timed out'), {infrastructure:'GATE_TIMEOUT'});
   }
-  const job = {state: {checkout: state.checkout, base: state.base, target: state.target, introducedTests: state.introducedTests},
+  const start = Date.now();
+  const job = {clock:state.clock && {...state.clock, waits:[], end:state.clock.end + state.clock.credit, credit:0}, state: {checkout: state.checkout, base: state.base, target: state.target, introducedTests: state.introducedTests},
     repo, units, root: path.resolve(root), settings, offset: state.branchChecks?.length || 0,
     failures: failures ? [...failures].map(([file, names]) => [file, [...names]]) : null};
   const result = spawnSync(process.execPath, [fileURLToPath(new URL('./parallel-driver.mjs', import.meta.url))],
@@ -37,6 +39,7 @@ export function parallelBranchChecks(state, repo, units, root, failures, deadlin
   if (!Array.isArray(rows) || !rows.length || rows.length > units.length ||
       rows.length < units.length && !(failures && rows.some(row => row.failedTests?.length || row.infrastructure)))
     throw new Error('Parallel branch results are incomplete');
+  if (value.workers?.length === rows.length) creditParallel(state.clock, value.workers, start, Date.now());
   state.branchChecks ??= [];
   state.branchChecks.push(...value.results.filter(result => result.attempt));
   return value.results;

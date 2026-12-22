@@ -1,3 +1,4 @@
+import {checkEnd} from './check-clock.mjs';
 // A source path can identify a caller. Only the same failed check on an isolated branch can prove a regression.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -33,13 +34,14 @@ export function isolateCompiler(state, repo, heads, root, checked, helpers) {
   const evidence = {base:state.base, candidate:checked.commit, samples:[]};
   (state.compilerChecks ??= []).push(evidence);
   const reserve = gateBudget(repo) + (repo.prepushTimeoutSeconds || 0) * 1000 + 60000;
-  const deadline = Math.min(Date.now() + (repo.branchCheckTimeoutSeconds ?? 1200) * 1000,
-    state.checkDeadline ? state.checkDeadline - reserve : Infinity);
+  const limit = Date.now() + (repo.branchCheckTimeoutSeconds ?? 1200) * 1000;
+  const deadline = () => Math.min(limit,
+    checkEnd(state) ? checkEnd(state) - reserve : Infinity);
   function sample(items) {
     if (!command) return check(state, repo, items, root);
     const merged = merge(state, items, repo);
     if (merged.infrastructure || merged.conflict) return merged;
-    const seconds = Math.floor((deadline - Date.now()) / 1000);
+    const seconds = Math.floor((deadline() - Date.now()) / 1000);
     if (seconds < 1) return {infrastructure:'GATE_BUDGET_LOW'};
     const commit = git(state.checkout, 'rev-parse', 'HEAD');
     const attempt = fs.mkdtempSync(path.join(root, 'checks', 'compile-'));

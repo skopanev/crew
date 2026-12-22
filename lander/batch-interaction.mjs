@@ -1,3 +1,4 @@
+import {checkEnd} from './check-clock.mjs';
 // A red combination is not proof that each of its independently green branches is defective.
 import path from 'node:path';
 import {gateBudget} from './gate-runner.mjs';
@@ -80,7 +81,7 @@ export function resolveBatchFailure(state, repo, heads, failed, root, failures, 
     write(path.join(root, 'lander.json'), state);
   };
   const run = (group, deadline) => {
-    if (state.checkDeadline && state.checkDeadline - Date.now() < 60000)
+    if (checkEnd(state) && checkEnd(state) - Date.now() < 60000)
       return {passed: false, infrastructure: 'GATE_BUDGET_LOW'};
     const original = group === heads;
     // Keep ignored setup files only on the exact clean checkout from the verified full gate.
@@ -163,7 +164,7 @@ export function resolveBatchFailure(state, repo, heads, failed, root, failures, 
   diagnosis.status = 'BATCH_ONLY_FAILURE';
   diagnosis.reason = 'The combined sample failed without an isolated failure.';
   const units = branchUnits(heads);
-  const deadline = state.checkDeadline && state.checkDeadline - gateBudget(repo) -
+  const deadline = () => checkEnd(state) && checkEnd(state) - gateBudget(repo) -
     (repo.prepushTimeoutSeconds || 0) * 1000 - 60000;
   // Try the unique exact match first. Keep the two-probe limit and the original merge order.
   if (units.length < 2) return stop('BATCH_INTERACTION', combined);
@@ -172,10 +173,10 @@ export function resolveBatchFailure(state, repo, heads, failed, root, failures, 
   const probes = owner ? [owner, tail.find(group => group !== owner)] : tail;
   let unit, remaining, result, absent;
   for (unit of probes) {
-    if (deadline !== undefined && Date.now() >= deadline) return stop('GATE_BUDGET_LOW', combined);
+    if (deadline() !== undefined && Date.now() >= deadline()) return stop('GATE_BUDGET_LOW', combined);
     remaining = heads.filter(item => !unit.includes(item));
     diagnosis.omitted = unit.map(item => item.address);
-    result = run(remaining, deadline);
+    result = run(remaining, deadline());
     if (result.infrastructure) return stop(result.infrastructure, result);
     if (result.passed && result.receipt) break;
     if (unit === owner && result.passed && !result.receipt) {

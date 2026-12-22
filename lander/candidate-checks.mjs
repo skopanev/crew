@@ -1,3 +1,4 @@
+import {checkEnd} from './check-clock.mjs';
 import {rememberDiagnosis} from './interrupted-gate.mjs';
 import {mergeUnits} from './merge-units.mjs';
 import {evidenceGate} from './failure-review.mjs';
@@ -21,7 +22,7 @@ function incompleteCandidate(state, repo, heads, root, checked) {
   if (!files.length || repo.noNewRed || !(repo.failureSampleCommand || repo.notReproduced?.command)) return pending(checked);
   const reserve = gateBudget(repo) + (repo.prepushTimeoutSeconds || 0) * 1000 + 60000;
   const deadline = Math.min(Date.now() + Math.min(repo.branchCheckTimeoutSeconds ?? 1200, 1200) * 1000,
-    state.checkDeadline ? state.checkDeadline - reserve : Infinity);
+    checkEnd(state) ? checkEnd(state) - reserve : Infinity);
   state.branchChecks ??= [];
   const focused = {...state, branchChecks: state.branchChecks, sampleDeadline: deadline};
   const units = branchUnits(heads), selected = new Map(), changed = new Map();
@@ -67,7 +68,6 @@ function incompleteCandidate(state, repo, heads, root, checked) {
   const result = checkedCandidate(state, repo, remaining, root, {confirmation: true});
   return {...result, failed: {...failed, ...result.failed}};
 }
-// Diagnose only branches in the failed tree. Sampling order must not change merge order.
 function diagnoseFiles(heads, failed, full, failures, introduced) {
   const sampling = introduced.length ? {...state, introducedTests: introduced, branchChecks: state.branchChecks ??= []} : state;
   const interaction = {full};

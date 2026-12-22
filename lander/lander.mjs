@@ -1,3 +1,4 @@
+import {checkClock, checkEnd} from './check-clock.mjs';
 import {guardedCandidate} from './interrupted-gate.mjs';
 import {branchReturn} from './branch-return.mjs';
 import {confirmConflicts} from './merge-units.mjs';
@@ -86,11 +87,10 @@ function select(state, repo) {
   state.pins = state.pins.filter(item => !deferred.has(item.address));
 }
 function build() {
-  const started = Date.now(), seconds = Number(process.env.MEDULLA_TIMEOUT_S);
-  const {repo, items} = settings();
+  const started = Date.now(), {repo, items} = settings(), clock = checkClock(repo, started, Number(process.env.MEDULLA_TIMEOUT_S));
   const state = {...create(repo, process.env.WORKTREE_ROOT, process.env.MEDULLA_RUN_ID),
     repository: repo.id, pins: [], failed: {}, rebuilds: 0,
-    ...(Number.isFinite(seconds) && seconds > 0 ? {checkDeadline: started + seconds * 1000} : {})};
+    ...clock};
   write(stateFile, state);
   saveHistory();
   state.base = targetHead(state);
@@ -155,7 +155,7 @@ function push() {
     // The workspace schema can change while the gates run. The completion policy must hold before a commit goes to the target.
     settings();
     const pushBudget = (repo.prepushTimeoutSeconds || repo.gateTimeoutSeconds || 900) * 1000;
-    if (repo.prepushTimeoutSeconds && state.checkDeadline && state.checkDeadline - Date.now() < pushBudget + 30000) {
+    if (repo.prepushTimeoutSeconds && checkEnd(state) && checkEnd(state) - Date.now() < pushBudget + 30000) {
       state.pending = 'PUBLISH_BUDGET_LOW'; state.checked.retainCheckout = true;
       write(stateFile, state); output(state); signal('REPORT', state.pending); return;
     }

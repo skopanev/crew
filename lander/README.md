@@ -608,3 +608,22 @@ It shows the claim time, distinct branch count, Task IDs, current stage, outcome
 An active build shows `full check` when its gate artifacts exist.
 Green requires confirmed target ancestry and native publication. The monitor writes no data and takes no dispatcher lock.
 Use `--once` to print one snapshot without an interactive screen.
+
+### Account for time in a resource queue
+
+Set both `checkExecutionSeconds` and `checkWaitSeconds` on a repository to enable the check clock.
+The first limit includes setup, diagnosis and publication. The second caps total credit across the run.
+Set the outer `workflow_timeout_seconds` to cover both budgets and workflow overhead.
+The engine limits the deadline to the earlier of the workflow limit and the execution limit plus verified waits.
+Without these settings the existing wall clock applies. Keep the gate and branch limits.
+A controlled resource command can use its separate wait allowance in its deadline estimate.
+The allocation marker still starts its command timer. Keep the first allocation time across all shards.
+
+The trusted command receives a unique `CREW_GATE_TIMELINE_FILE` for each invocation.
+Write one complete JSON object atomically before exit. Use `schema: 1`, `complete: true`, and arrays `wait` and `work`.
+Each pair contains the start and end in Unix milliseconds within this command.
+Include every shard, including preparation and execution in work. Omit the file on reuse or incomplete evidence.
+The engine accepts at most 4096 intervals per array and 256 KiB per file.
+It counts overlapping waits once and subtracts concurrent work, including work in other branch workers.
+Missing or invalid timing earns no credit. A restored gate prefix earns no new credit.
+The gate must finish within the resulting budget. The retry still reserves all commands, push time and 60 seconds.
