@@ -55,7 +55,12 @@ function exclusive(run, dir, proof) {
     if (!exists(file)) continue;
     const other = json(file);
     if (other.executionId !== run.executionId && other.discardCheckout?.path !== proof.checkout) continue;
-    need(other.releaseConfirmed === true && other.result?.released === true && !other.result.held &&
+    const result = other.result, transfer = other.deferredOutcome;
+    const handed = result?.status === 'handed_off' && result.code === 0 && result.handedOff === true &&
+      result.handoffPending === false && transfer?.state === 'confirmed' && transfer.receipt &&
+      transfer.tasks?.includes(run.task) && other.deferredCheckout?.removed === true;
+    const released = result?.status === 'failed' && result.released === true && !transfer && !result.handoffPending;
+    need(other.releaseConfirmed === true && (handed || released) && !result.held &&
       !other.result.publicationUncertain && !alive(other.worker?.pid) && !exists(path.join(folder, 'worker.lock')) &&
       ![other.discardCheckout, other.hostCheckout].some(row => row?.dev === proof.dev && row.ino === proof.ino),
     'another owner or unresolved attempt');
