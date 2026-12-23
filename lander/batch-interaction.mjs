@@ -136,14 +136,19 @@ export function resolveBatchFailure(state, repo, heads, failed, root, failures, 
   if (combined.passed) {
     diagnosis.status = 'NOT_REPRODUCED_ON_COMBINED';
     const confirmations = state.confirmationChecks ??= {};
-    if (confirmations[tree]) {
+    if (helpers.interaction.noFull || confirmations[tree]) {
       persist();
-      return {accepted: [], failed, pending: 'CANDIDATE_NOT_GREEN', checked: combined};
+      return {accepted: [], failed, pending: 'CANDIDATE_NOT_GREEN', checked: combined, batchInteraction: diagnosis};
     }
     confirmations[tree] = 1;
     // One green focused sample permits a new full gate, never publication on its own.
     if (state.redFullChecks) delete state.redFullChecks[tree];
     persist();
+    if (helpers.confirmFull) {
+      const confirmed = helpers.confirmFull();
+      if (confirmed.accepted?.length) { diagnosis.confirmation = confirmed.checked; persist(); }
+      return {...confirmed, failed: {...failed, ...confirmed.failed}};
+    }
     const checked = check(state, repo, heads, root, true);
     diagnosis.confirmation = checked;
     persist();
@@ -167,7 +172,7 @@ export function resolveBatchFailure(state, repo, heads, failed, root, failures, 
   const deadline = () => checkEnd(state) && checkEnd(state) - gateBudget(repo) -
     (repo.prepushTimeoutSeconds || 0) * 1000 - 60000;
   // Try the unique exact match first. Keep the two-probe limit and the original merge order.
-  if (units.length < 2) return stop('BATCH_INTERACTION', combined);
+  if (helpers.interaction.noFull || units.length < 2) return stop('BATCH_INTERACTION', combined);
   const owner = units.find(group => group.includes(helpers.interaction?.owner?.[0]));
   const tail = units.slice(-2).reverse();
   const probes = owner ? [owner, tail.find(group => group !== owner)] : tail;

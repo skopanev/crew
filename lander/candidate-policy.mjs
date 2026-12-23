@@ -217,7 +217,7 @@ export function candidatePolicy(state, repo, heads, check, git) {
     let recorded = false;
     if (interaction && ['BATCH_INTERACTION', 'GATE_INCOMPLETE', 'CANDIDATE_NOT_GREEN', 'BUILD_FAILED', 'PREPUSH_FAILED'].includes(result.pending)) {
       const group = selected.filter(item => interaction.tasks.includes(item.address)).map(item => item.head);
-      const code = result.pending === 'GATE_INCOMPLETE' ? result.pending : 'BATCH_INTERACTION';
+      const code = ['GATE_INCOMPLETE', 'CANDIDATE_NOT_GREEN'].includes(result.pending) ? result.pending : 'BATCH_INTERACTION';
       const groupKey = candidateKey(state.base, repo, group);
       if (prepushRefusal(red[groupKey], repo, group, state.base)) { red[groupKey].batchInteraction = interaction; changed = true; }
       else record(group, code, {batchInteraction: interaction});
@@ -225,9 +225,9 @@ export function candidatePolicy(state, repo, heads, check, git) {
     }
     if (result.pending === 'BUILD_FAILED' && failure?.proof && failure.heads?.length) {
       record(failure.heads, 'BUILD_FAILED', {compilerFailure: failure});
-    } else if (!recorded && !Object.keys(result.failed).length && !result.deferred?.length &&
+    } else if (!recorded && (!Object.keys(result.failed).length || result.refusedHeads?.length) && !result.deferred?.length &&
         REPEAT_CODES.has(result.pending) && result.pending !== 'PREPUSH_FAILED') {
-      const group = failure?.heads?.length ? failure.heads
+      const group = result.refusedHeads?.length ? result.refusedHeads : failure?.heads?.length ? failure.heads
         : interaction?.tasks?.length ? selected.filter(item => interaction.tasks.includes(item.address)).map(item => item.head) : hashes;
       if (group.length) record(group, result.pending, {...(failure ? {compilerFailure: failure} : {}), ...(interaction ? {batchInteraction: interaction} : {})});
     }

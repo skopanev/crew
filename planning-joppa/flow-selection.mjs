@@ -212,8 +212,9 @@ export async function load(api, config, address) {
     candidates = candidates.filter(item => !excluded.has(item.address) && (!batch.unit_field || !units.has(batchApi.field(item, batch.unit_field))));
   }
   if (!claim) {
+    const initial = packed;
     packed = await beforeClaim(config, packed, row, urgentParents, remaining, continuation);
-    if (packed?.pending) return skipped(packed.pending + ': the same batch still needs a change');
+    if (packed?.pending) return skipped(packed.pending + ': the same batch still needs a change' + (batch.unit_field ? ` (${[...new Set(initial.map(item => batchApi.field(item, batch.unit_field) || item.address))].join(', ')})` : ''));
     if (!packed) return skipped('PREPUSH_FAILED: the same batch already failed prepush');
   }
   const items = [];

@@ -30,7 +30,7 @@ export function isolateCompiler(state, repo, heads, root, checked, helpers) {
   const original = proof(checked, read);
   if (!original?.messages) return {pending:checked.infrastructure || 'GATE_INTERRUPTED'};
   const command = checked.preflight ? repo.preflight : original.typed ? repo.compilerCheckCommand : null;
-  if (original.typed && !command) return {pending:'BUILD_FAILED'};
+  if ((original.typed || helpers.noFull) && !command) return {pending:'BUILD_FAILED'};
   const evidence = {base:state.base, candidate:checked.commit, samples:[]};
   (state.compilerChecks ??= []).push(evidence);
   const reserve = gateBudget(repo) + (repo.prepushTimeoutSeconds || 0) * 1000 + 60000;
