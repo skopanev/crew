@@ -64,8 +64,11 @@ A workflow deadline can restore its own verified patch through the normal workfl
 
 Use this procedure only for one verified stop before publication.
 For a confirmed pressure stop, keep the original pressure receipt.
-If the guard confirmed the stop without a marker, only an empty first implementation can qualify.
-The command checks the exact attempts, journal, guard, original base and empty patch.
+An empty patch requires an unchanged branch at the original base, a clean index and no untracked or ignored files.
+If the guard confirmed the stop without a marker, the command checks the exact first attempt.
+It can verify an empty implementation or a stop during the first fast gate after a commit.
+For a stopped check, the command verifies the plan, commit, candidate and each log against the corresponding guard.
+Each earlier check must pass. The last check must exit with code 10 and show the same pressure stop.
 A separate check covers a refused build reservation at the end of the fast gate.
 The host checks for a stop before admission, every 250 ms during acquisition and after a grant.
 A stopped acquisition must finish its release before the gate records a refusal.
@@ -88,7 +91,7 @@ It saves the exact request in `pressure-release.json` before the move.
 One atomic batch checks the acceptance revision, clears the assignment and records the note.
 The note binds the instructions to the original launch and its receipt.
 The command retains the held outcome, evidence, stage and counters.
-Only a verified admission refusal can reserve a new patch for the next claim.
+A verified admission refusal or a verified first fast gate stop can reserve a patch for the next claim.
 The reservation stays pending until the host confirms the release and the note.
 One new claim can restore that patch on the exact target in the preview.
 A changed target, missing receipt or second attempt requires inspection.

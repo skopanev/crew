@@ -89,7 +89,9 @@ export function pressureSource(run, dir, artifacts, target, gate) {
   const original = readInitialSource(source, proof.head, {PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1', GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1'}, true);
   need(sha(original.origin) === proof.origin, 'source origin changed');
-  const snapshot = run.pressureHold.snapshot, empty = !gate && run.result.reasonCode === 'HOLD_UNCONFIRMED';
+  const snapshot = run.pressureHold.snapshot;
+  const empty = !gate && (run.result.reasonCode === 'HOLD_UNCONFIRMED' ||
+    run.result.reasonCode === 'HOST_PRESSURE' && run.pressureHold.receipt && snapshot.sha256 === sha(''));
   const state = empty ? emptyCheckout(checkout, git, run.executionId) : checkoutState(checkout, run.executionId);
   need(snapshot.patch === path.join(artifacts, 'recovery.patch') && snapshot.base === state.base &&
     state.base === proof.head && state.tree === snapshot.tree, 'source differs from receipt');
