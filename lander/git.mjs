@@ -9,7 +9,7 @@ import {branchUnits, candidatePolicy, reducedRefusal} from './candidate-policy.m
 import {evaluateCandidate} from './candidate-checks.mjs';
 import {checkBranch} from './branch-check.mjs';
 import {parallelBranchSettings} from './parallel-branches.mjs';
-import {environment, runGate, prepare, gateBudget} from './gate-runner.mjs';
+import {environment, runGate, prepare, gateReserve} from './gate-runner.mjs';
 export {environment};
 import {saveCandidate, restoreCandidate} from './checkpoint.mjs';
 
@@ -91,7 +91,7 @@ export function check(state, repo, heads, root, premerged = false) {
   const refusal = premerged && reducedRefusal(state, repo, heads, tree);
   if (refusal) return {passed: false, commit, tree, ...refusal};
   if (state.redFullChecks?.[tree]) return {...state.redFullChecks[tree], commit, repeatedTree: true};
-  const required = gateBudget(repo, repo.gateCommands, state.resumeReceipt) + (repo.prepushTimeoutSeconds || 0) * 1000 + 60000;
+  const required = gateReserve(repo, state.resumeReceipt);
   const enoughTime = () => !checkEnd(state) || !state.fullCheckCount && !repo.prepushTimeoutSeconds ||
     checkEnd(state) - Date.now() >= required;
   const noBudget = () => {

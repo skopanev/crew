@@ -18,6 +18,10 @@ export function gateBudget(repo, commands = repo.gateCommands, receipt = null) {
   }
   return limits.slice(skip).reduce((sum, seconds) => sum + seconds, 0) * 1000;
 }
+export function gateReserve(repo, receipt = null) {
+  const full = gateBudget(repo, repo.gateCommands, receipt) + (repo.prepushTimeoutSeconds || 0) * 1000 + 60000;
+  return repo.gateReserveSeconds === undefined ? full : Math.min(full, repo.gateReserveSeconds * 1000);
+}
 export function environment(state, repo, attempt) {
   return {...process.env, MEDULLA_RUN_DIR: attempt, ticket_id: 'lander-' + process.env.MEDULLA_RUN_ID,
     project_dir: repo.path, module_name: '.', gate_commands: JSON.stringify(repo.gateCommands),
@@ -42,8 +46,10 @@ export function runGate(state, repo, attempt, log, commands, extraEnv = {}, cand
   const separate = full && repo.gateWaitSeconds !== undefined;
   const total = separate ? repo.gateWaitSeconds * 1000 + gateBudget(repo) : repo.gateTimeoutSeconds * 1000;
   const hard = state.clock?.cap ?? state.checkDeadline ?? Infinity;
+  const baseLimit = controlled ? total : gateBudget(repo, commands, full ? state.resumeReceipt : null);
+  const clockCapped = Boolean(Number.isFinite(hard) && hard - now < baseLimit);
   const budget = controlled ? Math.min(total, hard - now)
-    : Math.min(state.clock ? hard - now : Infinity, gateBudget(repo, commands, full ? state.resumeReceipt : null));
+    : Math.min(state.clock ? hard - now : Infinity, baseLimit);
   if ((controlled || state.clock) && (budget <= 0 || checkEnd(state) <= now)) return {passed: false, infrastructure: 'GATE_BUDGET_LOW'};
   const env = {...environment(state, repo, attempt), CREW_GATE_TIMING: state.clock ? '1' : '',
     ...(full ? {} : {test_report: '', NO_NEW_RED: '', NOT_REPRODUCED: '', GATE_RETRY_FILE_FIRST: '', GATE_RESOURCE_INDEX: ''}),
@@ -65,8 +71,9 @@ export function runGate(state, repo, attempt, log, commands, extraEnv = {}, cand
     if (controlled && files.length === 2 && read(files[0]).file_sample?.result === 'green') files.reverse();
     receipt = files.length ? read(files[0]) : null;
   } catch { receipt = null; }
-  if (state.clock && !process.error && !process.signal && [0, 1].includes(process.status)) {
-    const end = Date.now();
+  const end = Date.now();
+  if (state.clock && !process.error && !process.signal && [0, 1].includes(process.status) &&
+      receipt?.execution_finished === true && !receipt.interrupted) {
     creditGate(state, repo, attempt, commands, receipt, now, end);
     if (end > checkEnd(state)) return {passed:false, receipt: files[0], infrastructure:'GATE_BUDGET_LOW'};
   }
@@ -75,10 +82,15 @@ export function runGate(state, repo, attempt, log, commands, extraEnv = {}, cand
     const proof = prepushProof(state, repo, candidate, attempt, files[0], receipt);
     if (proof) return {passed: false, receipt: files[0], prepushFailure: proof, error: 'PREPUSH_FAILED: ' + proof.log};
   }
-  const infrastructure = process.status === 124 || receipt?.checks?.some(check => check.timed_out || check.exit_code === 124) ? 'GATE_TIMEOUT' :
-    process.error || process.signal || controlled && (!receipt?.execution_finished || receipt.file_sample?.result === 'green') ||
-    [125, 126, 127, 130, 137, 143].includes(process.status) || !receipt || receipt.checks?.some(check =>
-      [125, 126, 127, 130, 137, 143].includes(check.exit_code)) ? 'GATE_INTERRUPTED' : undefined;
+  const interrupted = process.error || process.signal || receipt?.interrupted === true ||
+    [125, 126, 127, 130, 137, 143].includes(process.status) ||
+    receipt?.checks?.some(check => [125, 126, 127, 130, 137, 143].includes(check.exit_code));
+  const deadlineExceeded = clockCapped && !interrupted &&
+    (receipt?.deadline_exceeded === true || receipt?.checks?.some(check => check.deadline_exceeded === true));
+  const infrastructure = deadlineExceeded ? 'GATE_BUDGET_LOW' :
+    process.status === 124 || receipt?.checks?.some(check => check.timed_out || check.exit_code === 124) ? 'GATE_TIMEOUT' :
+    interrupted || controlled && (!receipt?.execution_finished || receipt.file_sample?.result === 'green') ||
+    !receipt ? 'GATE_INTERRUPTED' : undefined;
   let compiler;
   if (typed && receipt?.compiler_failure) {
     try {

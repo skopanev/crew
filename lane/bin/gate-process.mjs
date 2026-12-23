@@ -58,7 +58,7 @@ export async function execute(argv, log, seconds, {structured = false, sample = 
   signal?.throwIfAborted();
   argv = candidateCommand(argv);
   const cap = Number(process.env.GATE_DEADLINE_MS || Infinity), start = Date.now();
-  if (!(cap > start)) throw Object.assign(new Error('Gate budget exhausted'), {code: 124});
+  if (!(cap > start)) throw Object.assign(new Error('Gate budget exhausted'), {code: 124, deadlineExceeded: true});
   const env = {...process.env};
   const separate = resourceFile && env.LANDER_GATE_METADATA && env.GATE_RESOURCE_WAIT_MS;
   const wait = separate ? Number(env.GATE_RESOURCE_WAIT_MS) : Infinity;
@@ -128,30 +128,34 @@ export async function execute(argv, log, seconds, {structured = false, sample = 
     signal?.addEventListener('abort', abort, {once: true});
     if (signal?.aborted) abort();
     const deadline = performance.now() + seconds * 1000;
-    let resource, invalid = false;
+    let resource, invalid = false, deadlineExceeded = false;
     const remainingTime = () => {
       const now = Date.now();
-      if (!resourceFile) return Math.min(cap - now, deadline - performance.now());
-      if (!resource && now > start + wait + grace) return 0;
+      if (!resourceFile) {
+        const left = deadline - performance.now();
+        return {remaining: Math.min(cap - now, left), byCap: cap - now <= 0 && cap - now <= left};
+      }
+      const waitEnd = start + wait + grace;
+      if (!resource && now > waitEnd) return {remaining: 0, byCap: cap <= waitEnd};
       try { resource = resourceMarker(resourceFile, start, now, resource); }
       catch (error) { invalid = true; console.error('Resource marker refused:', error.message); }
       // A phased runner can publish its allocation time after some work. Only the marker gets the grace period.
       // Allow one second of rounding inside that period for runners that report whole seconds.
-      if (resource?.wait_ms > wait + Math.min(grace, 1000)) return 0;
-      const end = resource?.acquired_at_ms === undefined ? start + wait + grace : resource.acquired_at_ms + seconds * 1000;
-      return Math.min(cap, end) - now;
+      if (resource?.wait_ms > wait + Math.min(grace, 1000)) return {remaining: 0, byCap: false};
+      const end = resource?.acquired_at_ms === undefined ? waitEnd : resource.acquired_at_ms + seconds * 1000;
+      return {remaining: Math.min(cap, end) - now, byCap: cap <= now && cap <= end};
     };
     const schedule = () => {
-      const remaining = remainingTime();
+      const {remaining, byCap} = remainingTime();
       if (invalid) abort();
       else if (remaining > 0) timer = setTimeout(schedule, Math.min(remaining, resourceFile ? 500 : 2147483647));
-      else { timedOut = true; abort(); }
+      else { timedOut = true; deadlineExceeded = byCap; abort(); }
     };
     schedule();
     const status = await exited;
     const killed = status === -9 && oomKills() > before;
     clearTimeout(timer);
-    if (Number.isFinite(cap) && !invalid && remainingTime() <= 0) timedOut = true;
+    if (Number.isFinite(cap) && !invalid && ![125, 126, 127, 130, 137, 143].includes(status) && remainingTime().remaining <= 0) timedOut = true;
     if (Number.isFinite(cap) && (host ? !childExited : send(pid, 0))) invalid = true;
     // Keep the child status as evidence. A missing resource still fails the gate with 125.
     const early = resourceFile && !invalid && !resource && !timedOut && !sample && Number.isFinite(cap) &&
@@ -178,7 +182,8 @@ export async function execute(argv, log, seconds, {structured = false, sample = 
           spans = queueIntervals(JSON.parse(fs.readFileSync(timeline, 'utf8')), start, Date.now());
       } catch { /* Optional timing evidence cannot change a verdict. */ }
     }
-    return {...(spans?.length ? {queue_wait: spans} : {}), exit_code: code, timed_out: timedOut, ...(resource ? {resource} : {}),
+    return {...(spans?.length ? {queue_wait: spans} : {}), exit_code: code, timed_out: timedOut,
+      ...(deadlineExceeded ? {deadline_exceeded: true} : {}), ...(resource ? {resource} : {}),
       ...(early && stopped ? {exit_before_resource: status} : {}),
       ...(killed && code === -9 ? {oom_kill: true} : {}),
       termination_confirmed: resourceFile && timedOut ? false : stopped && ![125, -9].includes(status),

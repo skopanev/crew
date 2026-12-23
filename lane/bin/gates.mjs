@@ -188,6 +188,7 @@ async function run(root, prior = null) {
         receipt.unchanged = stable();
         persist();
       }
+      if (error.deadlineExceeded) { receipt.deadline_exceeded = true; persist(); }
       if (['ENOENT', 'EAGAIN', 'ENOMEM', 'EMFILE', 'ENFILE'].includes(error.code) && error.gateStart) {
         receipt.start_error = error.code === 'ENOENT' ? 'MISSING_TOOL' : 'STARTUP';
         persist();

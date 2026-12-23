@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {confirmedCompiler} from '../lane/bin/compiler-record.mjs';
-import {gateBudget} from './gate-runner.mjs';
+import {gateReserve} from './gate-runner.mjs';
 
 function proof(result, read) {
   if (result.infrastructure || !result.receipt) return null;
@@ -33,7 +33,7 @@ export function isolateCompiler(state, repo, heads, root, checked, helpers) {
   if ((original.typed || helpers.noFull) && !command) return {pending:'BUILD_FAILED'};
   const evidence = {base:state.base, candidate:checked.commit, samples:[]};
   (state.compilerChecks ??= []).push(evidence);
-  const reserve = gateBudget(repo) + (repo.prepushTimeoutSeconds || 0) * 1000 + 60000;
+  const reserve = gateReserve(repo);
   const limit = Date.now() + (repo.branchCheckTimeoutSeconds ?? 1200) * 1000;
   const deadline = () => Math.min(limit,
     checkEnd(state) ? checkEnd(state) - reserve : Infinity);

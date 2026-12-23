@@ -1,7 +1,7 @@
 import {checkEnd} from './check-clock.mjs';
 // A red combination is not proof that each of its independently green branches is defective.
 import path from 'node:path';
-import {gateBudget} from './gate-runner.mjs';
+import {gateReserve} from './gate-runner.mjs';
 import {pendingCases} from './interrupted-gate.mjs';
 import {checkBranch, sampleCommand, verifiedRows} from './branch-check.mjs';
 
@@ -169,8 +169,7 @@ export function resolveBatchFailure(state, repo, heads, failed, root, failures, 
   diagnosis.status = 'BATCH_ONLY_FAILURE';
   diagnosis.reason = 'The combined sample failed without an isolated failure.';
   const units = branchUnits(heads);
-  const deadline = () => checkEnd(state) && checkEnd(state) - gateBudget(repo) -
-    (repo.prepushTimeoutSeconds || 0) * 1000 - 60000;
+  const deadline = () => checkEnd(state) && checkEnd(state) - gateReserve(repo);
   // Try the unique exact match first. Keep the two-probe limit and the original merge order.
   if (helpers.interaction.noFull || units.length < 2) return stop('BATCH_INTERACTION', combined);
   const owner = units.find(group => group.includes(helpers.interaction?.owner?.[0]));

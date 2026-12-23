@@ -2,6 +2,7 @@ import {read, require} from './git.mjs';
 import path from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {completionPolicy} from './ac-completion.mjs';
+import {gateBudget} from './gate-runner.mjs';
 import {doneTaskStage} from '../lane-launcher/joppa-nodes.mjs';
 const config = () => read(process.env.PLANNING_JOPPA_CONFIG);
 import {repairBudget} from './repair-budget.mjs';
@@ -74,6 +75,10 @@ export function settings(root) {
     'prepushTimeoutSeconds must be positive');
   require(repo.infraRefusalSeconds === undefined || Number.isSafeInteger(repo.infraRefusalSeconds) && repo.infraRefusalSeconds >= 0,
     'infraRefusalSeconds must be a non-negative integer');
+  const minReserve = (repo.prepushTimeoutSeconds || 0) + 60;
+  require(repo.gateReserveSeconds === undefined || Number.isSafeInteger(repo.gateReserveSeconds) &&
+    repo.gateReserveSeconds >= minReserve && repo.gateReserveSeconds <= gateBudget(repo) / 1000 + minReserve,
+  'gateReserveSeconds must fit between the push reserve and the full gate budget');
   require(repo.compilerCheckCommand === undefined || typeof repo.compilerCheckCommand === 'string' &&
     repo.compilerCheckCommand.trim() && !repo.compilerCheckCommand.includes('\0'), 'compilerCheckCommand needs a shell command');
   if (repo.compilerFailurePatterns !== undefined) require(Array.isArray(repo.compilerFailurePatterns) &&

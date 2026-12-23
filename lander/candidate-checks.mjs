@@ -11,7 +11,7 @@ import {failedTestsByFile, suspectsFirst} from './failure-attribution.mjs';
 import {isolateCompiler} from './compiler-isolation.mjs';
 import {compilerOwners} from './compiler-failure.mjs';
 import {resolveBatchFailure} from './batch-interaction.mjs';
-import {gateBudget} from './gate-runner.mjs';
+import {gateReserve} from './gate-runner.mjs';
 export function evaluateCandidate(state, repo, heads, root, helpers) {
   const {git, merge, read, check, branchUnits, tolerates} = helpers;
   const deferred = new Map();
@@ -21,7 +21,7 @@ function incompleteCandidate(state, repo, heads, root, checked) {
   const pending = result => ({accepted: [], failed, pending: result.infrastructure || 'GATE_INCOMPLETE',
     checked: {...result, passed: false, incomplete: result.incomplete ?? checked.incomplete}});
   if (!files.length || repo.noNewRed || !(repo.failureSampleCommand || repo.notReproduced?.command)) return pending(checked);
-  const reserve = gateBudget(repo) + (repo.prepushTimeoutSeconds || 0) * 1000 + 60000;
+  const reserve = gateReserve(repo);
   const deadline = Math.min(Date.now() + Math.min(repo.branchCheckTimeoutSeconds ?? 1200, 1200) * 1000,
     checkEnd(state) ? checkEnd(state) - reserve : Infinity);
   state.branchChecks ??= [];
