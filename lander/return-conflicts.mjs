@@ -34,7 +34,7 @@ export async function returnConflicts(config, stats, {root, tokenFile, configFil
   };
   guard();
   // A crash can leave a receipt between reservation and confirmation. Never send it twice.
-  for (const name of fs.existsSync(pending) ? fs.readdirSync(pending) : []) {
+  for (const name of fs.existsSync(pending) ? fs.readdirSync(pending) : []) try {
     if (!/^[a-f0-9]{64}$/.test(name)) continue;
     const file = path.join(pending, name), record = read(file);
     const [{command}, {command: note}] = record.arguments.operations;
@@ -43,8 +43,8 @@ export async function returnConflicts(config, stats, {root, tokenFile, configFil
       note.target === address && /^conflict-[a-f0-9]{64}$/.test(note.id), 'Invalid pending conflict receipt');
     if (record.status !== 'confirmed' && record.status !== 'rejected') {
       const current = await objectRead(api, workspace, address);
-      if (current.current_revision <= command.revision || !equal(current.document.data.delivery, command.data.delivery) ||
-          current.document.data.stage !== command.data.stage || !current.annotations?.comments?.[note.id]) {
+      const saved = current.annotations?.comments?.[note.id];
+      if (current.address !== address || current.current_revision <= command.revision || saved?.withdrawn || saved?.text !== note.text) {
         (stats.waiting ??= {}).MERGE_RETURN_UNCONFIRMED = 1;
         continue;
       }
@@ -52,11 +52,15 @@ export async function returnConflicts(config, stats, {root, tokenFile, configFil
     guard();
     const suffix = record.status === 'rejected' ? '-' + command.revision : '';
     fs.renameSync(file, path.join(folder, note.id + suffix));
+  } catch (error) {
+    guard();
+    (stats.waiting ??= {}).MERGE_RETURN_UNCONFIRMED = 1;
+    console.error('Cannot reconcile conflict receipt', name, error.message);
   }
   if (!stats.mergeConflicts?.length) return;
   await api.call('joppa_tree', {workspace});
   await api.call('joppa_help', {workspace, op:'save_object'});
-  for (const pin of stats.mergeConflicts) {
+  for (const pin of stats.mergeConflicts) try {
     const {address, revision, repository, branch, head, target, base, slot} = pin;
     const profile = config.inputs?.find(item => slot && item.slot === slot);
     if (config.inputs && !profile || rows.some(row => row.active && (row.repository ? row.repository === repository :
@@ -64,7 +68,7 @@ export async function returnConflicts(config, stats, {root, tokenFile, configFil
     const flow = {...config, ...profile, inputs:undefined}, repo = flow.repositories.find(item => item.id === repository);
     if (!repo || repo.targetBranch !== target || readContinuation(flow, repository)) continue;
     const run = 'conflict-' + digest([workspace, address, repository, base, head]);
-    const receipt = path.join(pending, digest([workspace, address])), kept = path.join(retained, run);
+    const receipt = path.join(pending, digest([workspace, address])), kept = path.join(retained, run + '-' + revision);
     if (fs.existsSync(receipt) || fs.existsSync(path.join(folder, run)) || fs.existsSync(path.join(folder, run + '-' + revision))) {
       (stats.waiting ??= {}).MERGE_RETURN_REVIEW = 1;
       continue;
@@ -106,5 +110,9 @@ export async function returnConflicts(config, stats, {root, tokenFile, configFil
     await mutate({url:api.url, call:(name, args) => api.rpc('tools/call', {name, arguments:args})},
       receipt, 'joppa_batch', {workspace, operations});
     fs.renameSync(receipt, path.join(folder, run));
+  } catch (error) {
+    guard();
+    (stats.waiting ??= {}).MERGE_RETURN_REVIEW = 1;
+    console.error('Cannot return conflicting branch', pin.address, error.message);
   }
 }

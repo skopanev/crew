@@ -19,7 +19,7 @@ export function prefilterConflicts(state, repo, units, failed, remoteHeads) {
     if (conflict === undefined) {
       const result = checkMergeConflict(state.checkout, state.base, item.head, {migrationRenumber: Boolean(repo.migrationRenumber)});
       conflict = result.ok && result.conflict;
-      if (memo && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(item.head)) memo[item.head] = result.ok ? conflict : null;
+      if (memo && result.ok) memo[item.head] = conflict;
     }
     if (conflict === true) conflicts.add(item);
   }

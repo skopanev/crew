@@ -79,8 +79,8 @@ export async function selectedMatches(api, config, selected, assignee = null) {
   return (selection.parent ?? '*') === '*';
 }
 
-async function* unitCandidates(api, config, selected, fields, batch, urgentParents) {
-  const candidates = [], tag = config.urgent_tag, address = selected.address, scan = {prior:config.mergeSelection};
+async function* unitCandidates(api, config, selected, fields, batch, urgentParents, scan) {
+  const candidates = [], tag = config.urgent_tag, address = selected.address;
   let anchorUrgent = null, full = false;
   const group = batch.by ? batchApi.field(selected, batch.by) : null;
   for await (const members of selectionUnits(api, config, [...new Set(fields)], selected)) {
@@ -131,6 +131,7 @@ export async function load(api, config, address) {
     ...(config.order ?? []).map(item => item.field)];
   if (config.admission_module) fields.push('title', 'kind', 'parent');
   else if (urgentParents.size) fields.push('parent');
+  const scan = {prior:config.mergeSelection};
   let row, remaining, candidates = [];
   if (claim) {
     require(Object.hasOwn(claims.claimed(claim), address), 'Selected object is outside the dispatcher claim');
@@ -148,7 +149,7 @@ export async function load(api, config, address) {
     require(await selectedMatches(api, config, selected), 'selected object no longer matches the configured filter');
     row = anchor;
     if (batch?.unit_field) {
-      remaining = unitCandidates(api, config, selected, fields, batch, urgentParents);
+      remaining = unitCandidates(api, config, selected, fields, batch, urgentParents, scan);
       candidates = (await remaining.next()).value;
       if (!candidates) return skipped('configured admission rejected the anchor unit');
       require(candidates.some(item => item.address === address), 'selected unit no longer matches the configured filter');
@@ -239,6 +240,10 @@ export async function load(api, config, address) {
     if ((await busyUrgentGroups((tool, args) => api.call(tool, {...args, workspace}), config, holder)).has(group)) {
       assignment.skip_reason = 'URGENT_IN_PROGRESS: the batch group still has urgent work';
     }
+  }
+  if (!claim && !continuation && scan.mergeChecks) {
+    const reason = await conflictSelection(config, items, scan, undefined, true);
+    if (reason) return skipped(reason);
   }
   return assignment;
 }
