@@ -79,6 +79,10 @@ export function repairParentReady(config, node) {
 }
 
 export function repairEvidence(config, node, liveParent) {
+  return selectedEvidence(config, node, liveParent).repair;
+}
+
+function selectedEvidence(config, node, liveParent) {
   const policy = repairSettings(config);
   need(repairCandidate(config, node), 'the Task has no retained repair branch');
   const delivery = data(node).delivery, repo = taskRepositoryChoice(config, data(node), {required: true});
@@ -128,7 +132,7 @@ export function repairEvidence(config, node, liveParent) {
       return {branch: delivery.branch, head: delivery.head, target: delivery.target,
         reason: state.failed[node.address], run: name,
         evidence: config.laneRuntime === 'host' ? actualArtifacts : '/workspace/' + path.basename(source) + '/' + relative,
-        at: fs.statSync(stateFile).mtimeMs};
+        actualArtifacts, at: fs.statSync(stateFile).mtimeMs};
     };
     for (const entry of fs.readdirSync(root, {withFileTypes: true})) {
       // A folder of the Lander in the making starts with a dot.
@@ -142,8 +146,8 @@ export function repairEvidence(config, node, liveParent) {
   need(matches.length > 0, contractChanged ? 'the original Task contract changed after its branch failed' :
     'no saved Lander failure matches this exact Task and branch head');
   matches.sort((a, b) => b.at - a.at);
-  const {at, ...selected} = matches[0];
-  return selected;
+  const {at, actualArtifacts, ...repair} = matches[0];
+  return {repair, actualArtifacts};
 }
 
 export function attachDeliveryRepair(run, object) {
@@ -165,10 +169,14 @@ export async function validateRepairTask(config, object, read, expected, importe
   need(!excludedNodeTag(object, config.joppa.excludeTags), 'the repair Task is held');
   const held = stoppedTester(data(object).tester) && data(object).tester.cause === 'GATE_INFRA exit 1';
   const liveParent = held && await read('joppa_objects', {address: object.document.parent, fields: PARENT_DETAIL_FIELDS});
-  const repair = repairEvidence(config, object, liveParent);
+  const {repair, actualArtifacts} = selectedEvidence(config, object, liveParent);
   // Dispatch preflight and the worker both check before the claim. Never interrupt a held repair.
-  if (!expected && repair.reason === 'MERGE_CONFLICT')
-    await deferConflictingRepair(config, taskRepositoryChoice(config, data(object), {required: true}), repair);
+  if (!expected && repair.reason === 'MERGE_CONFLICT') {
+    const delivery = data(object).delivery;
+    const tester = delivery.source === 'tester' && delivery.state === 'repair';
+    await deferConflictingRepair(config, taskRepositoryChoice(config, data(object), {required: true}), repair,
+      tester ? actualArtifacts : undefined);
+  }
   const parent = held ? liveParent : await read('joppa_objects', {address: object.document.parent,
     fields: ['revision', 'present', 'computed', 'data.assignee', 'data.stage', 'data.tags']});
   need(parent?.address === object.document.parent && parent.historical === false &&
