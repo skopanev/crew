@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {contractDigest} from './joppa-common.mjs';
+import {canonical} from './tester-receipt.mjs';
 import {excludedNodeTag, nodeStage, nodeAssignee} from './joppa-nodes.mjs';
 import {taskRepositoryChoice} from './task-contract.mjs';
 const need = (ok, message) => { if (!ok) throw Object.assign(new Error('DELIVERY_REPAIR: ' + message), {code: 'CANDIDATE_INVALID'}); };
@@ -17,7 +18,7 @@ export const repairContract = (node, policy, omitTester = false) => {
   const authored = {...node.document.data};
   for (const key of ['delivery', 'priority', policy.attemptField, ...Object.keys(policy.redData)]) delete authored[key];
   if (omitTester) delete authored.tester;
-  return contractDigest({...node, document: {...node.document, data: authored}});
+  return contractDigest({...node, document: {...node.document, data: canonical(authored)}});
 };
 // A later stopped job can reuse the same failed delivery. Claims still hash the complete Tester record.
 const stoppedTester = tester => tester?.state === 'stuck' && tester.lease === null &&
