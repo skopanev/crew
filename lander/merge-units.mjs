@@ -1,14 +1,43 @@
 import path from 'node:path';
 import {branchUnits} from './candidate-policy.mjs';
-import {spawnSync} from 'node:child_process';
+import {checkMergeConflict} from './merge-conflict.mjs';
 import {parallelBranchChecks} from './parallel-branches.mjs';
+
+function recordConflict(state, failed, item, tip) {
+  failed[item.address] = 'MERGE_CONFLICT';
+  (state.targetConflicts ??= {})[item.address] = {base: state.base, branch: item.branch, tip};
+}
+
+// Keep multi-task units and uncertain evidence on the normal merge path.
+function prefilterConflicts(state, repo, units, failed, remoteHeads) {
+  const conflicts = new Set();
+  for (const unit of units) {
+    const [item] = unit;
+    if (unit.length !== 1 || !item.branch || item.branch === state.target) continue;
+    const result = checkMergeConflict(state.checkout, state.base, item.head, {migrationRenumber: Boolean(repo.migrationRenumber)});
+    if (result.ok && result.conflict) conflicts.add(item);
+  }
+  if (!conflicts.size) return units;
+  let refs;
+  try { refs = remoteHeads(state.checkout, [state.target, ...Array.from(conflicts, item => item.branch)]); }
+  catch { return units; }
+  if (refs.get('refs/heads/' + state.target) !== state.base) return units;
+  return units.filter(([item]) => {
+    if (!conflicts.has(item) || refs.get('refs/heads/' + item.branch) !== item.head) return true;
+    recordConflict(state, failed, item, item.head);
+    return false;
+  });
+}
 
 export function mergeUnits(state, repo, heads, root, {branchGates, accepted, failed, deferred, checkBranch, helpers}) {
   const {git, merge, branchUnits} = helpers;
   merge(state, [], repo);
   const interrupted = result => ({accepted: [], failed, pending: result.infrastructure, checked: result});
-  const orderedUnits = branchUnits(heads); let samples;
-  if (branchGates && repo.branchCheckCapacityCommand && orderedUnits.length) {
+  const parallel = branchGates && repo.branchCheckCapacityCommand;
+  const units = branchUnits(heads);
+  const orderedUnits = parallel ? prefilterConflicts(state, repo, units, failed, helpers.remoteHeads) : units;
+  let samples;
+  if (parallel && orderedUnits.length) {
     try { samples = parallelBranchChecks(state, repo, orderedUnits, root, null); }
     catch (error) { return interrupted({infrastructure: error.infrastructure || 'GATE_INTERRUPTED', error: error.message}); }
   }
@@ -27,10 +56,8 @@ export function mergeUnits(state, repo, heads, root, {branchGates, accepted, fai
       // A single descendant tip represents the whole unit. Divergent tips need another check.
       const proven = isolated.conflict && isolated.conflictBase === state.base && isolated.conflictHead;
       for (const item of unit) {
-        if (proven) {
-          failed[item.address] = 'MERGE_CONFLICT';
-          (state.targetConflicts ??= {})[item.address] = {base: state.base, branch: item.branch, tip: isolated.conflictHead};
-        } else deferred.set(item.address, {...item, reason: 'BATCH_INTERACTION', base: state.base, before});
+        if (proven) recordConflict(state, failed, item, isolated.conflictHead);
+        else deferred.set(item.address, {...item, reason: 'BATCH_INTERACTION', base: state.base, before});
       }
     }
     else {
@@ -55,16 +82,6 @@ export function mergeUnits(state, repo, heads, root, {branchGates, accepted, fai
     }
   }
   if (!accepted.length) return {accepted: [], failed, pending: Object.keys(failed).length ? 'TASK_REJECTED' : 'BATCH_INTERACTION'};
-}
-
-// A successful partial landing can resolve an earlier conflict. Require actual unmerged paths on the new target.
-function stillConflicts(checkout, target, head) {
-  const result = spawnSync('git', ['--no-replace-objects', 'merge-tree', '--write-tree', '--name-only',
-    '--no-messages', '-z', target, head], {cwd: checkout, timeout: 30000, encoding: 'utf8',
-    env: {...process.env, GIT_NO_LAZY_FETCH: '1'}});
-  if (result.error || result.signal || result.status !== 1) return false;
-  const [tree, first] = result.stdout.split('\0');
-  return /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(tree) && Boolean(first);
 }
 
 // Recheck only whole units with the original delivery evidence. Diagnostic omissions have no pins.
@@ -148,7 +165,11 @@ export function confirmConflicts(state, remoteHeads, helpers) {
         refs.get('refs/heads/' + pin.branch) === proof.tip) {
       if (current === state.base && !state.landed) continue;
       if (current === state.landed) {
-        if (!checked.has(proof.tip)) checked.set(proof.tip, stillConflicts(state.checkout, current, proof.tip));
+        if (!checked.has(proof.tip)) {
+          const result = checkMergeConflict(state.checkout, current, proof.tip,
+            {migrationRenumber: Boolean(helpers?.repo?.migrationRenumber)});
+          checked.set(proof.tip, result.ok && result.conflict);
+        }
         if (checked.get(proof.tip)) {
           proof.confirmedTarget = current;
           continue;

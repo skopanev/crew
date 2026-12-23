@@ -529,6 +529,11 @@ The command checks the journal and snapshot without package setup or test runs.
 Lander runs the existing setup and full gate after the final branch. That gate retains the complete migration lint.
 
 Tasks that share `delivery.branch` form one branch unit.
+Before parallel branch checks, Lander compares each single-task unit with the pinned target.
+It skips the branch check only for a proven conflict when both remote refs still match.
+If migration renumbering is enabled, paths under `packages/db/migrations/` cannot prove a conflict on their own.
+All remaining units keep their normal checks.
+
 Lander merges the descendant heads first and keeps every Task in that unit together.
 A merge conflict excludes the whole unit. Lander checks that unit separately against the original target.
 If only the combination conflicts, Lander defers the unit with `BATCH_INTERACTION` and continues with independent branches.

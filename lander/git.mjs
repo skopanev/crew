@@ -194,7 +194,7 @@ export function candidate(state, repo, heads, root) {
     repo.branchGateCommands.every(command => typeof command === 'string' && command.trim()),
   'branchGateCommands must contain nonempty shell commands');
   return candidatePolicy(state, repo, heads, selected => {
-    const helpers = {git, merge, read, write, prepare, runGate, check, branchUnits, tolerates, tooling};
+    const helpers = {git, merge, remoteHeads, read, write, prepare, runGate, check, branchUnits, tolerates, tooling};
     if (!state.requiredCases && !repo.failureReviewFolder && restoreCandidate(state, repo, selected, root)) {
       const checked = check(state, repo, selected, root, true);
       delete state.resumeReceipt;
