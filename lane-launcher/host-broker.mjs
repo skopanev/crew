@@ -32,9 +32,11 @@ export function checkBroker(settings, {checkout, scratch, brokerHome, name}) {
 export function brokerWrapper(settings, options) {
   if (settings === undefined) return null;
   checkBroker(settings, options);
-  const {prefix, profiles, brokerHome} = options;
+  const {prefix, profiles, brokerHome, name, binary} = options;
   // Only the trusted Broker uses this home. The sandbox supplies the body home.
   const env = {...profiles, HOME: brokerHome, BROKER_ENGINE: settings.engine, BROKER_SANDBOX_PREFIX: prefix.map(quote).join(' ')};
-  return '#!/bin/bash\nset -eu\n' + Object.entries(env).map(([key, value]) =>
+  if (name === 'claude') env.BROKER_BIN_CLAUDE = binary;
+  if (name === 'codex') env.BROKER_BIN_CODEX = binary;
+  return '#!/bin/bash\nset -eu\nunset BROKER_BIN_CLAUDE BROKER_BIN_CODEX\n' + Object.entries(env).map(([key, value]) =>
     'export ' + key + '=' + quote(value) + '\n').join('') + 'exec ' + quote(settings.launcher) + ' "$@"\n';
 }

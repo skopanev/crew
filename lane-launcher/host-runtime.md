@@ -125,6 +125,11 @@ The launcher and engine must be canonical, outside writable roots and protected 
 `host.agents` still names the expected real CLI. The broker prefix refuses another resolved CLI.
 The outer launcher uses the trusted operator home and the configured run profile.
 It sets `BROKER_ENGINE` and `BROKER_SANDBOX_PREFIX`. It sets no account variable.
+The wrapper clears inherited `BROKER_BIN_CLAUDE` and `BROKER_BIN_CODEX`.
+For Claude or Codex it sets only the matching variable to the same resolved path as `allowedBinary`.
+Use a Broker that checks this path and removes both variables before it starts the agent.
+Keep the full installed version at this path until all runs that use it finish, including paused runs.
+If the version disappears, the Broker must stop the launch without selecting a replacement.
 The sandbox must replace the body home with its own writable run directory.
 It stores no model credential. Model authentication must enter through the broker process environment.
 Codex and AGY stay blocked when the broker selects a profile outside the run.
