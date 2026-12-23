@@ -15,6 +15,7 @@ import {availableCounts} from './availability.mjs';
 import {admissionForItem} from './configured-admission.mjs';
 import {pinnedPlanningSelection} from '../lane-launcher/dispatcher-version.mjs';
 import {configuredSelection} from './configured-selection.mjs';
+import {returnConflicts} from '../lander/return-conflicts.mjs';
 import {avgPace} from '../lane-launcher/avg-pace.mjs';
 import {dashboardHeader, reasonCounts} from '../lane-launcher/dashboard-header.mjs';
 import {queueDiagnostics} from '../lane-launcher/queue-diagnostics.mjs';
@@ -39,7 +40,6 @@ export async function main(argv) {
     console.log(`Stopping ${stopDetachedRun(root, owner, stopRun)}`);
     return;
   }
-  // The launcher checks these exact config bytes before it claims inputs or starts Medulla.
   const handoff = () => ({...process.env, PLANNING_JOPPA_HANDOFF_DIGEST: digest});
   const args = [path.join(here, 'run.sh'), '--config', configFile, ...(ac ? ['--ac-id', ac] : []),
     ...(item ? ['--item-id', item] : []), ...(dryRun ? ['--dry-run'] : [])];
@@ -117,7 +117,7 @@ export async function main(argv) {
     draw();
     ticker = setInterval(() => { if (screen) draw(); }, 5000);
     const tick = async () => {
-      let selected, selectedRevision, attemptKey = null, inputIndex, slot, scope = '--item-id', candidates = [];
+      let selected, selectedRevision, mergeSelection, attemptKey = null, inputIndex, slot, scope = '--item-id', candidates = [];
       if (automatic) {
         state.error = null;
         const loaded = reload();
@@ -158,10 +158,10 @@ export async function main(argv) {
           }
           if (loaded.error) state.error = loaded.error;
           else if (config.workflow) {
-            // Retry policy affects selection only. Active runs remain excluded.
             selection = new AbortController();
             const {next, candidates: window, queue, occupied, stats, queueComplete} = await select({
               config, root, tokenFile, signal: selection.signal, rows, pool, detached, concurrency, attempted, cooldowns});
+            await returnConflicts(config, stats, {root, tokenFile, configFile, digest, lock, rows, pool, signal: selection.signal});
             state.occupied = occupied;
             state.queueComplete = queueComplete;
             state.skipped = stats.rejections.length;
@@ -175,10 +175,8 @@ export async function main(argv) {
             selection = null;
             if (next) {
               candidates = window.slice(1);
-              ({address: selected, attemptKey} = next);
-              selectedRevision = next.revision;
-              inputIndex = next.input;
-              slot = next.slot;
+              ({address: selected, attemptKey, mergeSelection} = next);
+              ({revision: selectedRevision, input: inputIndex, slot} = next);
               scope = '--item-id';
               state.message = notice.trim();
             } else state.message = `${notice}next check in ${interval}s`;
@@ -199,7 +197,7 @@ export async function main(argv) {
         const onPinned = key => { if (automatic) attempted.add(key); };
         const runArgs = fixed ? args : [...args, scope, selected];
         const env = {...handoff(), ...(inputIndex === undefined ? {} : {PLANNING_JOPPA_INPUT: String(inputIndex)})};
-        const run = await pool.start(ac || item || selected, runArgs, env, attemptKey || JSON.stringify([ac || item || selected, 0]), Boolean(config.workflow), {slot, owner, config, onPinned, revision: selectedRevision});
+        const run = await pool.start(ac || item || selected, runArgs, env, attemptKey || JSON.stringify([ac || item || selected, 0]), Boolean(config.workflow), {slot, owner, config, onPinned, revision: selectedRevision, mergeSelection});
         if (once || fixed) {
           const code = await (detached ? Promise.race([run.completion, dashboardStopped]) : run.completion);
           await termination;
@@ -211,7 +209,7 @@ export async function main(argv) {
             if (pool.size >= concurrency || stopped) break;
             await pool.start(candidate.address, [...args, '--item-id', candidate.address],
               {...handoff(), ...(candidate.input === undefined ? {} : {PLANNING_JOPPA_INPUT: String(candidate.input)})},
-              candidate.attemptKey, true, {slot: candidate.slot, owner, config, onPinned, revision: candidate.revision});
+              candidate.attemptKey, true, {slot: candidate.slot, owner, config, onPinned, revision: candidate.revision, mergeSelection: candidate.mergeSelection});
             draw();
           }
           return true;

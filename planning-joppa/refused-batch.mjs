@@ -1,8 +1,49 @@
 import {batchField, batchItems, batchReady, batchUrgent} from './flow-batch.mjs';
 import {pendingCases} from '../lander/interrupted-gate.mjs';
 import {priorBuildRefusal, targetLookup} from '../lander/candidate-policy.mjs';
+import {readContinuation} from '../lander/batch-continuation.mjs';
+import {prefilterConflicts} from '../lander/merge-units.mjs';
+import {remoteHeads} from '../lander/git.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import {digest} from './common.mjs';
 
 export const batchHeads = items => items.map(item => batchField(item, 'data.delivery.head'));
+
+// Keep one comparison per target and delivery in the dispatch snapshot. Never cache live refs.
+export async function conflictSelection(config, members, stats, signal) {
+  const {batch, repositories} = config;
+  if (!members.length || batch?.by !== 'data.repository' || batch.unit_field !== 'data.delivery.branch' ||
+      !Array.isArray(repositories)) return true;
+  const [row] = members, repository = batchField(row, batch.by), repo = repositories.find(item => item.id === repository);
+  const branch = batchField(row, batch.unit_field), [head] = batchHeads(members);
+  if (!repo?.path || !repo.targetBranch || readContinuation(config, repository)) return true;
+  if (config.runs_folder && members.some(item => fs.existsSync(path.join(config.runs_folder, '.merge-returns', 'pending',
+      digest([config.workspace, item.address]))))) {
+    (stats.waiting ??= {}).MERGE_RETURN_UNCONFIRMED = members.length;
+    return false;
+  }
+  if (members.length !== 1 || !branch || !head) return true;
+  const {address, revision} = row, target = repo.targetBranch;
+  const snapshots = stats.mergeChecks ??= new Map();
+  if (!snapshots.has(repository)) {
+    const base = await targetLookup(repo, signal)();
+    const prior = stats.prior;
+    if (prior?.repository === repository && prior.base && prior.base !== base) throw Error('Target changed before claim');
+    snapshots.set(repository, {repository, base, checks: prior?.repository === repository ? {...prior.checks} : {}});
+  }
+  const selection = snapshots.get(repository);
+  if (!selection.base) return true;
+  const state = {checkout: repo.path, base: selection.base, target, selection};
+  const pin = {address, branch, head};
+  if (prefilterConflicts(state, repo, [[pin]], {}, remoteHeads).length) {
+    if (selection.checks[head]) delete selection.checks[head];
+    return true;
+  }
+  (stats.mergeConflicts ??= []).push({...pin, revision, repository, target, base: selection.base, slot: config.slot});
+  (stats.waiting ??= {}).MERGE_CONFLICT = stats.mergeConflicts.length;
+  return false;
+}
 
 // Keep the anchor and each branch intact. Never ignore a minimum or split a branch.
 export async function smallerBatch(config, items, anchor, parents, blocked) {
@@ -25,6 +66,15 @@ export async function beforeClaim(config, items, anchor, parents, remaining = []
   if (continuation) {
     const refusal = await priorBuildRefusal(repo)?.(batchHeads(items));
     return refusal ? {pending: refusal} : items;
+  }
+  const selection = config.mergeSelection;
+  if (selection?.base && selection.repository === repo?.id) {
+    const units = Object.groupBy(items, item => batchField(item, batch.unit_field));
+    const branches = Object.keys(units).filter(branch => units[branch].length === 1 && selection.checks[batchHeads(units[branch])[0]] === false);
+    const refs = remoteHeads(repo.path, [repo.targetBranch, ...branches]);
+    if (refs.get('refs/heads/' + repo.targetBranch) !== selection.base ||
+        branches.some(branch => refs.get('refs/heads/' + branch) !== batchHeads(units[branch])[0]))
+      return {pending:'BRANCH_MOVED'};
   }
   if (!repo?.prepushFailure && !repo?.stopAfterReproduction && repo?.interruptedGateGuard === undefined) return items;
   const lookup = targetLookup(repo), blocked = priorBuildRefusal(repo, undefined, lookup);

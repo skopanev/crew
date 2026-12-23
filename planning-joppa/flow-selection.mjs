@@ -7,7 +7,7 @@ import * as batchApi from './flow-batch-api.mjs';
 import * as claims from './planning-claims.mjs';
 import {busyUrgentGroups, urgentParents as readUrgentParents} from './urgent-batch.mjs';
 import {childQuery} from './child-query.mjs';
-import {beforeClaim} from './refused-batch.mjs';
+import {beforeClaim, conflictSelection} from './refused-batch.mjs';
 import {collectContinuation, matchContinuation} from '../lander/batch-continuation.mjs';
 import {selectionUnits as nativeUnits, selectionPages, selectionQuery, urgentScope} from './urgent.mjs';
 
@@ -80,7 +80,7 @@ export async function selectedMatches(api, config, selected, assignee = null) {
 }
 
 async function* unitCandidates(api, config, selected, fields, batch, urgentParents) {
-  const candidates = [], tag = config.urgent_tag, address = selected.address;
+  const candidates = [], tag = config.urgent_tag, address = selected.address, scan = {prior:config.mergeSelection};
   let anchorUrgent = null, full = false;
   const group = batch.by ? batchApi.field(selected, batch.by) : null;
   for await (const members of selectionUnits(api, config, [...new Set(fields)], selected)) {
@@ -89,12 +89,13 @@ async function* unitCandidates(api, config, selected, fields, batch, urgentParen
     if (permitted && config.exclude_children != null) {
       for (const item of members) if ((await children(api, config, item, config.exclude_children, {excluding: true})).length) permitted = false;
     }
+    if (batch.by && members.some(item => batchApi.field(item, batch.by) !== group)) continue;
+    if (permitted) permitted = await conflictSelection(config, members, scan);
     if (anchor && !permitted) return null;
     if (!permitted) continue;
     const urgent = members.some(item => batchApi.isUrgent(item, tag, urgentParents));
     if (anchor) anchorUrgent = urgent;
     if (anchorUrgent === null || !batchApi.mixesUrgent(batch) && urgent !== anchorUrgent) continue;
-    if (batch.by && members.some(item => batchApi.field(item, batch.by) !== group)) continue;
     if (full) { yield members; continue; }
     candidates.push(...members);
     const packed = batchApi.select(batch, candidates, tag, urgentParents);
@@ -142,7 +143,8 @@ export async function load(api, config, address) {
       candidates.push({...node, revision, parent: node.document.parent});
     }
     require(batch || candidates.length === 1, 'A single flow received a batch claim');
-  } else if (Object.hasOwn(config, 'urgent_tag')) {
+  } else if (Object.hasOwn(config, 'urgent_tag') ||
+      batch?.unit_field === 'data.delivery.branch' && batch.by === 'data.repository' && Array.isArray(config.repositories)) {
     require(await selectedMatches(api, config, selected), 'selected object no longer matches the configured filter');
     row = anchor;
     if (batch?.unit_field) {

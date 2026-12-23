@@ -87,9 +87,9 @@ function select(state, repo) {
   state.pins = state.pins.filter(item => !deferred.has(item.address));
 }
 function build() {
-  const started = Date.now(), {repo, items, assignment} = settings(), clock = checkClock(repo, started, Number(process.env.MEDULLA_TIMEOUT_S));
+  const started = Date.now(), {repo, items, assignment, value} = settings(), clock = checkClock(repo, started, Number(process.env.MEDULLA_TIMEOUT_S));
   const state = {...create(repo, process.env.WORKTREE_ROOT, process.env.MEDULLA_RUN_ID),
-    repository: repo.id, pins: [], failed: {}, rebuilds: 0,
+    repository: repo.id, pins: [], failed: {}, rebuilds: 0, selection: value.mergeSelection?.repository === repo.id ? value.mergeSelection : undefined,
     ...clock, continuation:assignment.continuation, requiredCases:assignment.continuation?.required};
   write(stateFile, state); saveHistory();
   state.base = targetHead(state);

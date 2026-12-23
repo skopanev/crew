@@ -8,8 +8,9 @@ import {alive} from '../lane-launcher/runtime.mjs';
 import {engineVersion, engineFile} from '../lane-launcher/engine-version.mjs';
 import {snapshotWorkflow} from '../lane-launcher/workflow-config.mjs';
 
-export function pinPlannerConfig(raw, folder, args, env) {
+export function pinPlannerConfig(raw, folder, args, env, mergeSelection) {
   const config = JSON.parse(raw), engine = engineVersion(config.engine);
+  config.mergeSelection = mergeSelection;
   const workflow = config.workflow ? snapshotWorkflow(engineFile(config.workflow, engine), folder, engine.root, config.workflow_timeout_seconds) : null;
   if (workflow) config.workflow = workflow.file;
   fs.mkdirSync(folder, {recursive: true, mode: 0o700});
@@ -71,11 +72,11 @@ export async function selectionClaim(mode, root, args, env, address = '', revisi
 // A configured inline pass reads a private copy of the config bytes that the dispatcher selected with. The dispatcher
 // can then reload the config for later selections while this pass runs (crew m_de7f065d). A changed file refuses the
 // spawn (75), as the launch digest check does.
-function inlineConfigSnapshot(root, args, env) {
+function inlineConfigSnapshot(root, args, env, mergeSelection) {
   const index = args.indexOf('--config') + 1, raw = fs.readFileSync(args[index]);
   if (createHash('sha256').update(raw).digest('hex') !== env.PLANNING_JOPPA_HANDOFF_DIGEST) return {refused: true};
   const folder = path.join(root, '.config-snapshots', randomUUID());
-  return pinPlannerConfig(raw, folder, args, env);
+  return pinPlannerConfig(raw, folder, args, env, mergeSelection);
 }
 
 const signalGroup = (run, signal) => {
@@ -103,7 +104,7 @@ export class PlannerRuns {
     const input = Number(env.PLANNING_JOPPA_INPUT ?? 0);
     if (!Number.isSafeInteger(input) || input < 0) throw new Error('Invalid worker input index');
     // Snapshot errors must reach the dispatcher before a claim or an attempt exists.
-    const copy = args.includes('--config') ? inlineConfigSnapshot(this.root, args, env) : null;
+    const copy = args.includes('--config') ? inlineConfigSnapshot(this.root, args, env, metadata.mergeSelection) : null;
     const run = {id: randomUUID(), address, input, attemptKey, configured, current: null, child: null, error: null, slot: metadata.slot, config: metadata.config};
     this.active.set(run.id, run);
     let pending = '', buffered = '', ended = false, resolve;

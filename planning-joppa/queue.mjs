@@ -7,7 +7,7 @@ import {validateNodeFilter} from '../lane-launcher/task-filter.mjs';
 import {batchSettings, batchField, batchReady, batchProjection, batchItems, batchQueue, batchUrgent, batchMixesUrgent} from './flow-batch.mjs';
 import {priorBuildRefusal} from '../lander/candidate-policy.mjs';
 import {matchContinuation} from '../lander/batch-continuation.mjs';
-import {batchHeads, smallerBatch} from './refused-batch.mjs';
+import {batchHeads, smallerBatch, conflictSelection} from './refused-batch.mjs';
 import {retryPolicy} from './retry.mjs';
 import {nativeChildFilter} from './child-filter.mjs';
 import {admissionSettings} from './configured-admission.mjs';
@@ -154,10 +154,13 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
   };
   const rows = [], seen = new Set(), eligible = [];
   let filtered = 0, exhausted = false;
-  const result = next => ({count:rows.length,filtered,next,
-    candidates:batch ? (next ? [next] : []) : eligible.slice(0,freeSlots),
-    queue:batchQueue(batch,rows,config.exclude_tags,config.slot),exhausted,
-    partial: (stats.selectionIssues ?? []).slice(initialIssues).some(issue => issue.code === 'SELECTION_PARTIAL')});
+  const result = next => {
+    if (next && stats.mergeChecks) next.mergeSelection = stats.mergeChecks.get(batchField(next, batch.by));
+    return {count:rows.length,filtered,next,
+      candidates:batch ? (next ? [next] : []) : eligible.slice(0,freeSlots),
+      queue:batchQueue(batch,rows,config.exclude_tags,config.slot),exhausted,
+      partial: (stats.selectionIssues ?? []).slice(initialIssues).some(issue => issue.code === 'SELECTION_PARTIAL')};
+  };
   const priorityTag = urgentTag(config);
   const waitUrgent = batch?.wait_for_urgent && priorityTag, mixUrgent = batchMixesUrgent(batch) && priorityTag;
   const refusals = new Map();
@@ -220,7 +223,8 @@ export async function nextConfiguredItem(config, tokenFile, signal, skip = () =>
     if (atomic) {
       let admitted=true;
       for (const row of fresh) if (await skip(row,config,read)) {admitted=false;break;}
-      if (admitted) eligible.push(...fresh); else filtered+=fresh.length;
+      if (admitted && await conflictSelection(config, fresh, stats, signal)) eligible.push(...fresh);
+      else filtered+=fresh.length;
     } else for (const row of fresh) {
       if (await skip(row,config,read)) {filtered++;continue;}
       eligible.push(row);

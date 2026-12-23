@@ -70,7 +70,7 @@ export class DetachedPlannerRuns {
       this.finished(run);
       return run;
     }
-    const pinned = pinPlannerConfig(raw, folder, args, env);
+    const pinned = pinPlannerConfig(raw, folder, args, env, metadata.mergeSelection);
     metadata.onPinned?.(attemptKey);
     const command = pinned.args;
     env = pinned.env;

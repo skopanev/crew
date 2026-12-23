@@ -9,13 +9,19 @@ function recordConflict(state, failed, item, tip) {
 }
 
 // Keep multi-task units and uncertain evidence on the normal merge path.
-function prefilterConflicts(state, repo, units, failed, remoteHeads) {
+export function prefilterConflicts(state, repo, units, failed, remoteHeads) {
   const conflicts = new Set();
   for (const unit of units) {
     const [item] = unit;
     if (unit.length !== 1 || !item.branch || item.branch === state.target) continue;
-    const result = checkMergeConflict(state.checkout, state.base, item.head, {migrationRenumber: Boolean(repo.migrationRenumber)});
-    if (result.ok && result.conflict) conflicts.add(item);
+    const memo = state.selection?.base === state.base ? state.selection.checks : null;
+    let conflict = memo?.[item.head];
+    if (conflict === undefined) {
+      const result = checkMergeConflict(state.checkout, state.base, item.head, {migrationRenumber: Boolean(repo.migrationRenumber)});
+      conflict = result.ok && result.conflict;
+      if (memo && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(item.head)) memo[item.head] = result.ok ? conflict : null;
+    }
+    if (conflict === true) conflicts.add(item);
   }
   if (!conflicts.size) return units;
   let refs;
