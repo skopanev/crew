@@ -72,6 +72,8 @@ export function settings(root) {
     'Resource waits and file confirmation need a gateTimeoutSeconds limit');
   require(repo.prepushTimeoutSeconds === undefined || Number.isSafeInteger(repo.prepushTimeoutSeconds) && repo.prepushTimeoutSeconds > 0,
     'prepushTimeoutSeconds must be positive');
+  require(repo.infraRefusalSeconds === undefined || Number.isSafeInteger(repo.infraRefusalSeconds) && repo.infraRefusalSeconds >= 0,
+    'infraRefusalSeconds must be a non-negative integer');
   require(repo.compilerCheckCommand === undefined || typeof repo.compilerCheckCommand === 'string' &&
     repo.compilerCheckCommand.trim() && !repo.compilerCheckCommand.includes('\0'), 'compilerCheckCommand needs a shell command');
   if (repo.compilerFailurePatterns !== undefined) require(Array.isArray(repo.compilerFailurePatterns) &&

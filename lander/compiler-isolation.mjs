@@ -60,8 +60,8 @@ export function isolateCompiler(state, repo, heads, root, checked, helpers) {
     if (value?.command === (command || original.command) && value?.typed === original.typed &&
         value.messages?.some(message => original.messages.includes(message)))
       return {regression:record};
-    return {pending:original.typed ? 'BUILD_FAILED' :
-      result.infrastructure || (result.compilerFailure && !value ? 'GATE_INTERRUPTED' : 'BUILD_FAILED')};
+    return {pending: result.infrastructure || (original.typed ? 'BUILD_FAILED' :
+      result.compilerFailure && !value ? 'GATE_INTERRUPTED' : 'BUILD_FAILED')};
   }
   const baseline = compare([]);
   if (!baseline.green) return {pending:baseline.pending || 'BASELINE_RED'};

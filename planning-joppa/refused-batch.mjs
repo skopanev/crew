@@ -82,7 +82,7 @@ export async function beforeClaim(config, items, anchor, parents, remaining = []
     const refusal = await priorBuildRefusal(repo)?.(batchHeads(items));
     return refusal ? {pending: refusal} : items;
   }
-  if (!repo?.prepushFailure && !repo?.stopAfterReproduction && repo?.interruptedGateGuard === undefined) return items;
+  if (!repo?.redCandidateCache && !repo?.failureReviewFolder && repo?.interruptedGateGuard === undefined) return items;
   const lookup = targetLookup(repo), blocked = priorBuildRefusal(repo, undefined, lookup);
   const reason = blocked && await blocked(batchHeads(items));
   if (reason === 'GATE_GUARD_UNAVAILABLE' || typeof reason === 'string' && reason.startsWith('GATE_INTERRUPTED ')) return {pending: reason};
@@ -100,6 +100,7 @@ export async function beforeClaim(config, items, anchor, parents, remaining = []
         probes.has(unit(item)) && batchUrgent(item, config.urgent_tag, parents)) &&
         batchReady(batch, clean, config.urgent_tag, parents) && !await blocked(batchHeads(clean))) return clean;
   }
+  if (!reason) return items;
   if (reason === 'GATE_INCOMPLETE') {
     // Continue the same admission scan. Keep the selected branch and the full branch count.
     const unit = item => batchField(item, batch.unit_field);
@@ -118,7 +119,6 @@ export async function beforeClaim(config, items, anchor, parents, remaining = []
     }
     return {pending: reason};
   }
-  if (repo.stopAfterReproduction && reason === 'BATCH_INTERACTION') return {pending: reason};
-  if (!repo.prepushFailure || reason !== 'PREPUSH_FAILED') return items;
-  return smallerBatch(config, items, anchor, parents, blocked);
+  if (reason === 'PREPUSH_FAILED') return repo.prepushFailure ? smallerBatch(config, items, anchor, parents, blocked) : {pending: reason};
+  return {pending: reason};
 }

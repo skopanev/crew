@@ -5,12 +5,64 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import path from 'node:path';
 import {createHash, randomUUID} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
 
+const INFRA_CODES = new Set(['GATE_INTERRUPTED', 'GATE_TIMEOUT', 'GATE_INCOMPLETE']);
+const REPEAT_CODES = new Set(['BUILD_FAILED', 'PREPUSH_FAILED', 'BATCH_INTERACTION', 'CANDIDATE_NOT_GREEN', 'BASELINE_RED', ...INFRA_CODES]);
+const DEFAULT_INFRA_TTL_SECONDS = 3600;
+const engineDir = path.dirname(fileURLToPath(import.meta.url));
+let cachedEngine = null;
+// Compute one process-independent tag from engine source bytes so dispatcher and child runs always agree.
+function engineTag() {
+  if (cachedEngine) return cachedEngine;
+  const hash = createHash('sha256');
+  for (const name of ['candidate-policy.mjs', 'candidate-checks.mjs', 'compiler-isolation.mjs', 'gate-runner.mjs'])
+    hash.update(name + '\0').update(fs.readFileSync(path.join(engineDir, name)));
+  return cachedEngine = hash.digest('hex').slice(0, 16);
+}
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 // Changing the interruption guard must not invalidate unrelated failure evidence.
 const gateSettings = ({interruptedGateGuard, ...settings}) => settings;
+const settingsDigest = repo => digest(gateSettings(repo));
 const buildKey = (repo, heads) => digest(['compiler-isolation-v1', gateSettings(repo), heads.toSorted()]);
 const candidateKey = (base, repo, heads) => digest([base, heads.toSorted(), gateSettings(repo)]);
+const normalize = saved => typeof saved === 'string' ? {code: 'BASELINE_RED', at: saved} : saved;
+const nonEmpty = list => Array.isArray(list) && list.length ? list : null;
+const savedHeads = saved => nonEmpty(saved?.heads) ?? nonEmpty(saved?.compilerFailure?.heads) ?? nonEmpty(saved?.batchInteraction?.heads);
+const savedBase = saved => saved?.base ?? saved?.compilerFailure?.proof?.base ?? saved?.batchInteraction?.base ?? null;
+function activeInfra(saved, repo) {
+  const ttl = (repo.infraRefusalSeconds ?? DEFAULT_INFRA_TTL_SECONDS) * 1000, at = Date.parse(saved.at);
+  return ttl > 0 && Number.isFinite(at) && Date.now() - at < ttl && (!saved.engine || saved.engine === engineTag());
+}
+function matchesExact(raw, repo, heads, base) {
+  const saved = normalize(raw);
+  if (!saved || !REPEAT_CODES.has(saved.code)) return null;
+  if (saved.code === 'PREPUSH_FAILED') return prepushRefusal(saved, repo, heads, base) ? saved : null;
+  if (saved.code === 'BUILD_FAILED' && saved.buildKey && saved.buildKey !== buildKey(repo, heads)) return null;
+  if (saved.settings && saved.settings !== settingsDigest(repo)) return null;
+  return !INFRA_CODES.has(saved.code) || activeInfra(saved, repo) ? saved : null;
+}
+function subsetMatches(saved, repo, headSet, settings) {
+  const subset = saved.code !== 'PREPUSH_FAILED' && savedHeads(saved);
+  if (!subset || (saved.settings ? saved.settings !== settings : !saved.buildKey)) return false;
+  return (saved.settings === settings || saved.buildKey === buildKey(repo, subset)) && subset.every(head => headSet.has(head));
+}
+function findRefusal(cache, repo, heads, base) {
+  const exact = matchesExact(cache?.[candidateKey(base, repo, heads)], repo, heads, base);
+  if (exact) return exact;
+  const headSet = new Set(heads), settings = settingsDigest(repo);
+  for (const raw of Object.values(cache ?? {})) {
+    const saved = normalize(raw);
+    if (saved && REPEAT_CODES.has(saved.code) && (!INFRA_CODES.has(saved.code) || activeInfra(saved, repo)) &&
+        savedBase(saved) === base && subsetMatches(saved, repo, headSet, settings)) return saved;
+  }
+  return null;
+}
+function mayMatch(raw, repo, headSet, key, settings) {
+  const saved = normalize(raw);
+  return Boolean(saved && REPEAT_CODES.has(saved.code) && (!INFRA_CODES.has(saved.code) || activeInfra(saved, repo)) &&
+    (saved.buildKey === key || subsetMatches(saved, repo, headSet, settings)));
+}
 const prepushRefusal = (saved, repo, heads, base) => {
   const proof = saved?.prepushFailure, policy = repo.prepushFailure;
   return saved?.code === 'PREPUSH_FAILED' && policy && proof && proof.version === policy.version &&
@@ -24,7 +76,6 @@ export function cachedPrepush(repo, base, heads) {
   const saved = JSON.parse(fs.readFileSync(repo.redCandidateCache, 'utf8'))[candidateKey(base, repo, heads)];
   return prepushRefusal(saved, repo, heads, base) ? saved.prepushFailure : null;
 }
-
 export function targetLookup(repo, signal) {
   let target;
   return async () => {
@@ -37,27 +88,25 @@ export function targetLookup(repo, signal) {
     return name === ref ? base : undefined;
   };
 }
-
 // Check the target only for a known unresolved set. A changed head bypasses the refusal immediately.
 export function priorBuildRefusal(repo, signal, lookup = targetLookup(repo, signal)) {
   const cached = cachedRefusal(repo, lookup);
-  if (repo?.interruptedGateGuard === undefined) return cached;
-  return async heads => gateHold(repo, heads) || cached?.(heads);
+  return repo?.interruptedGateGuard === undefined ? cached : async heads => gateHold(repo, heads) || cached?.(heads);
 }
-
 function cachedRefusal(repo, lookup) {
   const folder = reviewRoot(repo);
-  if (folder && !fs.existsSync(path.join(folder, 'inputs'))) return;
-  if (!folder && !repo?.redCandidateCache) return;
+  if (folder && !fs.existsSync(path.join(folder, 'inputs')) || !folder && !repo?.redCandidateCache) return;
   let cache = {};
-  if (!folder) try { cache = JSON.parse(fs.readFileSync(repo.redCandidateCache, 'utf8')); }
-  catch { return; }
-  const refused = new Set(Object.values(cache ?? {}).filter(row => ['BUILD_FAILED', 'PREPUSH_FAILED', 'BATCH_INTERACTION', 'GATE_INCOMPLETE'].includes(row?.code) && row.buildKey)
-    .map(row => row.buildKey));
-  if (!folder && !refused.size) return;
+  if (!folder) try { cache = JSON.parse(fs.readFileSync(repo.redCandidateCache, 'utf8')); } catch { return; }
+  const settings = folder ? '' : settingsDigest(repo);
+  const entries = folder ? [] : Object.values(cache ?? {}).filter(raw => {
+    const saved = normalize(raw);
+    return saved && REPEAT_CODES.has(saved.code) && (!INFRA_CODES.has(saved.code) || activeInfra(saved, repo));
+  });
+  if (!folder && !entries.length) return;
   return async heads => {
-    const key = buildKey(repo, heads);
-    if (!folder && !refused.has(key)) return false;
+    const key = buildKey(repo, heads), headSet = new Set(heads);
+    if (!folder && !entries.some(row => mayMatch(row, repo, headSet, key, settings))) return false;
     const base = await lookup();
     if (!base) return false;
     if (folder) {
@@ -66,11 +115,7 @@ function cachedRefusal(repo, lookup) {
         return /^[a-f0-9]{40,64}$/.test(tree) && fs.existsSync(path.join(folder, tree)) && 'REVIEW_REQUIRED';
       } catch (error) { if (error.code !== 'ENOENT') throw error; return false; }
     }
-    const saved = cache[candidateKey(base, repo, heads)];
-    if (prepushRefusal(saved, repo, heads, base)) return 'PREPUSH_FAILED';
-    if (saved?.batchInteraction && saved.buildKey === key &&
-        ['BATCH_INTERACTION', 'GATE_INCOMPLETE'].includes(saved.code)) return saved.code;
-    return saved?.code === 'BUILD_FAILED' && saved.buildKey === key && 'BUILD_FAILED';
+    return findRefusal(cache, repo, heads, base)?.code || false;
   };
 }
 
@@ -78,12 +123,11 @@ export function reducedRefusal(state, repo, heads, tree) {
   if (!repo.redCandidateCache || repo.failureReviewFolder) return;
   const hashes = heads.map(item => item.head);
   try {
-    const saved = JSON.parse(fs.readFileSync(repo.redCandidateCache, 'utf8'))[candidateKey(state.base, repo, hashes)];
-    if (saved?.code === 'BUILD_FAILED' && saved.buildKey === buildKey(repo, hashes) &&
-        saved.compilerFailure?.proof?.tree === tree)
+    const cache = JSON.parse(fs.readFileSync(repo.redCandidateCache, 'utf8'));
+    const saved = matchesExact(cache[candidateKey(state.base, repo, hashes)], repo, hashes, state.base);
+    if (saved?.code === 'BUILD_FAILED' && saved.compilerFailure?.proof?.tree === tree)
       return {interactionRefusal: 'BUILD_FAILED', skipped: 'same merged candidate failed compilation'};
-    if (saved?.batchInteraction && saved.buildKey === buildKey(repo, hashes) &&
-        ['BATCH_INTERACTION', 'GATE_INCOMPLETE'].includes(saved.code))
+    if (saved?.batchInteraction && ['BATCH_INTERACTION', 'GATE_INCOMPLETE'].includes(saved.code))
       return {interactionRefusal: saved.code, skipped: 'same merged batch was refused at ' + saved.at};
     if (prepushRefusal(saved, repo, hashes, state.base) && saved.prepushFailure.tree === tree)
       return {prepushFailure: saved.prepushFailure, skipped: 'same reduced candidate failed prepush'};
@@ -132,20 +176,13 @@ export function candidatePolicy(state, repo, heads, check, git) {
       (state.incompleteChecks ??= []).push({...saved.proof, cached: true, cachedAt: saved.at});
     }
   }
-  const selected = heads.filter(item => !excluded[item.address]);
-  const hashes = selected.map(item => item.head);
-  const key = candidateKey(state.base, repo, hashes);
-  if (file) {
-    if (red[key] && (red[key].code !== 'BUILD_FAILED' || red[key].buildKey === buildKey(repo, hashes)) &&
-        (red[key].code !== 'PREPUSH_FAILED' || prepushRefusal(red[key], repo, hashes, state.base))) {
-      const saved = typeof red[key] === 'string' ? {code: 'BASELINE_RED', at: red[key]} : red[key];
-      return {accepted: [], failed: excluded, pending: saved.code, deferred: [],
-        ...(saved.batchInteraction ? {batchInteraction: saved.batchInteraction} : {}),
-        checked: {passed: false, commit: state.base, ...(saved.compilerFailure ? {compilerFailure: saved.compilerFailure} : {}),
-          ...(saved.prepushFailure ? {prepushFailure: saved.prepushFailure} : {}),
-          skipped: `same candidate was ${saved.code} at ${saved.at}`}};
-    }
-  }
+  const selected = heads.filter(item => !excluded[item.address]), hashes = selected.map(item => item.head);
+  const saved = file && findRefusal(red, repo, hashes, state.base);
+  if (saved) return {accepted: [], failed: excluded, pending: saved.code, deferred: [],
+    ...(saved.batchInteraction ? {batchInteraction: saved.batchInteraction} : {}),
+    checked: {passed: false, commit: state.base, ...(saved.compilerFailure ? {compilerFailure: saved.compilerFailure} : {}),
+      ...(saved.prepushFailure ? {prepushFailure: saved.prepushFailure} : {}),
+      skipped: `same candidate was ${saved.code} at ${saved.at}`}};
   const result = selected.length ? check(selected) : {accepted: [], failed: {}, deferred: [], pending: 'TASK_REJECTED',
     checked: {passed: false, commit: state.base, skipped: 'same isolated branch inputs were INCOMPLETE'}};
   result.failed = {...excluded, ...result.failed};
@@ -169,28 +206,31 @@ export function candidatePolicy(state, repo, heads, check, git) {
   }
   // Bind the refusal to the actual red group, even after independent merge conflicts.
   // Never reuse it as proof of a failure on the omitted branch or on the reduced group.
-  const interaction = result.batchInteraction;
-  if (file && interaction && ['BATCH_INTERACTION', 'GATE_INCOMPLETE', 'CANDIDATE_NOT_GREEN',
-      'BUILD_FAILED', 'PREPUSH_FAILED'].includes(result.pending)) {
-    const group = selected.filter(item => interaction.tasks.includes(item.address)).map(item => item.head);
-    const code = result.pending === 'GATE_INCOMPLETE' ? result.pending : 'BATCH_INTERACTION';
-    const groupKey = candidateKey(state.base, repo, group);
-    if (prepushRefusal(red[groupKey], repo, group, state.base)) red[groupKey].batchInteraction = interaction;
-    else red[groupKey] = {code, at: new Date().toISOString(),
-      buildKey: buildKey(repo, group), batchInteraction: interaction};
+  const interaction = result.batchInteraction, failure = result.checked?.compilerFailure, settings = settingsDigest(repo);
+  const record = (group, code, extra = {}) => {
+    const sorted = group.toSorted(), entryKey = candidateKey(state.base, repo, sorted);
+    red[entryKey] = {code, at: new Date().toISOString(), base: state.base, heads: sorted, settings,
+      buildKey: buildKey(repo, sorted), ...(INFRA_CODES.has(code) ? {engine: engineTag()} : {}), ...extra};
     changed = true;
-  }
-  const failure = result.checked?.compilerFailure;
-  if (file && result.pending === 'BUILD_FAILED' && failure?.proof && failure.heads?.length && !result.checked.skipped) {
-    red[candidateKey(state.base, repo, failure.heads)] = {code: 'BUILD_FAILED', at: new Date().toISOString(),
-      buildKey: buildKey(repo, failure.heads), compilerFailure: failure};
-    changed = true;
-  } else if (file && !Object.keys(result.failed).length && !result.deferred?.length && !interaction &&
-      ['BASELINE_RED', 'BUILD_FAILED'].includes(result.pending)) {
-    red[key] = {code: result.pending, at: new Date().toISOString(),
-      ...(result.pending === 'BUILD_FAILED' ? {buildKey:buildKey(repo, hashes)} : {}),
-      ...(result.checked?.compilerFailure ? {compilerFailure: result.checked.compilerFailure} : {})};
-    changed = true;
+  };
+  if (file && !result.checked?.skipped) {
+    let recorded = false;
+    if (interaction && ['BATCH_INTERACTION', 'GATE_INCOMPLETE', 'CANDIDATE_NOT_GREEN', 'BUILD_FAILED', 'PREPUSH_FAILED'].includes(result.pending)) {
+      const group = selected.filter(item => interaction.tasks.includes(item.address)).map(item => item.head);
+      const code = result.pending === 'GATE_INCOMPLETE' ? result.pending : 'BATCH_INTERACTION';
+      const groupKey = candidateKey(state.base, repo, group);
+      if (prepushRefusal(red[groupKey], repo, group, state.base)) { red[groupKey].batchInteraction = interaction; changed = true; }
+      else record(group, code, {batchInteraction: interaction});
+      recorded = true;
+    }
+    if (result.pending === 'BUILD_FAILED' && failure?.proof && failure.heads?.length) {
+      record(failure.heads, 'BUILD_FAILED', {compilerFailure: failure});
+    } else if (!recorded && !Object.keys(result.failed).length && !result.deferred?.length &&
+        REPEAT_CODES.has(result.pending) && result.pending !== 'PREPUSH_FAILED') {
+      const group = failure?.heads?.length ? failure.heads
+        : interaction?.tasks?.length ? selected.filter(item => interaction.tasks.includes(item.address)).map(item => item.head) : hashes;
+      if (group.length) record(group, result.pending, {...(failure ? {compilerFailure: failure} : {}), ...(interaction ? {batchInteraction: interaction} : {})});
+    }
   }
   if (file && changed) {
     const temporary = file + '.' + randomUUID() + '.tmp';
