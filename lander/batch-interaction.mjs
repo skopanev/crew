@@ -2,7 +2,7 @@ import {checkEnd} from './check-clock.mjs';
 // A red combination is not proof that each of its independently green branches is defective.
 import path from 'node:path';
 import {gateReserve} from './gate-runner.mjs';
-import {pendingCases} from './interrupted-gate.mjs';
+import {pendingCases, rememberDiagnosis} from './interrupted-gate.mjs';
 import {checkBranch, sampleCommand, verifiedRows} from './branch-check.mjs';
 
 // Removing the only branch that added a test file leaves no focused command to run.
@@ -34,7 +34,7 @@ function omittedFile(state, repo, failures, combined, remaining, helpers) {
 }
 
 // A command exit or a cached row alone cannot prove that the original test failed again.
-function verifyBatchReport(state, repo, result, failures, helpers, full) {
+function verifyBatchReport(state, repo, result, failures, helpers, full, allowAbsent = false) {
   const incomplete = 'GATE_INCOMPLETE';
   try {
     if (!result.receipt || result.workerProof || result.incomplete) return incomplete;
@@ -57,12 +57,14 @@ function verifyBatchReport(state, repo, result, failures, helpers, full) {
       if (!verified || split && verified.some(row => row.file !== files[index])) return incomplete;
       for (const row of verified) rows.push(row);
     }
-    const matches = (file, test, outcome) =>
-      rows.some(row => row.file === file && row.test === test && row.outcome === outcome);
+    const has = (file, test, outcome) => rows.some(row => row.file === file && row.test === test && row.outcome === outcome);
     if (full || result.passed) {
-      const expected = full ? 'fail' : 'pass';
-      if (![...failures].every(([file, tests]) => tests.size &&
-          [...tests].every(test => matches(file, test, expected)))) return incomplete;
+      const ok = allowAbsent && !full
+        ? !rows.some(row => row.outcome === 'fail') && [...failures].every(([file, tests]) => tests.size &&
+            rows.some(row => row.file === file && row.outcome === 'pass') &&
+            [...tests].every(test => rows.every(row => row.file !== file || row.test !== test || row.outcome === 'pass')))
+        : [...failures].every(([file, tests]) => tests.size && [...tests].every(test => has(file, test, full ? 'fail' : 'pass')));
+      if (!ok) return incomplete;
     } else if (!rows.some(row => row.outcome === 'fail' && failures.get(row.file)?.has(row.test) &&
         result.failedTests?.includes(row.test))) return incomplete;
   } catch { return incomplete; }
@@ -125,9 +127,20 @@ export function resolveBatchFailure(state, repo, heads, failed, root, failures, 
   const fullError = verifyBatchReport(state, repo, full, failures, helpers, true);
   if (fullError) return reject(fullError, full);
   helpers.interaction.verified = true;
+  if (repo.interruptedGateGuard) {
+    try {
+      rememberDiagnosis(state, repo, (state.mergeOrder?.length ? state.mergeOrder : heads).map(item => item.head), failures, git);
+      state.probedBase = state.base;
+    } catch (error) {
+      full.guardError = diagnosis.guardError = 'GATE_GUARD_UNAVAILABLE';
+      console.error('GATE_GUARD_UNAVAILABLE: ' + (error?.message || 'failed to write probe record'));
+      persist();
+    }
+  }
   const combined = run(heads);
   if (combined.infrastructure === 'GATE_INCOMPLETE') return stop(combined.infrastructure, combined);
-  if (combined.infrastructure) return {accepted: [], failed, pending: combined.infrastructure, checked: combined};
+  if (combined.infrastructure) return {accepted: [], failed, pending: combined.infrastructure,
+    checked: full.guardError ? {...combined, guardError: full.guardError} : combined};
   // The full report can change while the sample runs. Recheck it before choosing either path.
   const changed = verifyBatchReport(state, repo, full, failures, helpers, true);
   if (changed) return reject(changed, full);
@@ -214,19 +227,20 @@ export function resolveBatchFailure(state, repo, heads, failed, root, failures, 
 
 // Recheck the current merged tree before spending another full gate, including on resume.
 export function probeInterrupted(state, repo, heads, root, commit, tree, helpers) {
-  if (repo.interruptedGateGuard === undefined || !heads.length) return;
+  if (repo.interruptedGateGuard === undefined || !heads.length || state.probedBase === state.base) return;
   let failures;
-  try { failures = pendingCases(repo, heads.map(item => item.head), state.base); }
+  try { failures = pendingCases(repo, heads.map(item => item.head), state.base, true); }
   catch { return {infrastructure: 'GATE_GUARD_UNAVAILABLE'}; }
   if (!failures.size) return;
   if (repo.failureReviewFolder || !(repo.failureSampleCommand || repo.notReproduced?.command))
     return {infrastructure: 'GATE_GUARD_UNAVAILABLE'};
   state.branchChecks ??= [];
-  const sample = checkBranch({...state, combinedSample: true}, repo, root, state.base,
+  const sample = checkBranch({...state, combinedSample: true, allowAbsentProbe: true}, repo, root, state.base,
     heads.map(item => item.address), failures, helpers);
   if (sample.infrastructure) return sample;
   const error = sample.commit !== commit || helpers.git(state.checkout, 'rev-parse', 'HEAD') !== commit
-    ? 'GATE_INTERRUPTED' : verifyBatchReport(state, repo, sample, failures, {...helpers, interaction: {full: {tree}}}, false);
+    ? 'GATE_INTERRUPTED'
+    : verifyBatchReport(state, repo, sample, failures, {...helpers, interaction: {full: {tree}}}, false, true);
   if (error) return {...sample, passed: false, infrastructure: error};
   if (!sample.passed) return {...sample, interactionRefusal: 'BATCH_INTERACTION',
     probe: [...failures].map(([file, names]) => [file, [...names]])};

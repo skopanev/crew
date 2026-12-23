@@ -1,6 +1,5 @@
 import {rememberRemaining} from './batch-continuation.mjs';
 import {checkEnd} from './check-clock.mjs';
-import {rememberDiagnosis} from './interrupted-gate.mjs';
 import {mergeUnits} from './merge-units.mjs';
 import {evidenceGate} from './failure-review.mjs';
 import fs from 'node:fs';
@@ -75,16 +74,9 @@ function diagnoseFiles(heads, failed, full, failures, introduced, noFull = false
   const sample = (group, sampleDeadline) => checkBranch(group === heads
     ? {...sampling, combinedSample: true} : {...state, sampleDeadline},
     repo, root, state.base, group.map(item => item.address), failures);
-  const tips = state.mergeOrder;
-  const result = resolveBatchFailure(state, repo, heads, failed, root, failures, {...helpers, interaction, sample,
+  return resolveBatchFailure(state, repo, heads, failed, root, failures, {...helpers, interaction, sample,
     confirmFull: noFull ? null : () => checkedCandidate(state, repo, heads, root, {confirmation: true}),
     isolate: combined => isolateFiles(heads, failed, failures, sampling, interaction, combined)});
-  if (repo.interruptedGateGuard && interaction.verified && result.pending === 'GATE_INTERRUPTED' &&
-      !state.fullCheckHistory.some(row => row.attempt === result.checked?.attempt)) {
-    try { rememberDiagnosis(state, repo, tips.map(item => item.head), failures, git); }
-    catch { result.checked.guardError = 'GATE_GUARD_UNAVAILABLE'; }
-  }
-  return result;
 }
 // Continue with reduced groups only if the target and isolated branches cannot explain the failure.
 function isolateFiles(heads, failed, failures, sampling, interaction, combined) {

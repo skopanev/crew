@@ -112,37 +112,55 @@ function probeFile(repo, head) {
   return holdFile(repo, [head]) + '.probe';
 }
 
-export function pendingCases(repo, heads, base) {
-  const cases = [];
+export function pendingCases(repo, heads, base, log = false) {
+  const cases = [], runs = new Set(), saved = new Set();
   if (repo.interruptedGateGuard !== undefined) for (const head of new Set(heads)) {
     const file = probeFile(repo, head);
     const stat = fs.lstatSync(file, {throwIfNoEntry: false});
     if (!stat) continue;
     require(stat.isFile(), 'Invalid probe file');
-    const {base: target, rows} = read(file);
+    const {base: target, rows, run_id: runId, heads: recorded} = read(file);
     require(typeof target === 'string' && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(target), 'Invalid probe base');
     require(Array.isArray(rows) && rows.length && rows.every(row => row?.outcome === 'fail' &&
       failedTestsByFile([row]).has(row.file)), 'Invalid probe cases');
-    if (!base || target === base) cases.push(...rows);
+    if (!base || target === base) {
+      cases.push(...rows);
+      if (validRun(runId)) runs.add(runId);
+      for (const item of Array.isArray(recorded) && recorded.length ? recorded : [head]) saved.add(item);
+    }
   }
-  return failedTestsByFile(cases);
+  const result = failedTestsByFile(cases);
+  if (log && result.size) {
+    const current = [...new Set(heads)], currentSet = new Set(current);
+    const matched = current.filter(item => saved.has(item));
+    const added = current.filter(item => !saved.has(item));
+    const removed = [...saved].filter(item => !currentSet.has(item));
+    const list = items => items.map(item => item.slice(0, 8)).join(',') || 'none';
+    console.error(`PROBE_HIT: runs=${[...runs].join(',') || 'unknown'} matched=${matched.length}(${list(matched)}) ` +
+      `added=${added.length}(${list(added)}) removed=${removed.length}(${list(removed)})`);
+  }
+  return result;
 }
 
 export function rememberDiagnosis(state, repo, heads, failures, git) {
   const entry = (ref, file) => git(state.checkout, '--literal-pathspecs', 'ls-tree', ref, '--', file);
   const existing = new Set([...failures.keys()].filter(file => entry(state.base, file)));
-  for (const head of new Set(heads)) {
+  const batchHeads = [...new Set(heads)].sort();
+  const runId = validRun(process.env.MEDULLA_RUN_ID) ? process.env.MEDULLA_RUN_ID : null;
+  for (const head of batchHeads) {
     // A branch without a new test file cannot reproduce those cases on the original target.
     const cases = pendingCases(repo, [head], state.base);
     for (const [file, names] of failures) {
       if (!existing.has(file) && !entry(head, file)) continue;
-      cases.set(file, new Set([...(cases.get(file) ?? []), ...names]));
+      const target = cases.get(file) ?? cases.set(file, new Set()).get(file);
+      for (const test of names) target.add(test);
     }
     if (!cases.size) continue;
     const rows = [...cases].flatMap(([file, names]) => [...names].map(test => ({file, test, outcome: 'fail'})));
+    const payload = {base: state.base, ...(runId ? {run_id: runId} : {}), heads: batchHeads, rows};
     const file = probeFile(repo, head), temp = file + '.' + randomUUID();
     try {
-      fs.writeFileSync(temp, JSON.stringify({base: state.base, rows}) + '\n', {flag: 'wx', mode: 0o600, flush: true});
+      fs.writeFileSync(temp, JSON.stringify(payload) + '\n', {flag: 'wx', mode: 0o600, flush: true});
       fs.renameSync(temp, file);
     } finally { fs.rmSync(temp, {force: true}); }
   }

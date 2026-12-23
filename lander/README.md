@@ -17,11 +17,12 @@ Lander checks again before the claim and before it builds a candidate.
 Other sets remain eligible. The guard does not change the batch limits or mark a branch as failed.
 An invalid record or an inaccessible folder gives `GATE_GUARD_UNAVAILABLE` for the affected selection.
 
-If a verified full report shows failed tests and local diagnosis returns `GATE_INTERRUPTED`, Lander saves the cases for the merged tips.
-For a new test file, it records only tips that contain the file. The record does not assign fault.
+If a verified full report shows failed tests, Lander saves the cases for the merged tips before local diagnosis starts.
+For a new test file, it records only tips that contain that file. The record does not assign fault.
 Before a claim, Lander prefers independent units if the batch still meets the minimum, anchor and urgency rules.
-On the same target commit, a candidate with a recorded tip must pass a local sample of the saved cases before another full gate.
-This includes changed batches, reduced groups and resumed gates. A sample alone cannot authorize a push.
+On the same target commit, a new run or a target rebuild with a recorded tip runs a local sample of the saved cases before a full gate.
+If the sample passes cleanly without failures and a saved case is absent from the report, Lander continues to the normal full gate.
+Confirmation full gates on the same target commit within the same run skip the repeat probe. A sample alone cannot authorize a push.
 Before returning a branch, Lander verifies the isolated report and matches the failed file and case to the combined report.
 It checks the target for that case or confirms that the file or case was absent.
 A different failure or incomplete evidence cannot identify the branch.

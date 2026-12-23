@@ -170,7 +170,13 @@ function runFailedFiles(state, repo, attempt, log, commit, failures, {runGate, r
     if (state.combinedSample && failedTests.length && !rows.some(row =>
       row.outcome === 'fail' && group.some(([file, tests]) => file === row.file && tests.has(row.test))))
       return {...result, passed: false, infrastructure: 'GATE_INCOMPLETE'};
-    if (state.combinedSample && !failedTests.length && group.some(([file, tests]) =>
+    // For early probe only, a clean passing file without a saved foreign case continues to the full gate.
+    const absentOk = state.allowAbsentProbe && result.passed && receipt.execution_finished === true &&
+      !receipt.interrupted && !receipt.test_report.error && receipt.passed === true && !failedTests.length &&
+      files.every(file => rows.some(row => row.file === file && row.outcome === 'pass')) &&
+      group.every(([file, tests]) => [...tests].every(test =>
+        rows.every(row => row.file !== file || row.test !== test || row.outcome === 'pass')));
+    if (state.combinedSample && !failedTests.length && !absentOk && group.some(([file, tests]) =>
       [...tests].some(test => !rows.some(row => row.file === file && row.test === test && row.outcome === 'pass'))))
       return interrupted;
     if (failedTests.length) {
@@ -179,8 +185,8 @@ function runFailedFiles(state, repo, attempt, log, commit, failures, {runGate, r
     }
     if (!names.size && files.some(file => !rows.some(row => row.file === file && row.outcome === 'pass')))
       return {...result, passed: false, infrastructure: 'GATE_INCOMPLETE'};
-    if ([...names].some(name => outcomes.get(name) !== 'pass')) return {...result, passed:false, infrastructure:'GATE_INTERRUPTED'};
-    if (!result.passed) return {...result, passed:false, infrastructure:'GATE_INTERRUPTED'};
+    if (!absentOk && [...names].some(name => outcomes.get(name) !== 'pass')) return interrupted;
+    if (!result.passed) return interrupted;
     // The sample confirms these cases. Landing still requires a full gate.
     result = {...result, passed:true};
   }
