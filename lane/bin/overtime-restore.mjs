@@ -49,6 +49,18 @@ function restoreSource({artifacts, ticket, recovery, checkout, cleanEnv, git, he
   need(bytes.length === proof.bytes && createHash('sha256').update(bytes).digest('hex') === proof.sha256,
     'patch hash differs from the host claim');
   if (!bytes.length) return false;
+  if (proof.admission) {
+    const {admission} = proof, claim = JSON.parse(fs.readFileSync(path.join(artifacts, 'claim.json'), 'utf8'));
+    const used = path.join(directory, 'used.json'), revision = admission.revision + 1;
+    need(!proof.review && !ticket.integrationRepair && !ticket.readyBranch && sourcePatch === patch &&
+      claim.tasks?.length === 1 && claim.tasks[0].address === ticket.address && claim.tasks[0].revision === revision &&
+      isDeepStrictEqual(claim.ticket.overtimeRecovery, recovery) && head === admission.target &&
+      fs.realpathSync(used) === used && fs.lstatSync(used).isFile() &&
+      isDeepStrictEqual(JSON.parse(fs.readFileSync(used, 'utf8')),
+        {run: claim.runId, revision, receipt: admission.receipt}), 'admission restore differs from the reserved claim');
+    fs.writeFileSync(path.join(directory, 'restore-started.json'), JSON.stringify({run: claim.runId, revision}),
+      {flag: 'wx', mode: 0o600});
+  }
   if (proof.review) {
     const claim = JSON.parse(fs.readFileSync(path.join(artifacts, 'claim.json'), 'utf8'));
     const used = path.join(directory, 'used.json');
@@ -76,6 +88,7 @@ function restoreSource({artifacts, ticket, recovery, checkout, cleanEnv, git, he
     need(roots.length > 0 && files.every(writable),
     'saved work exceeds the Task writable paths');
     const tree = index('write-tree');
+    if (proof.admission) need(tree === proof.admission.tree, 'saved candidate tree differs');
     if (proof.review) need(tree === proof.review.tree, 'source differs from the reviewed tree');
     const commit = git('-c', 'user.name=lane', '-c', 'user.email=lane@local', '-c', 'commit.gpgsign=false',
       'commit-tree', tree, '-p', proof.base, '-m', 'Preserve source changes after a workflow deadline');
@@ -86,6 +99,8 @@ function restoreSource({artifacts, ticket, recovery, checkout, cleanEnv, git, he
     report.phase = 'merge-tree';
     const merged = git('merge-tree', '--write-tree', head, commit).split('\n')[0];
     need(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(merged), 'Git did not return a merged tree');
+    if (proof.admission) need(merged === proof.admission.proposed &&
+      merged !== git('rev-parse', 'HEAD^{tree}'), 'target or merged tree differs');
     if (proof.review) need(merged === proof.review.tree, 'merged tree differs from the reviewed tree');
     const changed = git('diff', '--no-renames', '--name-only', '-z', head, merged, '--').split('\0').filter(Boolean);
     need(changed.every(writable), 'merged work exceeds the Task writable paths');

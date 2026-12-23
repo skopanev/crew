@@ -66,7 +66,11 @@ Use this procedure only for one verified stop before publication.
 For a confirmed pressure stop, keep the original pressure receipt.
 If the guard confirmed the stop without a marker, only an empty first implementation can qualify.
 The command checks the exact attempts, journal, guard, original base and empty patch.
-It refuses other unconfirmed holds. It never assigns a pressure episode.
+A separate check covers a refused build reservation at the end of the fast gate.
+The host checks for a stop before admission, every 250 ms during acquisition and after a grant.
+A stopped acquisition must finish its release before the gate records a refusal.
+The command checks the gate plan, logs, earlier guards, candidate and terminal route.
+It refuses ambiguous holds. It never assigns a pressure episode.
 
 Before release, verify that the next worker can read the RECOVERY field `stop_receipt_sha256`.
 The preview shows the proposed record. Only the approved release writes `verified-stop.json` beside the launch.
@@ -84,7 +88,12 @@ It saves the exact request in `pressure-release.json` before the move.
 One atomic batch checks the acceptance revision, clears the assignment and records the note.
 The note binds the instructions to the original launch and its receipt.
 The command retains the held outcome, evidence, stage and counters.
-It does not import a patch or carry a review decision to the next worker.
+Only a verified admission refusal can reserve a new patch for the next claim.
+The reservation stays pending until the host confirms the release and the note.
+One new claim can restore that patch on the exact target in the preview.
+A changed target, missing receipt or second attempt requires inspection.
+For an unchanged Tester repair, the command verifies the retained bundle and keeps the existing delivery.
+It does not import that patch. Every restored change needs new checks and review.
 
 If a request has no confirmed receipt, keep the dispatcher stopped.
 Inspect the saved request, archive and current Task before any other action.

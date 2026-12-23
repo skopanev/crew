@@ -30,6 +30,9 @@ export function preserveOvertimeWork(run, stateFile, artifacts, object) {
   if (!fs.existsSync(checkout) || !fs.readdirSync(checkout).length) return null;
   need(fs.existsSync(path.join(checkout, '.git')), 'The checkout has files but no private Git directory');
   const snapshot = saveRecovery(run, checkout, artifacts, {details: true});
+  return preserveSnapshot(run, stateFile, snapshot, object);
+}
+export function preserveSnapshot(run, stateFile, snapshot, object, admission) {
   const root = path.join(fs.realpathSync(run.config.stateDir), 'overtime-recovery');
   const directory = path.join(root, run.executionId, path.basename(path.dirname(stateFile)));
   fs.mkdirSync(directory, {recursive: true, mode: 0o700});
@@ -42,7 +45,7 @@ export function preserveOvertimeWork(run, stateFile, artifacts, object) {
   sync(patch);
   const proof = {patch, sha256: snapshot.sha256, bytes: bytes.length, base: snapshot.base,
     task: object.address, contract: recoveryContract(object), contexts: overtimeContexts(run.claim.contexts),
-    identity: identity(run)};
+    identity: identity(run), ...(admission ? {admission} : {})};
   const manifest = path.join(directory, 'recovery.json');
   if (fs.existsSync(manifest)) need(plain(manifest) &&
     isDeepStrictEqual(JSON.parse(fs.readFileSync(manifest, 'utf8')), proof), 'Saved recovery manifest differs');

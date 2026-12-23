@@ -207,17 +207,13 @@ export async function claimTask(run, persist, runId, options = {}) {
       await sourceContext(criterion, taskContexts);
     }
     if (covered.length) run.claim.tasks[index].covers = covered;
-    const input = taskInput(run.config, object, taskContexts, covered);
-    if (coveredContexts.length) input.ticket.coveredContexts = coveredContexts;
-    if (parentContext) input.ticket.parentContext = parentContext;
     // The coder sees how its criterion is tested. These are references, not bindings: Crew binds
     // only the rows of data.acceptance_checks. Tasks of one criterion share one read and one snapshot.
     const ac = object.document.parent;
     if (schema.schema.types[parents.get(ac)?.kind]?.role === 'ac') {
       if (!acceptanceTests.has(ac)) acceptanceTests.set(ac, await criterionTests((tool, args) =>
         api(run.config, run.joppaWorker, tool, {workspace: run.workspace, ...args}), schema.schema.types, ac));
-      input.ticket.acceptanceTests = acceptanceTests.get(ac);
-      if (run.config.laneRuntime === 'host') for (const test of input.ticket.acceptanceTests) {
+      if (run.config.laneRuntime === 'host') for (const test of acceptanceTests.get(ac)) {
         if (!parents.has(test.address)) parents.set(test.address, await read(run, test.address));
         const node = parents.get(test.address);
         require(node?.address === test.address && contextLive(node) && node.document.parent === ac &&
@@ -227,6 +223,10 @@ export async function claimTask(run, persist, runId, options = {}) {
         if (!run.claim.contexts.some(item => item.address === snapshot.address)) run.claim.contexts.push(snapshot);
       }
     }
+    const input = taskInput(run.config, object, taskContexts, covered);
+    if (coveredContexts.length) input.ticket.coveredContexts = coveredContexts;
+    if (parentContext) input.ticket.parentContext = parentContext;
+    if (acceptanceTests.has(ac)) input.ticket.acceptanceTests = acceptanceTests.get(ac);
     if (requirementContext) input.ticket.requirementContext = requirementContext;
     require(!inputs.length || inputs[0].repo.id === input.repo.id, 'Claimed Tasks belong to different repositories');
     require(requirement && (!run.requirement || run.requirement === requirement), 'Claimed Tasks belong to different requirements');

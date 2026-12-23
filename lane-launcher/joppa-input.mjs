@@ -115,7 +115,9 @@ export function taskInput(config, object, contexts = object.contexts, covers = [
   const repair = repairInput(data);
   const paths = repo.paths || ['.'];
   const recovery = readyBranch || config.discardFailedWorktree === true ? null : latestRecovery(config, object, contractDigest(object), contexts);
-  const overtimeRecovery = readyBranch ? null : interruptedRecoveryInput(config, object, contexts, repo) ||
+  const interrupted = interruptedRecoveryInput(config, object, contexts, repo);
+  require(!readyBranch || !interrupted?.admission, 'A ready branch conflicts with reserved work');
+  const overtimeRecovery = readyBranch ? null : interrupted ||
     overtimeRecoveryInput(config, object, contexts, repo);
   return {repo, ticket: {id: executionId(object.address), address: object.address, item_id: object.item_id, title: data.title,
     body: contract, paths,

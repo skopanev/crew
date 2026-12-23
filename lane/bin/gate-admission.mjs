@@ -116,7 +116,7 @@ function confirmed(control, build) {
 }
 
 export async function admitBuild(receipt, index, expires, stable, signal) {
-  let release;
+  let release, timer, held = false;
   try {
     const host = trustedHost(receipt);
     const deadline = Math.min(expires, Number(env.GATE_DEADLINE_MS ?? Infinity));
@@ -125,6 +125,21 @@ export async function admitBuild(receipt, index, expires, stable, signal) {
       reservation_id: randomUUID(), owner_pid: process.pid};
     require(stable(), 'candidate changed before admission');
     signal.throwIfAborted();
+    const root = path.dirname(path.dirname(receipt.run));
+    const acquire = new AbortController();
+    const watch = fs.lstatSync(path.join(root, 'host-hold.json'), {throwIfNoEntry: false});
+    const pressure = watch && await import('../../lane-launcher/host-pressure.mjs');
+    const check = () => {
+      if (!pressure) return;
+      try {
+        if (pressure.decision(root, env) === 'CONTINUE') return;
+      } catch { /* An unreadable control cannot grant admission. */ }
+      held = true;
+      acquire.abort();
+    };
+    check();
+    signal.throwIfAborted();
+    require(!held, 'host stopped');
     const timeout = deadline - Date.now();
     require(Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 2147483647, 'invalid or expired deadline');
     // Release must work after interruption or expiry. It receives its own bounded cleanup time.
@@ -132,11 +147,15 @@ export async function admitBuild(receipt, index, expires, stable, signal) {
       try { await invoke(host, {...input, operation: 'release'}, 10000); }
       catch (error) { throw stop(error); }
     };
-    const answer = JSON.parse(await invoke(host, {...input, operation: 'acquire'}, timeout, signal));
+    if (watch) timer = setInterval(check, 250);
+    const answer = JSON.parse(await invoke(host, {...input, operation: 'acquire'}, timeout,
+      AbortSignal.any([signal, acquire.signal])));
     require(answer?.schema === 1 && answer.action === 'local' && answer.admission === 'granted' &&
       answer.reservation_id === input.reservation_id, 'no matching local reservation');
     require(stable(), 'candidate changed during admission');
     signal.throwIfAborted();
+    check();
+    require(!held, 'host stopped');
     const now = Date.now(), age = now - Date.parse(answer.snapshot_at);
     require(now < deadline && age >= -1000 && age <= 30000, 'expired grant or stale snapshot');
     const build = {id: input.reservation_id, deadline};
@@ -153,7 +172,12 @@ export async function admitBuild(receipt, index, expires, stable, signal) {
     };
     return build;
   } catch (error) {
+    clearInterval(timer);
     await release?.();
+    if (held && !signal.aborted) {
+      receipt.admission_hold = {schema: 1, index, state: 'not-started'};
+      throw stop(new Error('acquire failed (HOST_HOLD)'));
+    }
     throw stop(error);
-  }
+  } finally { clearInterval(timer); }
 }

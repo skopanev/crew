@@ -184,6 +184,10 @@ async function run(root, prior = null) {
     atomic(current, {receipt: filename, sha256: digest(filename)});
   } catch (error) {
     if (!controller.signal.aborted) {
+      if (receipt.admission_hold) {
+        receipt.unchanged = stable();
+        persist();
+      }
       if (['ENOENT', 'EAGAIN', 'ENOMEM', 'EMFILE', 'ENFILE'].includes(error.code) && error.gateStart) {
         receipt.start_error = error.code === 'ENOENT' ? 'MISSING_TOOL' : 'STARTUP';
         persist();

@@ -1,4 +1,5 @@
 import {isDeepStrictEqual as same} from 'node:util';
+import {repairEvidence} from './repair-delivery.mjs';
 import {currentContext} from './acceptance-identity.mjs';
 import {contextLive, heldBy, released} from './claim-guard.mjs';
 import {claimReads} from './dependencies.mjs';
@@ -29,9 +30,15 @@ export async function pressureClaim(run) {
   const data = task.document.data;
   need(task.address === run.task && heldBy(run, task) && task.current_revision === saved.revision &&
     task.document.parent === parent.address && sameContract(task, saved, claim) &&
-    !data.commit && !data.delivery && !data.tester && !data.crew_overtime, 'Task or assignment changed');
+    !data.crew_overtime, 'Task or assignment changed');
+  const repair = run.repairDelivery;
+  if (repair) need(data.commit === repair.head && data.delivery?.source === 'tester' &&
+    data.delivery.state === 'repair' && data.delivery.run === repair.run &&
+    same(repairEvidence(config, task, ac), repair), 'Tester delivery changed');
+  else need(!data.commit && !data.delivery && !data.tester, 'unexpected delivery');
   need(!Object.values(task.annotations.comments ?? {}).some(row =>
-    row.id.startsWith('recovery-') || /^(lander-|withdraw-delivery-|tester-)/.test(row.id)),
+    /^(recovery-|lander-|withdraw-delivery-)/.test(row.id) || row.id.startsWith('tester-') &&
+      !(repair && same(saved.ticket.annotations.comments?.[row.id], row))),
   'previous recovery or publication note');
   need(ac.current_revision === parent.revision && ac.contract_hash === parent.contract_hash &&
     [task, ac].every(node => node.blocked === false && node.parent_changed === false &&

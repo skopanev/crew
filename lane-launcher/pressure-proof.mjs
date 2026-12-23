@@ -10,12 +10,15 @@ import {pressureEvidence} from './pressure-invocation.mjs';
 import {checkContainers} from './interrupted-proof.mjs';
 import {inputFile} from './interrupted-work.mjs';
 
+import {admissionHold, verifiedAdmission} from './verified-admission.mjs';
+import {supportsOvertimeRecovery} from './workflow-config.mjs';
+
 function checkRun(run, dir) {
   const {claim, result, executionId, config} = run;
   const command = run.claimRequest.operations[0]?.command;
   const eligible = result.reasonCode === 'HOST_PRESSURE' ? !run.pressureHold.error :
     result.reasonCode === 'HOLD_UNCONFIRMED' && !Object.hasOwn(run.pressureHold, 'receipt') &&
-    run.pressureHold.error === 'HOST_HOLD: receipt has no matching pressure episode';
+    (run.pressureHold.error === 'HOST_HOLD: receipt has no matching pressure episode' || admissionHold(run));
   need(result.status === 'held' && eligible && result.held === true &&
     result.released === false && !result.blocked && !result.completed && result.code === 2 &&
     Number.isFinite(Date.parse(result.finishedAt)) && !result.signal && !result.cleanupError &&
@@ -23,11 +26,18 @@ function checkRun(run, dir) {
     run.hostStartup.holdProtocol === 1, 'expected an eligible terminal stop');
   for (const key of ['releaseConfirmed', 'releaseRequest', 'terminalReleaseRequest', 'completionRequest',
     'pendingDeliveryRequest', 'pendingDeliveryConfirmed', 'deferredOutcome', 'deferredCheckout', 'blockRequest',
-    'repairDelivery', 'repairFailureRequest', 'overtimeRequest', 'recoveryConflictRequest', 'offerReturn', 'retained',
+    'repairFailureRequest', 'overtimeRequest', 'recoveryConflictRequest', 'offerReturn', 'retained',
     'resume', 'finalizeOnly', 'failureRequest', 'pressureContinuation', 'pressureRequeue', 'pressureRecovery',
     'interruptedRecovery', 'outcomeRecovery', 'refusal', 'startupPressure'])
     need(!run[key], 'competing outcome: ' + key);
-  need(!claim.ticket.integrationRepair && !claim.ticket.overtimeRecovery && !claim.ticket.readyBranch &&
+  if (run.repairDelivery || claim.ticket.integrationRepair) {
+    const repair = run.repairDelivery;
+    need(admissionHold(run) && repair && same(repair, claim.ticket.integrationRepair) &&
+      /^tester-[a-f0-9-]{36}$/.test(repair.run) && repair.branch === 'ticket-' + repair.run &&
+      run.deliveryBranch === repair.branch && repair.target === run.repository.targetBranch,
+    'unexpected repair delivery');
+  } else if (admissionHold(run)) need(supportsOvertimeRecovery(config.workflow), 'missing restore protocol');
+  need(!claim.ticket.recovery && !claim.ticket.overtimeRecovery && !claim.ticket.readyBranch &&
     claim.assignee === laneAssignee(path.basename(dir)) && run.claimRequest.operations.length === 1 &&
     run.claimRequest.workspace === run.workspace && command.op === 'save_object' &&
     command.kind + ':' + command.id === run.task && same(command.data, {assignee: claim.assignee}) &&
@@ -52,9 +62,15 @@ function checkRun(run, dir) {
 }
 
 export function pressureProof(run, dir) {
+  need(!marker(run.config.sharedLockDir), 'active pressure');
+  return stoppedEvidence(run, dir);
+}
+
+// Read-only evidence inspection cannot authorize a release.
+export function stoppedEvidence(run, dir) {
   checkRun(run, dir);
   const control = directory(run.hostStartup.control), binding = policyFor(run);
-  need(same(policy(control), binding) && stopped(control) && !marker(binding.lock) &&
+  need(same(policy(control), binding) && stopped(control) &&
     !exists(path.join(control, 'manual-continuation.json')), 'active pressure or changed control');
   const native = evidenceFolder(run), artifacts = directory(path.join(native, 'artifacts'));
   const raw = bytes(path.join(native, 'outcome.json')), outcome = JSON.parse(raw);
@@ -73,7 +89,8 @@ export function pressureProof(run, dir) {
   const exchange = bytes(path.join(artifacts, 'exchange.json'));
   const proof = {native, artifacts, journal: sha(journal), exchange: sha(exchange), outcome: sha(raw)};
   if (run.result.reasonCode === 'HOLD_UNCONFIRMED') {
-    const stop = verifiedStop(run, dir, proof, rows, outcome.run_id, JSON.parse(exchange));
+    const verify = admissionHold(run) ? verifiedAdmission : verifiedStop;
+    const stop = verify(run, dir, proof, rows, outcome.run_id, JSON.parse(exchange));
     return {...proof, stop, receipt: sha(JSON.stringify(stop) + '\n')};
   }
   const stops = pressureEvidence(control);
