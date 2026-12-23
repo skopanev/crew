@@ -10,7 +10,7 @@ import {scopeDirectory, validateId} from './scope.mjs';
 import {validateJoppa} from './joppa.mjs';
 import {validateContext} from './context-config.mjs';
 import {defaultHooks, validateHooks} from './hooks-config.mjs';
-import {defaultWorkflow, validateWorkflow, validateWorkflowVars, workflowDigest} from './workflow-config.mjs';
+import {defaultWorkflow, validateWorkflow, validateWorkflowVars} from './workflow-config.mjs';
 import {validateLaneOptions} from './lane-options.mjs';
 import {validateSelectionNotify} from './selection-notify.mjs';
 import {validatePreLaunch} from './pre-launch.mjs';
@@ -18,12 +18,11 @@ import {validateDispatchGate} from './dispatch-gate.mjs';
 import {validateHostMaintenance} from './host-maintenance.mjs';
 import {infrastructureLimit} from './failure-exit.mjs';
 import {validateEngine} from './engine-version.mjs';
-import {validateReadyBranches} from './ready-branches.mjs';
 
 const hostOwned = key => /^(MEDULLA_|LANE_|CBM_|REQUIREMENT_|DELIVERY(?:_|$))/.test(key) ||
   ['TOOLING_ROOT', 'TARGET_BRANCH', 'IMAGE', 'TICKET_SOURCE', 'LAUNCH_CLAIM_FILE', 'SCOUT_ENABLED',
     'FINALIZE_ONLY', 'JOPPA_READER_COMMAND_JSON', 'REPOSITORY_PREFLIGHT', 'GIT_SSH_COMMAND',
-    'REVIEWERS_JSON', 'REPAIR_BASELINE_ENABLED', 'RETAINED_CHECKOUT_PROTOCOL', 'OVERTIME_RECOVERY_PROTOCOL', 'READY_BRANCH_PROTOCOL'].includes(key);
+    'REVIEWERS_JSON', 'REPAIR_BASELINE_ENABLED', 'RETAINED_CHECKOUT_PROTOCOL', 'OVERTIME_RECOVERY_PROTOCOL'].includes(key);
 
 export function configFrom(file, env = process.env, {dryRun = false, bytes = null} = {}) {
   const config = {limit: 1, intervalSeconds: 60, launchLanes: false, closeTabOnExit: false,
@@ -94,7 +93,6 @@ export function configFrom(file, env = process.env, {dryRun = false, bytes = nul
   config.stateDir = scopeDirectory(config.stateDir, config.id);
   if (config.hooks === undefined) config.hooks = defaultHooks;
   if (config.workflow === undefined) config.workflow = defaultWorkflow;
-  validateReadyBranches(config);
   validateWorkflowVars(config.workflow, config.vars);
   if (config.infrastructureHoldTag !== undefined) {
     const tag = config.infrastructureHoldTag;
@@ -138,25 +136,6 @@ export function configFrom(file, env = process.env, {dryRun = false, bytes = nul
     throw new Error('Config needs cbmMcpCommand: absolute path to the native host CBM executable');
   }
   return config;
-}
-
-// A Task can use its own import workflow without changing the queue or any other run.
-export function taskLaunch(config, address) {
-  const entry = config.readyBranches?.[address];
-  if (!Object.hasOwn(entry ?? {}, 'workflow')) return {config};
-  try {
-    const {workflow, ...source} = entry;
-    validateWorkflow(workflow);
-    const digest = workflowDigest(workflow);
-    const selected = {...config, workflow, readyBranches: {[address]: source}};
-    validateReadyBranches(selected);
-    validateWorkflowVars(workflow, selected.vars);
-    if (selected.launchLanes) preflight(selected);
-    return {config: selected, readyWorkflow: {address, digest, branch: source.branch, head: source.head}};
-  } catch (error) {
-    throw Object.assign(new Error('Invalid prepared workflow for ' + address + ': ' + error.message),
-      {code: 'CANDIDATE_INVALID', rejected: true});
-  }
 }
 
 // The dispatcher lock, reservations and queue belong to these fields. A reload never changes them.

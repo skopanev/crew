@@ -10,7 +10,7 @@ import {createDashboard} from './dashboard.mjs';
 import {nextTask, executionId, claimTask} from './joppa.mjs';
 import {runDispatchGate} from './dispatch-gate.mjs';
 import {formatDependencyIssue} from './dependencies.mjs';
-import {configFrom, dolberIdentity, preflight, taskLaunch} from './launcher-config.mjs';
+import {configFrom, dolberIdentity, preflight} from './launcher-config.mjs';
 import {pinnedSelection} from './dispatcher-version.mjs';
 import {configReloader} from './config-reload.mjs';
 import {closeJoppaClients} from './joppa-api.mjs';
@@ -65,12 +65,10 @@ export async function tick(config, display = null, {signal, select = nextTask} =
     availability: countsState.nativeAvailability, idle: countsState.idle, paint, labels: config.idle_reason_labels}).join('\n'));
   if (active >= config.limit) { if (display) display.message = ''; return; }
   const preparationIssues = [];
-  let launch;
   const selected = await select(config, {freeSlots: 1, exclusions, signal, accept: async (candidate, {worker, read}) => {
     try {
-      launch = taskLaunch(config, candidate.id);
       if (!config.launchLanes) return true;
-      const prepared = {...launch, workspace: config.workspace, task: candidate.id, tasks: candidate.tasks,
+      const prepared = {config, workspace: config.workspace, task: candidate.id, tasks: candidate.tasks,
         executionId: executionId(candidate.id), joppaWorker: worker};
       const readiness = await claimTask(prepared, () => {
         throw new Error('Dispatch preflight must not persist a claim');
@@ -125,7 +123,7 @@ export async function tick(config, display = null, {signal, select = nextTask} =
   fs.mkdirSync(dir, {recursive: true, mode: 0o700});
   const runFolder = path.join(fs.realpathSync(dir), 'lane');
   fs.mkdirSync(runFolder);
-  const run = {ticket: candidate.id, workspace: config.workspace, ...launch,
+  const run = {ticket: candidate.id, workspace: config.workspace, config,
     runFolder, args: null, createdAt: new Date().toISOString(),
     task: candidate.id, taskRevision: candidate.revision, tasks: candidate.tasks,
     repositoryId: candidate.repository,

@@ -13,7 +13,6 @@
     "cbm:connect": "bun lane/bridge/cbm-connect.mjs",
     "cbm:probe": "bun lane/bridge/cbm-probe.mjs",
     "private:paths": "bun lane-launcher/private-dirs.mjs",
-    "ready:branch": "bun lane/bin/ready-branch.mjs",
     "lane:recover": "bun lane-launcher/interrupted-lane.mjs",
     "flow:recover": "bun planning-joppa/interrupted-recovery.mjs",
     "flow:recover-claim": "bun planning-joppa/interrupted-claim.mjs",

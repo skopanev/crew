@@ -8,7 +8,6 @@ vars:
   CTO_TAG: ''
   RETAINED_CHECKOUT_PROTOCOL: '1'
   OVERTIME_RECOVERY_PROTOCOL: '1'
-  READY_BRANCH_PROTOCOL: 'ready-branch-v1'
   REJECT_ROUNDS: '2'
   PUBLISH_RESERVE_SECONDS: '240'
   ticket_title: ''
@@ -67,7 +66,6 @@ nodes:
       SCOUT_SKIPPED: create_worktree
       REPAIR_READY: create_worktree
       DELIVERY_REPAIR: create_worktree
-      READY_BRANCH: create_worktree
       __failed__: notify_failure
       __timeout__: notify_failure
       __default__: notify_failure
@@ -102,11 +100,6 @@ nodes:
       fi
       # Full Task contract and acceptance criteria, read from the host claim receipt.
       node "${TOOLING_ROOT}/lane/bin/ticket-input.mjs"
-      if jq -e '.ticket.readyBranch != null' "$claim" >/dev/null; then
-        printf '%s\n' 'Prepared source branch supplied by the host. Check the Task contract and ready-branch.json.' > "$MEDULLA_RUN_DIR/artifacts/scout.txt"
-        echo '<signal:READY_BRANCH>Prepare the frozen source branch for checks and review.</signal:READY_BRANCH>'
-        exit 0
-      fi
       if jq -e '.ticket.integrationRepair != null' "$claim" >/dev/null; then
         echo '<signal:DELIVERY_REPAIR>Prepare the recorded integration repair branch.</signal:DELIVERY_REPAIR>'
         exit 0
@@ -191,7 +184,6 @@ nodes:
 
   create_worktree:
     env:
-      LAUNCH_CLAIM_FILE: '{{var:LAUNCH_CLAIM_FILE}}'
       TARGET_BRANCH: '{{var:TARGET_BRANCH}}'
       REPOSITORY_PREFLIGHT: '{{var:REPOSITORY_PREFLIGHT}}'
       TOOLING_ROOT: '{{var:TOOLING_ROOT}}'
@@ -202,8 +194,6 @@ nodes:
     timeout: 900
     on_signal:
       READY: implement_code
-      READY_BRANCH: prepare_review
-      READY_BRANCH_INVALID: notify_failure
       DELIVERY_REPAIR: delivery_repair
       VERIFY_EXISTING: prepare_review
       RESUME_REVIEW: prepare_review
@@ -313,18 +303,6 @@ nodes:
         exit 0
       fi
       checkout_base="origin/${target}"
-      if jq -e '.ticket.readyBranch != null' "$MEDULLA_RUN_DIR/artifacts/claim.json" >/dev/null; then
-        ready_rc=0
-        bun run "$TOOLING_ROOT/lane/bin/ready-branch.mjs" import || ready_rc=$?
-        case "$ready_rc" in
-          0) ;;
-          3) echo '<signal:MERGE_CONFLICT>Prepared branch replay conflicts. Preserve the checkout.</signal:MERGE_CONFLICT>'; exit 0 ;;
-          *) echo '<signal:READY_BRANCH_INVALID>Prepared branch import failed. Read the import log.</signal:READY_BRANCH_INVALID>'; exit 0 ;;
-        esac
-        LANE_SETUP_REQUIRED=true bash -euo pipefail "$TOOLING_ROOT/lane/bin/setup-worktree.sh"
-        echo '<signal:READY_BRANCH>Run the normal commit, gates and independent review.</signal:READY_BRANCH>'
-        exit 0
-      fi
       if jq -e '.integrationRepair != null' "$MEDULLA_RUN_DIR/artifacts/ticket.json" >/dev/null; then
         TARGET_BRANCH="$target" node "$TOOLING_ROOT/lane/bin/delivery-repair-worktree.mjs"
         node "$TOOLING_ROOT/lane/bin/overtime-restore.mjs"
@@ -398,9 +376,8 @@ nodes:
 
   implement_code:
     timeout: 2400
-    pre: 'bun run "$TOOLING_ROOT/lane/bin/ready-branch.mjs" guard && node "$TOOLING_ROOT/lane/bin/prompt-context.mjs" coder'
+    pre: 'node "$TOOLING_ROOT/lane/bin/prompt-context.mjs" coder'
     env:
-      LAUNCH_CLAIM_FILE: '{{var:LAUNCH_CLAIM_FILE}}'
       LANE_MEMORY_SESSION: 'on'
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
       BASH_MAX_TIMEOUT_MS: '900000'
@@ -413,7 +390,6 @@ nodes:
       LANE_WORKTREE: '{{var:LANE_WORKTREE}}'
     on_signal:
       OK: prepare_review
-      READY_BRANCH_STOP: notify_failure
       AC_DEFECT: notify_failure
       SOURCE_GAP: notify_failure
       GATE_FAIL: notify_failure
@@ -632,7 +608,6 @@ nodes:
       bun run --cwd "$TOOLING_ROOT" review:synthesis --structured
   git_landing:
     env:
-      LAUNCH_CLAIM_FILE: '{{var:LAUNCH_CLAIM_FILE}}'
       PUBLISH_RESERVE_SECONDS: '{{var:PUBLISH_RESERVE_SECONDS}}'
       JOPPA_READER_COMMAND_JSON: '{{var:JOPPA_READER_COMMAND_JSON}}'
       REQUIREMENT_READER_FILE: '{{var:REQUIREMENT_READER_FILE}}'
@@ -845,11 +820,6 @@ nodes:
         cat "$MEDULLA_RUN_DIR/artifacts/failure.txt" >&2
         exit 1
       fi
-      if jq -e '.ticket.readyBranch != null' "$MEDULLA_RUN_DIR/artifacts/claim.json" >/dev/null 2>&1; then
-        printf '%s\nPrepared checkout preserved without Git writes.\n' "$msg" > "$MEDULLA_RUN_DIR/artifacts/failure.txt"
-        cat "$MEDULLA_RUN_DIR/artifacts/failure.txt" >&2
-        exit 1
-      fi
       if jq -e '.integrationRepair != null' "$MEDULLA_RUN_DIR/artifacts/ticket.json" >/dev/null 2>&1; then
         for operation in MERGE_HEAD rebase-merge rebase-apply CHERRY_PICK_HEAD REVERT_HEAD index.lock; do
           if [ -e "$LANE_WORKTREE/.git/$operation" ]; then
@@ -922,10 +892,9 @@ nodes:
       printf '%s\n' "$msg" > "$MEDULLA_RUN_DIR/artifacts/outcome.txt" || exit 1
       printf '%s\n' "$msg"
   git_fix:
-    pre: 'bun run "$TOOLING_ROOT/lane/bin/ready-branch.mjs" guard && node "$TOOLING_ROOT/lane/bin/prompt-context.mjs" gitfix'
+    pre: 'node "$TOOLING_ROOT/lane/bin/prompt-context.mjs" gitfix'
     timeout: 900
     env:
-      LAUNCH_CLAIM_FILE: '{{var:LAUNCH_CLAIM_FILE}}'
       FORCE_PROMPT_CACHING_5M: '1'
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
       TARGET_BRANCH: '{{var:TARGET_BRANCH}}'
@@ -939,7 +908,6 @@ nodes:
       LANE_WORKTREE: '{{var:LANE_WORKTREE}}'
     on_signal:
       OK: prepare_review
-      READY_BRANCH_STOP: notify_failure
       SOURCE_GAP: notify_failure
       GATE_FAIL: notify_failure
       __failed__: notify_failure
@@ -962,13 +930,10 @@ nodes:
 
   reject_gate:
     env:
-      LAUNCH_CLAIM_FILE: '{{var:LAUNCH_CLAIM_FILE}}'
-      TOOLING_ROOT: '{{var:TOOLING_ROOT}}'
       REJECT_ROUNDS: '{{var:REJECT_ROUNDS}}'
       VERIFY_ONLY: '{{var:VERIFY_ONLY}}'
     timeout: 60
     on_signal:
-      READY_BRANCH_STOP: notify_failure
       VERIFICATION_FAILED: notify_failure
       TOO_MANY_ROUNDS: notify_failure
       REVIEW_LOOP: notify_failure
@@ -978,7 +943,6 @@ nodes:
       __default__: notify_failure
     shell: |
       set -euo pipefail
-      bun run "$TOOLING_ROOT/lane/bin/ready-branch.mjs" guard || exit 0
       if [ "${VERIFY_ONLY}" = "true" ]; then
         printf '<signal:VERIFICATION_FAILED>Existing implementation failed checks or review: %s.</signal:VERIFICATION_FAILED>\n' "${MEDULLA_LAST_MESSAGE:-}"
         exit 0

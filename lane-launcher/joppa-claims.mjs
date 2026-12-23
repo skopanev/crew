@@ -15,8 +15,7 @@ import {filteredTasks, validateTaskFilter} from './task-filter.mjs';
 import {claimRefused} from './joppa-errors.mjs';
 import {sendClaim} from './claim-retry.mjs';
 import {checkRebuildClaim, rebuilding} from './rebuild.mjs';
-import {validateRepairTask, attachDeliveryRepair, repairCandidate} from './repair-delivery.mjs';
-import {verifyReadyBranch} from './ready-branches.mjs';
+import {validateRepairTask, attachDeliveryRepair} from './repair-delivery.mjs';
 import {PARENT_DETAIL_FIELDS, requireCurrentParent} from './parent-state.mjs';
 import {checkClaimTag, current, contextLive, heldBy, releaseTaskClaims, guardTaskClaims} from './claim-guard.mjs';
 import {adoptInterruptedWork} from './interrupted-work.mjs';
@@ -90,9 +89,6 @@ export async function claimTask(run, persist, runId, options = {}) {
         try {
           const input = taskInput(run.config, object, undefined, taskCovers(coversSpec(run.config, types, kindOf(object)), object));
           if (run.config.laneRuntime === 'host') nativeLaneVariables({...run, claim: {ticket: input.ticket}}, input.repo);
-          require(!input.ticket.readyBranch || !repairCandidate(run.config, object) && !rebuilding(object),
-            'READY_BRANCH_INVALID: ready branch cannot replace a pending delivery repair');
-          await verifyReadyBranch(run.config, input, tasks.length, run.deliveryBranch || 'ticket-' + run.executionId);
           preparedRepository ||= input.repo;
         } catch (error) { error.rejected = true; throw error; }
       }

@@ -129,7 +129,7 @@ try {
   save(stateFile, run);
   fs.mkdirSync(run.runFolder, {recursive: true});
   await checkStartupPressure(run, () => save(stateFile, run));
-  const reuseHead = run.claim.ticket.readyBranch ? '' : await prepareReuse(run, dir, announce, () => save(stateFile, run));
+  const reuseHead = await prepareReuse(run, dir, announce, () => save(stateFile, run));
   if (run.config.discardFailedWorktree === true) {
     run.recoveryBase = await repositoryGit(run.config, run.repository,
       ['rev-parse', '--verify', `refs/remotes/origin/${run.repository.targetBranch}^{commit}`]);

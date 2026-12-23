@@ -5,13 +5,11 @@ import {liveRunDirectories} from './runtime.mjs';
 import {taskContract, taskBody, taskRepositoryChoice} from './task-contract.mjs';
 import {overtimeRecoveryInput} from './overtime-recovery.mjs';
 import {interruptedRecoveryInput} from './interrupted-work.mjs';
-import {readyBranchInput} from './ready-branches.mjs';
 const require = (condition, message) => { if (!condition) throw new Error(message); };
 const text = value => typeof value === 'string' && value.trim();
 
 export function packageInput(run, inputs) {
   if (inputs.length === 1) return {...inputs[0].ticket, id: run.executionId};
-  require(!inputs.some(input => input.ticket.readyBranch), 'READY_BRANCH_INVALID: a ready branch must run as one Task');
   require(!inputs.some(input => input.ticket.overtimeRecovery), 'Saved source recovery must run as one Task');
   const tasks = inputs.map(input => input.ticket);
   return {id: run.executionId, address: run.requirement, title: `${run.requirement}: ${inputs[0].repo.id}`,
@@ -111,14 +109,11 @@ export function taskInput(config, object, contexts = object.contexts, covers = [
   // Selection, claim and delivery share this resolver. An unknown or several possible repositories stop here.
   const repo = taskRepositoryChoice(config, data);
   require(repo, 'Task repository is not configured or not unique');
-  const readyBranch = readyBranchInput(config, object.address, repo);
   const repair = repairInput(data);
   const paths = repo.paths || ['.'];
-  const recovery = readyBranch || config.discardFailedWorktree === true ? null : latestRecovery(config, object, contractDigest(object), contexts);
+  const recovery = config.discardFailedWorktree === true ? null : latestRecovery(config, object, contractDigest(object), contexts);
   const interrupted = interruptedRecoveryInput(config, object, contexts, repo);
-  require(!readyBranch || !interrupted?.admission, 'A ready branch conflicts with reserved work');
-  const overtimeRecovery = readyBranch ? null : interrupted ||
-    overtimeRecoveryInput(config, object, contexts, repo);
+  const overtimeRecovery = interrupted || overtimeRecoveryInput(config, object, contexts, repo);
   return {repo, ticket: {id: executionId(object.address), address: object.address, item_id: object.item_id, title: data.title,
     body: contract, paths,
     repository: repo.id, revision: object.current_revision, source: 'joppa',
@@ -128,7 +123,6 @@ export function taskInput(config, object, contexts = object.contexts, covers = [
     ...(repo.repairBaseline === true ? repair : {}),
     ...(testAcceptance(object, covers) ? {testAcceptance: testAcceptance(object, covers)} : {}),
     ...(object.remote_links?.length ? {remote_links: object.remote_links} : {}),
-    ...(readyBranch ? {readyBranch} : {}),
     ...(overtimeRecovery ? {overtimeRecovery} : {}),
     ...(recovery ? {recovery: {...recovery,
       instruction: `Resume from checkpoint ${recovery.sha} on ${recovery.ref} (base ${recovery.base}). The checkout already contains this checkpoint. Do not reapply an older recovery patch. Check existing changes against the Task contract. Keep changes within writable roots ${JSON.stringify(paths)}. Complete only the remaining work.`}} : {})}};
