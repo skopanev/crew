@@ -38,18 +38,28 @@ Keep the folder and version stable during normal operation. Existing workers use
 
 ### Optional checks for the same cause
 
-Use a fresh guard version when you enable these checks after a fix.
+Keep the existing version and folder to preserve exact refusals and local probes.
 Old exact records have no runner identity. They still stop the original set before preparation under their original version.
-A new version also releases other exact holds and local probes from the old version. Review them before migration.
-Keep the existing folder. Omit `cause` to keep the original rules.
+Changing the version releases all exact holds and probes for that repository and target. Review them before migration.
+Omit `cause` to keep the original rules.
 
 For a list gate, add this object inside `interruptedGateGuard`.
 
 ```json
-{"cause":{"versionFile":"snapshot/version","imageFile":"snapshot/image"}}
+{"cause":{"versionFile":"snapshot/version","imageFile":"snapshot/image","runnerRoot":"/absolute/private/runner"}}
 ```
 
-For a test gate, use this form instead.
+Set `runnerRoot` to the absolute Git checkout root from which preparation freezes its snapshot.
+The dispatcher reads HEAD once and reads the image from that commit. It ignores uncommitted changes.
+The first directory of both paths names the snapshot. The remaining image path is relative to the runner root.
+The queue and the live selection omit each whole branch with a recorded head for the current target and runner.
+They can select independent branches under the configured batch rules. They never split a saved continuation.
+A new revision with the same head still has the same inputs. A replacement head gets a new check.
+A skip adds no record. If the runner still fails, a disjoint batch can incur another full gate.
+Without `runnerRoot` or readable inputs, the image check waits for preparation.
+
+For a test gate, use this form only if you want to compare merged test inputs after preparation.
+Keep `cause` absent for exact protection alone. The dispatcher cannot infer merged test inputs from individual branches.
 
 ```json
 {"cause":{"versionFile":"snapshot/version","stopFile":"startup/stop.json","testInputs":["suite","lib/setup.ts","package.json"]}}

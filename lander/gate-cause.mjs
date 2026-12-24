@@ -15,6 +15,8 @@ function regular(file) {
   return fs.readFileSync(file);
 }
 
+const pinnedImage = value => /^(?:[a-f0-9]{64} )?(sha256:[a-f0-9]{64})$/.exec(value)?.[1];
+
 function inputs(state, repo, commit, git) {
   const {versionFile, imageFile, stopFile, testInputs} = repo.interruptedGateGuard.cause;
   const dir = git(state.checkout, 'rev-parse', '--absolute-git-dir');
@@ -23,7 +25,7 @@ function inputs(state, repo, commit, git) {
   const version = frozen(versionFile);
   if (!oid(version)) return;
   if (relative(imageFile) && stopFile === undefined && testInputs === undefined) {
-    const image = /^(?:[a-f0-9]{64} )?(sha256:[a-f0-9]{64})$/.exec(frozen(imageFile))?.[1];
+    const image = pinnedImage(frozen(imageFile));
     if (image) return {version, image};
   } else if (imageFile === undefined && relative(stopFile) && Array.isArray(testInputs) &&
       testInputs.length && testInputs.every(relative)) {
@@ -111,18 +113,49 @@ function evidence(ctx, result) {
 }
 
 // Bind each record to its contents. A missing or changed report cannot hold a different batch.
-function prior(ctx) {
+function* verifiedCauses(ctx) {
   for (const name of fs.readdirSync(ctx.folder)) {
     if (!name.startsWith(ctx.prefix) || !name.endsWith('.cause')) continue;
     try {
       const row = JSON.parse(regular(path.join(ctx.folder, name)));
       if (name !== ctx.prefix + digest(row) + '.cause' || !codes.has(row.code) ||
-          !Array.isArray(row.heads) || !row.heads.every(oid) || !row.heads.some(head => ctx.heads.includes(head)) ||
+          !Array.isArray(row.heads) || !row.heads.every(oid) || !row.heads.length ||
           !Array.isArray(row.files) || row.files.length < 3 ||
           !row.files.every(([file, sha]) => hash(regular(file)) === sha)) continue;
-      return {passed: false, infrastructure: row.code, skipped: row.code + ' ' + row.run_id};
+      yield row;
     } catch { /* The original proof is unavailable. Check other batches. */ }
   }
+}
+
+function scopePrefix(repo, base, source, holdFile) {
+  // The runner location is only a way to read its identity before preparation.
+  const {runnerRoot, ...settings} = repo.interruptedGateGuard.cause;
+  const scope = digest([base, repo.path, repo.gateCommands, repo.preflight, settings, source]);
+  return path.basename(holdFile(repo, [scope])) + '.';
+}
+
+// A frozen snapshot contains the image file at the same path as the source commit.
+export function imageHolds(repo, base, git, holdFile) {
+  const held = new Map(), guard = repo?.interruptedGateGuard;
+  if (!guard?.cause?.runnerRoot || !oid(base)) return held;
+  const {runnerRoot, versionFile, imageFile, stopFile, testInputs} = guard.cause;
+  try {
+    if (!path.isAbsolute(runnerRoot) || !relative(versionFile) || !relative(imageFile) ||
+        stopFile !== undefined || testInputs !== undefined) return held;
+    const [snapshot, ...parts] = imageFile.split('/');
+    if (!parts.length || !versionFile.startsWith(snapshot + '/')) return held;
+    const [root, version] = git(runnerRoot, 'rev-parse', '--show-toplevel', 'HEAD^{commit}').split('\n');
+    if (!oid(version) || root !== fs.realpathSync(runnerRoot)) return held;
+    const image = pinnedImage(git(runnerRoot, 'show', version + ':' + parts.join('/')));
+    if (!image) return held;
+    git(repo.path, 'cat-file', '-e', base + '^{commit}');
+    const prefix = scopePrefix(repo, base, {version, image}, holdFile);
+    for (const row of verifiedCauses({folder: guard.folder, prefix})) {
+      if (row.code !== 'GATE_IMAGE_MISMATCH') continue;
+      for (const head of row.heads) held.set(head, row.code + ' ' + row.run_id);
+    }
+  } catch { /* Missing inputs cannot prove a repeat. The prepared gate still checks its snapshot. */ }
+  return held;
 }
 
 export function guardedFullGate(state, repo, heads, candidate, git, holdFile, run) {
@@ -132,12 +165,13 @@ export function guardedFullGate(state, repo, heads, candidate, git, holdFile, ru
     try {
       const source = inputs(state, repo, candidate.commit, git);
       if (source) {
-        const scope = digest([state.base, repo.path, repo.gateCommands, repo.preflight, guard.cause, source]);
-        const prefix = path.basename(holdFile(repo, [scope])) + '.';
+        const prefix = scopePrefix(repo, state.base, source, holdFile);
         ctx = {source, repo, git, checkout: state.checkout, base: state.base, folder: guard.folder, prefix,
           heads: [...new Set(heads.map(item => item.head))].sort()};
-        const held = prior(ctx);
-        if (held) return held;
+        for (const row of verifiedCauses(ctx)) {
+          if (row.heads.some(head => ctx.heads.includes(head)))
+            return {passed: false, infrastructure: row.code, skipped: row.code + ' ' + row.run_id};
+        }
       }
     } catch { ctx = undefined; }
   }

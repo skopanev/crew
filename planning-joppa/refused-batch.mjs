@@ -1,14 +1,25 @@
 import {batchField, batchItems, batchReady, batchUrgent} from './flow-batch.mjs';
-import {pendingCases} from '../lander/interrupted-gate.mjs';
+import {heldImageHeads, pendingCases} from '../lander/interrupted-gate.mjs';
 import {priorBuildRefusal, targetLookup} from '../lander/candidate-policy.mjs';
 import {readContinuation} from '../lander/batch-continuation.mjs';
 import {prefilterConflicts} from '../lander/merge-units.mjs';
-import {remoteHeads} from '../lander/git.mjs';
+import {git, remoteHeads} from '../lander/git.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {digest} from './common.mjs';
 
 export const batchHeads = items => items.map(item => batchField(item, 'data.delivery.head'));
+
+// A branch is one claim unit. Unavailable objects do not establish an image hold.
+function imageReason(held, repo, items) {
+  for (const head of batchHeads(items)) {
+    if (!held.has(head)) continue;
+    try {
+      git(repo.path, 'cat-file', '-e', head + '^{commit}');
+      return held.get(head);
+    } catch { /* Recheck the frozen inputs after preparation. */ }
+  }
+}
 
 // Keep one comparison per target and delivery in the dispatch snapshot. Never cache live refs.
 export async function conflictSelection(config, members, stats, signal, final = false) {
@@ -30,6 +41,8 @@ export async function conflictSelection(config, members, stats, signal, final = 
     catch { return 'BRANCH_UNAVAILABLE'; }
     if (refs.get('refs/heads/' + repo.targetBranch) !== base || scan?.base && scan.base !== base ||
         branches.some(name => refs.get('refs/heads/' + name) !== batchHeads(units[name])[0])) return 'BRANCH_MOVED';
+    if (repo.interruptedGateGuard?.cause?.runnerRoot)
+      return imageReason(heldImageHeads(repo, base, git), repo, members);
     return;
   }
   if (readContinuation(config, repository)) return true;
@@ -38,7 +51,9 @@ export async function conflictSelection(config, members, stats, signal, final = 
     (stats.waiting ??= {}).MERGE_RETURN_UNCONFIRMED = members.length;
     return false;
   }
-  if (members.length !== 1 || !branch || !head) return true;
+  const imageGuard = repo.interruptedGateGuard?.cause?.runnerRoot;
+  const single = members.length === 1 && branch && head;
+  if (!single && !imageGuard) return true;
   const {address, revision} = row, target = repo.targetBranch;
   const snapshots = stats.mergeChecks ??= new Map();
   if (!snapshots.has(repository)) {
@@ -49,6 +64,17 @@ export async function conflictSelection(config, members, stats, signal, final = 
   }
   const selection = snapshots.get(repository);
   if (!selection.base) return true;
+  if (imageGuard) {
+    const holds = stats.imageHolds ??= new Map();
+    if (!holds.has(repository)) holds.set(repository, heldImageHeads(repo, selection.base, git));
+    const reason = imageReason(holds.get(repository), repo, members);
+    if (reason) {
+      const waiting = stats.waiting ??= {};
+      waiting[reason] = (waiting[reason] || 0) + members.length;
+      return false;
+    }
+  }
+  if (!single) return true;
   const state = {checkout: repo.path, base: selection.base, target, selection};
   const pin = {address, branch, head};
   if (prefilterConflicts(state, repo, [[pin]], {}, remoteHeads).length) {
@@ -78,16 +104,26 @@ export async function beforeClaim(config, items, anchor, parents, remaining = []
   const {batch, repositories} = config;
   if (batch.by !== 'data.repository' || batch.unit_field !== 'data.delivery.branch' || !Array.isArray(repositories)) return items;
   const repo = repositories.find(item => item.id === batchField(anchor, batch.by));
-  if (continuation) {
-    const refusal = await priorBuildRefusal(repo)?.(batchHeads(items));
-    return refusal ? {pending: refusal} : items;
-  }
   if (!repo?.redCandidateCache && !repo?.failureReviewFolder && repo?.interruptedGateGuard === undefined) return items;
   const lookup = targetLookup(repo), blocked = priorBuildRefusal(repo, undefined, lookup);
+  const held = repo.interruptedGateGuard?.cause?.runnerRoot ? heldImageHeads(repo, await lookup(), git) : new Map();
+  const unit = item => batchField(item, batch.unit_field);
+  const match = rows => held.size ? imageReason(held, repo, rows) : undefined;
+  const heldReason = match(items);
+  if (continuation) {
+    const refusal = heldReason || await blocked?.(batchHeads(items));
+    return refusal ? {pending: refusal} : items;
+  }
+  if (heldReason) {
+    const omitted = new Set(items.filter(item => match([item])).map(unit));
+    items = items.filter(item => !omitted.has(unit(item)));
+    // A changed anchor needs a new scan. Do not silently claim another branch in its place.
+    if (!items.includes(anchor) || new Set(items.map(unit)).size < (batch.min_size ?? 1) ||
+        !batchReady(batch, items, config.urgent_tag, parents)) return {pending: heldReason};
+  }
   const reason = blocked && await blocked(batchHeads(items));
   if (reason === 'GATE_GUARD_UNAVAILABLE' || typeof reason === 'string' && reason.startsWith('GATE_INTERRUPTED ')) return {pending: reason};
   if (!reason && repo.interruptedGateGuard) {
-    const unit = item => batchField(item, batch.unit_field);
     let probes;
     try {
       if (!pendingCases(repo, batchHeads(items)).size) return items;
@@ -103,11 +139,11 @@ export async function beforeClaim(config, items, anchor, parents, remaining = []
   if (!reason) return items;
   if (reason === 'GATE_INCOMPLETE') {
     // Continue the same admission scan. Keep the selected branch and the full branch count.
-    const unit = item => batchField(item, batch.unit_field);
     const units = [...new Set(items.map(unit))].reverse();
     const urgent = item => batchUrgent(item, config.urgent_tag, parents);
     const priority = new Set(items.filter(urgent).map(unit));
     for await (const members of remaining) {
+      if (match(members)) continue;
       const promote = members.some(urgent);
       for (const omitted of units) {
         if (omitted === unit(anchor) || priority.has(omitted) && !promote) continue;
