@@ -1,5 +1,6 @@
 // A full gate can stop after the merge omitted some inputs. Keep the original delivery set.
 import fs from 'node:fs';
+import {guardedFullGate} from './gate-cause.mjs';
 import path from 'node:path';
 import {failedTestsByFile} from './failure-attribution.mjs';
 import {createHash, randomUUID} from 'node:crypto';
@@ -19,6 +20,10 @@ function holdFile(repo, heads) {
     'Missing delivery head for the interrupted gate guard');
   const key = [repo.id, repo.targetBranch, version, [...new Set(heads)].sort()];
   return path.join(folder, createHash('sha256').update(JSON.stringify(key)).digest('hex') + '.json');
+}
+
+export function fullGate(state, repo, heads, candidate, git, run) {
+  return guardedFullGate(state, repo, heads, candidate, git, holdFile, run);
 }
 
 export function gateHold(repo, heads) {

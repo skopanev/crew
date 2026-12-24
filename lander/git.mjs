@@ -1,3 +1,4 @@
+import {fullGate} from './interrupted-gate.mjs';
 import {checkEnd} from './check-clock.mjs';
 // Private integration candidates and existing gate receipts. Canonical repositories remain unchanged.
 import fs from 'node:fs';
@@ -114,10 +115,8 @@ export function check(state, repo, heads, root, premerged = false) {
     if (!setup.passed) result = {...setup, preflight:true,
       infrastructure:setup.infrastructure ?? (setup.compilerFailure ? undefined : 'GATE_INTERRUPTED')};
     else if (!enoughTime()) result = noBudget();
-    else {
-      state.fullCheckCount = (state.fullCheckCount || 0) + 1;
-      result = runGate(state, repo, attempt, log, repo.gateCommands, {}, premerged ? {commit, tree, heads} : null);
-    }
+    else result = fullGate(state, repo, heads, {commit, tree, attempt}, git,
+      () => runGate(state, repo, attempt, log, repo.gateCommands, {}, premerged ? {commit, tree, heads} : null));
   } finally { fs.closeSync(log); }
   const checked = {...result, commit, tree, attempt};
   (state.fullCheckHistory ??= []).push(checked);

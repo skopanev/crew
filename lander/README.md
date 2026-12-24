@@ -36,6 +36,41 @@ It can use retained evidence if the owner file identifies the original run.
 Do not infer missing heads from merge order. After a verified fix, change the guard version explicitly to allow a new attempt.
 Keep the folder and version stable during normal operation. Existing workers use their saved config.
 
+### Optional checks for the same cause
+
+Use a fresh guard version when you enable these checks after a fix.
+Old exact records have no runner identity. They still stop the original set before preparation under their original version.
+A new version also releases other exact holds and local probes from the old version. Review them before migration.
+Keep the existing folder. Omit `cause` to keep the original rules.
+
+For a list gate, add this object inside `interruptedGateGuard`.
+
+```json
+{"cause":{"versionFile":"snapshot/version","imageFile":"snapshot/image"}}
+```
+
+For a test gate, use this form instead.
+
+```json
+{"cause":{"versionFile":"snapshot/version","stopFile":"startup/stop.json","testInputs":["suite","lib/setup.ts","package.json"]}}
+```
+
+Preparation must freeze the runner commit in `versionFile` under the candidate Git directory.
+Use a full Git object ID. Store the pinned image digest in `imageFile` under the same Git directory.
+The format is `sha256:<hex>` with an optional 64-digit hexadecimal key and a space before it.
+Set `stopFile` relative to the gate test report directory.
+Include the test directory and each external dependency in `testInputs`. Use paths relative to the candidate root.
+Update this list when imports change. Lander does not discover dependencies.
+
+After preparation, Lander checks for a common merged head and unchanged inputs before it starts a full gate.
+It compares the target commit, commands, frozen runner and the image digest or configured Git entries.
+A list verdict with only image mismatches needs a matching plan, frozen build manifests and log.
+A startup assertion needs a matching stop report, live build ID, log and tracked test.
+Lander reports `GATE_IMAGE_MISMATCH` or `TEST_START_FAILED` and leaves the batch pending without assigning fault.
+It saves proof hashes in the guard folder. It checks the original files again on each match.
+Keep the original reports in place. Missing or changed proof cannot extend a hold to another set.
+Other interruptions still use the exact guard. The optional checks exclude resumed gates.
+
 ## Return one held branch
 
 Use this command only for a closed `GATE_INCOMPLETE` run with a confirmed release.

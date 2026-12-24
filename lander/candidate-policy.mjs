@@ -30,7 +30,10 @@ const normalize = saved => typeof saved === 'string' ? {code: 'BASELINE_RED', at
 const nonEmpty = list => Array.isArray(list) && list.length ? list : null;
 const savedHeads = saved => nonEmpty(saved?.heads) ?? nonEmpty(saved?.compilerFailure?.heads) ?? nonEmpty(saved?.batchInteraction?.heads);
 const savedBase = saved => saved?.base ?? saved?.compilerFailure?.proof?.base ?? saved?.batchInteraction?.base ?? null;
+// An old interruption has no runner proof. Do not let its TTL shadow a guard migration.
+const guardVersion = repo => repo.interruptedGateGuard?.cause ? repo.interruptedGateGuard.version : undefined;
 function activeInfra(saved, repo) {
+  if (saved.code === 'GATE_INTERRUPTED' && guardVersion(repo) && saved.guardVersion !== guardVersion(repo)) return false;
   const ttl = (repo.infraRefusalSeconds ?? DEFAULT_INFRA_TTL_SECONDS) * 1000, at = Date.parse(saved.at);
   return ttl > 0 && Number.isFinite(at) && Date.now() - at < ttl && (!saved.engine || saved.engine === engineTag());
 }
@@ -210,7 +213,8 @@ export function candidatePolicy(state, repo, heads, check, git) {
   const record = (group, code, extra = {}) => {
     const sorted = group.toSorted(), entryKey = candidateKey(state.base, repo, sorted);
     red[entryKey] = {code, at: new Date().toISOString(), base: state.base, heads: sorted, settings,
-      buildKey: buildKey(repo, sorted), ...(INFRA_CODES.has(code) ? {engine: engineTag()} : {}), ...extra};
+      buildKey: buildKey(repo, sorted), ...(INFRA_CODES.has(code) ? {engine: engineTag()} : {}),
+      ...(code === 'GATE_INTERRUPTED' ? {guardVersion: guardVersion(repo)} : {}), ...extra};
     changed = true;
   };
   if (file && !result.checked?.skipped) {
